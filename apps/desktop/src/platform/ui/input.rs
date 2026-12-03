@@ -1,0 +1,778 @@
+use std::time::Instant;
+
+use arcade_chart::{ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes};
+use arcade_presentation::{
+    playfield::parse_grid,
+    ui::{Action, EditMark, Hit, Panel, Rect, TextField},
+};
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    keyboard::{KeyCode, ModifiersState},
+};
+
+use super::{MarkingMenu, MarkingPage, ViewportWindow};
+
+mod actions;
+use crate::{
+    platform::{
+        edit_panel::parse_property,
+        project_commands::{invalid, parse, split},
+    },
+    project::ProjectResult,
+};
+
+pub(super) struct TextInput {
+    pub field: TextField,
+    text: String,
+    cursor: usize,
+    anchor: usize,
+    dirty: bool,
+    preedit: Option<(String, usize)>,
+}
+
+// X11 and Wayland serve the selection while its owner is alive.
+fn clipboard_handle(slot: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
+    if slot.is_none() {
+        *slot = arboard::Clipboard::new().ok();
+    }
+    slot.as_mut()
+}
+
+impl TextInput {
+    fn new(field: TextField, text: String) -> Self {
+        Self {
+            field,
+            cursor: text.len(),
+            anchor: 0,
+            text,
+            dirty: false,
+            preedit: None,
+        }
+    }
+
+    pub fn visible(&self) -> (String, EditMark) {
+        let selection = self.selection();
+        let mut text = self.text.clone();
+        let mut mark = EditMark {
+            cursor: text[..self.cursor].chars().count(),
+            selection: [selection.start, selection.end].map(|byte| text[..byte].chars().count()),
+            preedit: false,
+        };
+        if let Some((pending, caret)) = &self.preedit {
+            let start = mark.selection[0];
+            mark = EditMark {
+                cursor: start + caret,
+                selection: [start, start + pending.chars().count()],
+                preedit: true,
+            };
+            text.replace_range(selection, pending);
+        }
+        if self.field == TextField::ObsPassword {
+            text = "•".repeat(text.chars().count());
+        } else if self.field == TextField::Command {
+            let (name, value) = split(&text);
+            if name == "obs-password" && !value.is_empty() {
+                text = format!("{name} {}", "•".repeat(value.chars().count()));
+            }
+        }
+        (text, mark)
+    }
+
+    fn selection(&self) -> std::ops::Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    fn replace_selection(&mut self, text: &str) {
+        let selection = self.selection();
+        self.cursor = selection.start + text.len();
+        self.anchor = self.cursor;
+        self.dirty |= !selection.is_empty() || !text.is_empty();
+        self.text.replace_range(selection, text);
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.preedit = None;
+        let clean: String = text
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(4096)
+            .collect();
+        if self.text.len().saturating_sub(self.selection().len()) + clean.len() <= 16_384 {
+            self.replace_selection(&clean);
+        }
+    }
+
+    fn key(
+        &mut self,
+        key: KeyCode,
+        text: Option<&str>,
+        modifiers: ModifiersState,
+        clipboard: &mut Option<arboard::Clipboard>,
+    ) {
+        match key {
+            KeyCode::KeyA if modifiers.control_key() => {
+                self.anchor = 0;
+                self.cursor = self.text.len();
+            }
+            KeyCode::KeyC | KeyCode::KeyX if modifiers.control_key() => {
+                if self.field != TextField::ObsPassword && self.field != TextField::Command {
+                    let value = &self.text[self.selection()];
+                    if !value.is_empty()
+                        && clipboard_handle(clipboard).is_some_and(|c| c.set_text(value).is_ok())
+                        && key == KeyCode::KeyX
+                    {
+                        self.replace_selection("");
+                    }
+                }
+            }
+            KeyCode::KeyV if modifiers.control_key() => {
+                if let Some(value) = clipboard_handle(clipboard).and_then(|c| c.get_text().ok()) {
+                    self.insert(&value);
+                }
+            }
+            KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Home | KeyCode::End => {
+                self.cursor = match key {
+                    KeyCode::Home => 0,
+                    KeyCode::End => self.text.len(),
+                    KeyCode::ArrowLeft
+                        if !modifiers.shift_key() && !self.selection().is_empty() =>
+                    {
+                        self.selection().start
+                    }
+                    KeyCode::ArrowRight
+                        if !modifiers.shift_key() && !self.selection().is_empty() =>
+                    {
+                        self.selection().end
+                    }
+                    KeyCode::ArrowLeft => self.previous(),
+                    _ => self.next(),
+                };
+                if !modifiers.shift_key() {
+                    self.anchor = self.cursor;
+                }
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                if self.selection().is_empty() {
+                    self.anchor = if key == KeyCode::Backspace {
+                        self.previous()
+                    } else {
+                        self.next()
+                    };
+                }
+                self.replace_selection("");
+            }
+            _ => {
+                if let Some(text) = text.filter(|text| !text.chars().all(char::is_control)) {
+                    self.insert(text);
+                }
+            }
+        }
+    }
+
+    fn previous(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(index, _)| index)
+    }
+
+    fn next(&self) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
+    }
+}
+
+impl ViewportWindow {
+    pub(in crate::platform) fn ui_hit(&self) -> Option<Hit> {
+        let layout = self.ui_layout(Instant::now())?;
+        let point = layout.logical_point(self.pointer?);
+        self.ui_frame(&layout).hit(point)
+    }
+
+    pub(in crate::platform) fn playfield_pointer(
+        &self,
+        layout: &arcade_presentation::ui::Layout,
+        frame: &arcade_presentation::ui::Frame,
+    ) -> Option<[f64; 2]> {
+        let pointer = self.pointer?;
+        let point = layout.logical_point(pointer);
+        (self.chart.document.is_some()
+            && !self.chart.is_playing()
+            && frame.hit(point).is_none()
+            && layout.permits_playfield(point))
+        .then_some(pointer)
+    }
+
+    pub(in crate::platform) fn ui_left(&mut self, pressed: bool) -> bool {
+        let hit = self.ui_hit();
+        if !self.messages.is_empty() {
+            let action = hit.and_then(|hit| hit.action);
+            if pressed {
+                self.ui.pressed = action;
+                self.ui.slider = hit
+                    .filter(|hit| hit.action == Some(Action::MessageScroll))
+                    .map(|hit| hit.rect);
+                self.drag_ui_slider();
+            } else if let Some(pressed) = self.ui.pressed.take()
+                && Some(pressed) == action
+            {
+                self.apply_ui_action(pressed);
+            }
+            return true;
+        }
+        if pressed {
+            let action = hit.and_then(|hit| hit.action);
+            if self
+                .ui
+                .focus
+                .as_ref()
+                .is_some_and(|focus| action != Some(Action::Edit(focus.field)))
+            {
+                self.commit_field();
+            }
+            if self.ui.dropdown.is_some() && !action.is_some_and(is_dropdown) {
+                self.ui.dropdown = None;
+            }
+            self.ui.pressed = action;
+            self.ui.slider = hit
+                .filter(|hit| hit.action.is_some_and(is_slider))
+                .map(|hit| hit.rect);
+            self.drag_ui_slider();
+            return hit.is_some();
+        }
+        let Some(action) = self.ui.pressed.take() else {
+            return hit.is_some();
+        };
+        if !is_slider(action) && hit.is_some_and(|hit| hit.action == Some(action)) {
+            if let Action::Edit(field) = action {
+                self.focus_field(field, hit.map(|hit| hit.rect));
+            } else {
+                self.apply_ui_action(action);
+            }
+        }
+        true
+    }
+
+    pub(in crate::platform) fn ui_motion(&mut self) {
+        self.drag_ui_slider();
+        if self.ui.menu.is_some_and(|menu| !menu.pinned)
+            && let Some(action) = self.ui_hit().and_then(|hit| hit.action)
+            && MarkingPage::for_action(action).is_some()
+        {
+            if self
+                .ui
+                .menu_hover
+                .is_none_or(|(previous, _)| previous != action)
+            {
+                self.ui.menu_hover = Some((
+                    action,
+                    Instant::now() + std::time::Duration::from_millis(400),
+                ));
+            }
+        } else {
+            self.ui.menu_hover = None;
+        }
+    }
+
+    fn drag_ui_slider(&mut self) {
+        let Some(rect) = self.ui.slider else {
+            return;
+        };
+        let Some(layout) = self.ui_layout(Instant::now()) else {
+            return;
+        };
+        let Some(point) = self.pointer.map(|point| layout.logical_point(point)) else {
+            return;
+        };
+        let fraction = rect.fraction_at(point[0]);
+        match self.ui.pressed {
+            Some(Action::MessageScroll) => {
+                if let Some(message) = self.messages.front_mut() {
+                    let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
+                    message.set_fraction(fraction, &layout);
+                }
+            }
+            Some(Action::SettingsOptionsScroll) => {
+                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
+                self.ui.scroll =
+                    (fraction * self.settings_option_last_row() as f32).round() as usize;
+            }
+            Some(Action::HotkeyScroll) => {
+                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
+                self.ui.scroll = (fraction * Self::hotkey_last_row() as f32).round() as usize;
+            }
+            Some(Action::SkinScroll) => {
+                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
+                self.ui.skin_page =
+                    (fraction * self.last_background_page() as f32).round() as usize;
+            }
+            Some(Action::Seek) => {
+                let (start, end) = self.chart.seek_bar_range();
+                self.chart
+                    .seek(start + (f64::from(fraction) * (end - start) as f64).round() as i64);
+            }
+            Some(Action::Flow) => {
+                let velocity = 30 + (fraction * 165.).round() as u32;
+                if self.preferences.velocity != velocity {
+                    self.preferences.velocity = velocity;
+                    self.chart.configure(&self.preferences);
+                }
+            }
+            Some(Action::VolumeSlider(channel)) => {
+                let value = (fraction * 100.).round() as u8;
+                if channel == 0 {
+                    self.preferences.music_volume = value;
+                } else {
+                    self.preferences.effect_volume = value;
+                }
+                self.chart.configure(&self.preferences);
+            }
+            _ => {}
+        }
+    }
+
+    pub(in crate::platform) fn ui_pointer_released(&mut self) {
+        self.ui.slider = None;
+        if matches!(
+            self.ui.pressed,
+            Some(Action::Flow | Action::VolumeSlider(_))
+        ) && let Err(error) = self.preferences.save(&self.preferences_path)
+        {
+            self.announce(format!("设置保存失败 · {error}"));
+        }
+    }
+
+    pub(in crate::platform) fn ui_cancel_pointer(&mut self) {
+        self.ui_pointer_released();
+        self.ui.pressed = None;
+        self.ui.menu = None;
+        self.ui.menu_hover = None;
+    }
+
+    pub(in crate::platform) fn ui_right(&mut self, pressed: bool) {
+        if !self.messages.is_empty() {
+            return;
+        }
+        if pressed {
+            if !self.chart.is_playing() && self.chart.document.is_some() && self.ui_hit().is_none()
+            {
+                self.open_marking_menu(false);
+            }
+        } else if self.ui.menu.is_some_and(|menu| !menu.pinned) {
+            let action = self.ui_hit().and_then(|hit| hit.action);
+            self.ui.menu = None;
+            self.ui.menu_hover = None;
+            if let Some(action) = action {
+                self.apply_ui_action(action);
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    pub(in crate::platform) fn open_marking_menu(&mut self, pinned: bool) {
+        let Some(layout) = self.ui_layout(Instant::now()) else {
+            return;
+        };
+        let origin = self
+            .pointer
+            .map_or(layout.bounds.center(), |point| layout.logical_point(point));
+        self.ui.menu = Some(MarkingMenu {
+            origin,
+            pinned,
+            page: if self.chart.editor.creation_enabled() {
+                MarkingPage::Creation
+            } else {
+                MarkingPage::Root
+            },
+            entered: Instant::now(),
+            joints: [None; 3],
+        });
+        self.window.request_redraw();
+    }
+
+    pub(in crate::platform) fn ui_wheel(&mut self, steps: i32) -> bool {
+        if !self.messages.is_empty() {
+            self.scroll_message(-(steps as isize));
+            return true;
+        }
+        let hit = self.ui_hit();
+        if hit.is_none() && self.ui.menu.is_none() && self.ui.focus.is_none() {
+            return self.ui_layout(Instant::now()).zip(self.pointer).is_none_or(
+                |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
+            );
+        }
+        if matches!(
+            self.ui.panel,
+            Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
+        ) || self.ui.dropdown.is_some()
+        {
+            self.ui.scroll = self.ui.scroll.saturating_add_signed(-(steps as isize)).min(
+                if self.ui.panel == Some(Panel::Hotkeys) {
+                    Self::hotkey_last_row()
+                } else if self.ui.panel == Some(Panel::Settings) {
+                    self.settings_option_last_row()
+                } else {
+                    100_000
+                },
+            );
+            self.window.request_redraw();
+        } else if self.ui.panel == Some(Panel::Skin) {
+            self.ui.skin_page = self
+                .ui
+                .skin_page
+                .saturating_add_signed(-(steps as isize))
+                .min(self.last_background_page());
+            self.window.request_redraw();
+        }
+        true
+    }
+
+    pub(in crate::platform) fn ui_focused_key(&mut self, key: KeyCode, text: Option<&str>) -> bool {
+        if self.ui.focus.is_some() {
+            match key {
+                KeyCode::Escape => {
+                    let panel = self.ui.panel;
+                    self.ui.focus = None;
+                    self.window.set_ime_allowed(false);
+                    if panel == Some(Panel::Command) {
+                        self.close_ui_panel();
+                    }
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => self.commit_field(),
+                _ => {
+                    self.ui.focus.as_mut().unwrap().key(
+                        key,
+                        text,
+                        self.modifiers,
+                        &mut self.ui.clipboard,
+                    );
+                    self.preview_input();
+                }
+            }
+            self.update_status();
+            return true;
+        }
+        if key == KeyCode::Escape
+            && (self.ui.panel.is_some() || self.ui.menu.is_some() || self.ui.dropdown.is_some())
+        {
+            if self.ui.rebind.take().is_none()
+                && self.ui.dropdown.take().is_none()
+                && self.ui.menu.take().is_none()
+            {
+                self.close_ui_panel();
+                self.confirm_close = false;
+            }
+            self.update_status();
+            return true;
+        }
+        self.ui.menu.is_some()
+            || self.ui.panel.is_some_and(|panel| {
+                !matches!(panel, Panel::Properties | Panel::Timing | Panel::Groups)
+            })
+    }
+
+    pub(in crate::platform) fn ui_ime(&mut self, text: &str) {
+        if let Some(input) = &mut self.ui.focus {
+            input.insert(text);
+            self.preview_input();
+            self.update_status();
+        }
+    }
+
+    pub(in crate::platform) fn ui_preedit(&mut self, text: String, caret: Option<(usize, usize)>) {
+        if let Some(input) = &mut self.ui.focus {
+            let index = caret
+                .and_then(|(_, end)| text.get(..end))
+                .map_or_else(|| text.chars().count(), |before| before.chars().count());
+            input.preedit = (!text.is_empty()).then_some((text, index));
+            self.window.request_redraw();
+        }
+    }
+
+    fn preview_input(&mut self) {
+        let Some(input) = self.ui.focus.as_ref().filter(|input| input.dirty) else {
+            return;
+        };
+        match input.field {
+            TextField::Time => {
+                if let Ok(time) = input.text.parse::<i32>() {
+                    self.seek_displayed_time(i64::from(time));
+                }
+            }
+            TextField::SkinSearch => {
+                self.ui.skin_search.clone_from(&input.text);
+                self.ui.skin_page = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn seek_displayed_time(&mut self, value: i64) {
+        if self.ui.chart_clock {
+            self.chart.seek(value);
+        } else {
+            self.chart.seek_source(value);
+        }
+    }
+
+    fn focus_field(&mut self, field: TextField, source: Option<Rect>) {
+        if self
+            .ui
+            .focus
+            .as_ref()
+            .is_some_and(|input| input.field == field)
+        {
+            return;
+        }
+        self.ui.focus = Some(TextInput::new(field, self.field_value(field)));
+        self.window.set_ime_allowed(true);
+        if let Some(rect) = source
+            && let Some(layout) = self.ui_layout(Instant::now())
+        {
+            self.window.set_ime_cursor_area(
+                PhysicalPosition::new(rect.x * layout.scale, rect.y * layout.scale),
+                PhysicalSize::new(rect.width * layout.scale, rect.height * layout.scale),
+            );
+        }
+    }
+
+    fn field_value(&self, field: TextField) -> String {
+        let preferences = &self.preferences;
+        let project = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref());
+        match field {
+            TextField::Time => if self.ui.chart_clock {
+                self.chart.time().0
+            } else {
+                self.chart.source_time()
+            }
+            .to_string(),
+            TextField::Velocity => format!("{:.1}", preferences.velocity as f32 / 30.),
+            TextField::BaseBpm => self.chart.base_bpm().to_string(),
+            TextField::Offset => self.chart.editor.chart().audio_offset.0.to_string(),
+            TextField::Title => project
+                .and_then(|project| project.metadata.title.clone())
+                .unwrap_or_default(),
+            TextField::Artist => project
+                .and_then(|project| project.metadata.artist.clone())
+                .unwrap_or_default(),
+            TextField::Rating => project
+                .and_then(|project| {
+                    project.metadata.difficulties[project.difficulty.index()]
+                        .as_ref()?
+                        .rating
+                        .clone()
+                })
+                .unwrap_or_default(),
+            TextField::Density => self.chart.grid_density.to_string(),
+            TextField::Property(field) => match self.chart.editor.property(field) {
+                arcade_editor::PropertyState::Uniform(value) => {
+                    crate::platform::edit_panel::property_value(value, &self.chart)
+                }
+                _ => String::new(),
+            },
+            TextField::Timing(id) => self
+                .timing(id)
+                .as_ref()
+                .map(timing_text)
+                .unwrap_or_default(),
+            TextField::GroupAttributes(id) => self
+                .chart
+                .editor
+                .chart()
+                .timing_groups()
+                .iter()
+                .find(|group| group.id == id)
+                .map(|group| group.attributes.as_str().to_string())
+                .unwrap_or_default(),
+            TextField::UndoLimit => preferences.undo_buffer_size.to_string(),
+            TextField::GlobalOffset => preferences.global_audio_offset.to_string(),
+            TextField::ObsHost => self.obs.settings().ip.clone(),
+            TextField::ObsPort => self.obs.settings().port.to_string(),
+            TextField::ObsPassword => self.obs.settings().password.clone(),
+            TextField::GridX => preferences.grid_x.clone(),
+            TextField::GridY => preferences.grid_y.clone(),
+            TextField::SkinSearch => self.ui.skin_search.clone(),
+            TextField::MusicVolume => volume_text(preferences.music_volume),
+            TextField::EffectVolume => volume_text(preferences.effect_volume),
+            TextField::Command => String::new(),
+        }
+    }
+
+    fn commit_field(&mut self) {
+        let Some(input) = self.ui.focus.take() else {
+            return;
+        };
+        self.window.set_ime_allowed(false);
+        if input.field == TextField::Command {
+            self.close_ui_panel();
+        }
+        if input.dirty
+            && let Err(error) = self.apply_field(input.field, &input.text)
+        {
+            self.announce(error.to_string());
+        }
+        self.chart.refresh_timeline();
+    }
+
+    fn apply_field(&mut self, field: TextField, input: &str) -> ProjectResult<()> {
+        let input = input.trim();
+        match field {
+            TextField::Command => return self.run_ui_command(input),
+            TextField::SkinSearch => return Ok(()),
+            TextField::Time => self.seek_displayed_time(i64::from(parse::<i32>(input)?)),
+            TextField::Velocity => {
+                let velocity: f32 = parse(input)?;
+                if !velocity.is_finite() {
+                    return Err(invalid("流速必须是有效数值"));
+                }
+                self.run_ui_command(&format!(
+                    "velocity {}",
+                    (velocity * 30.).round().clamp(30., 195.) as u32
+                ))?;
+            }
+            TextField::Density => {
+                let density: f32 = parse(input)?;
+                if !density.is_finite() || density <= 0. || density > 64. {
+                    return Err(invalid("节拍细分须大于 0 且不超过 64"));
+                }
+                self.chart.grid_density = density;
+            }
+            TextField::Property(field) => {
+                let property = parse_property(field, input, &self.chart)?;
+                self.chart.editor.set_property(property)?;
+            }
+            TextField::Timing(id) => {
+                let mut timing = self.timing(id).ok_or_else(|| invalid("Timing 已不存在"))?;
+                let mut parts = input.split(',').map(str::trim);
+                let [time, bpm, beats] = std::array::from_fn(|_| parts.next().unwrap_or_default());
+                timing.timing = ChartTimeMs(i64::from(parse::<i32>(time)?));
+                timing.bpm = parse(bpm)?;
+                timing.beats_per_line = parse(beats)?;
+                self.chart.editor.edit_timing(id, timing)?;
+            }
+            TextField::GroupAttributes(id) => {
+                self.chart
+                    .editor
+                    .set_group_attributes(id, TimingGroupAttributes::from_text(input))?;
+            }
+            TextField::GridX | TextField::GridY => {
+                let positions =
+                    parse_grid(input).ok_or_else(|| invalid("坐标格式例如 -0.5>1.5/0.25;0.5"))?;
+                let mut prefs = self.preferences.clone();
+                if field == TextField::GridX {
+                    prefs.grid_x = input.into();
+                } else {
+                    prefs.grid_y = input.into();
+                }
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                if field == TextField::GridX {
+                    self.playfield.grid_x = Some(positions);
+                } else {
+                    self.playfield.grid_y = Some(positions);
+                }
+            }
+            TextField::MusicVolume | TextField::EffectVolume => {
+                let value: f32 = parse(input)?;
+                if !value.is_finite() {
+                    return Err(invalid("音量须为有效数值"));
+                }
+                let value = (value.clamp(0., 1.) * 100.).round() as u8;
+                let mut prefs = self.preferences.clone();
+                match field {
+                    TextField::MusicVolume => prefs.music_volume = value,
+                    _ => prefs.effect_volume = value,
+                }
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                self.chart.configure(&self.preferences);
+            }
+            field => {
+                let name = match field {
+                    TextField::BaseBpm => "bpm",
+                    TextField::Offset => "offset",
+                    TextField::Title => "title",
+                    TextField::Artist => "artist",
+                    TextField::Rating => "rating",
+                    TextField::UndoLimit => "undo",
+                    TextField::GlobalOffset => "global-offset",
+                    TextField::ObsHost => "obs-host",
+                    TextField::ObsPort => "obs-port",
+                    TextField::ObsPassword => "obs-password",
+                    _ => unreachable!(),
+                };
+                self.run_ui_command(&format!("{name} {input}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::platform) fn open_ui_command(&mut self) {
+        self.show_ui_panel(Panel::Command);
+        self.focus_field(TextField::Command, None);
+    }
+
+    pub(in crate::platform) fn open_project_folder(&mut self) {
+        self.apply_ui_action(Action::Open);
+    }
+    pub(in crate::platform) fn invoke_ui_action(&mut self, action: Action) {
+        self.apply_ui_action(action);
+    }
+
+    fn timing(&self, id: EventId) -> Option<Timing> {
+        let note = self.chart.editor.chart().locate_note(id)?;
+        if let EventKind::Timing(timing) = &note.event.kind {
+            Some(timing.clone())
+        } else {
+            None
+        }
+    }
+}
+
+fn is_dropdown(action: Action) -> bool {
+    matches!(
+        action,
+        Action::TimingGroupOptions
+            | Action::PropertyOptions(_)
+            | Action::Resolution
+            | Action::Fps
+            | Action::SkinSelect(_)
+            | Action::Group(_)
+            | Action::PropertyGroup(_)
+            | Action::PropertyChoice(_, _)
+            | Action::SelectResolution(_)
+            | Action::SelectFps(_)
+            | Action::SettingsOptionsScroll
+            | Action::SkinSide(_)
+            | Action::SkinChoice(_, _)
+    )
+}
+
+fn is_slider(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Seek
+            | Action::Flow
+            | Action::VolumeSlider(_)
+            | Action::HotkeyScroll
+            | Action::SkinScroll
+            | Action::SettingsOptionsScroll
+    )
+}
+
+pub(super) fn volume_text(volume: u8) -> String {
+    (f32::from(volume) / 100.).to_string()
+}
+
+pub(super) fn timing_text(timing: &Timing) -> String {
+    format!(
+        "{},{:.2},{:.2}",
+        timing.timing.0, timing.bpm, timing.beats_per_line
+    )
+}

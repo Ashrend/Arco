@@ -1,0 +1,357 @@
+use std::time::Instant;
+
+use arcade_chart::Timing;
+use arcade_editor::{Property, PropertyField};
+use arcade_presentation::ui::{Action, Panel};
+
+use super::{ViewportWindow, is_dropdown};
+use crate::{
+    platform::{
+        ChartView, edit_panel::parse_property, project_commands::invalid, system::open_path,
+        ui::panels,
+    },
+    project::{Difficulty, ProjectResult, SkinAssets, executable_folder},
+};
+
+impl ViewportWindow {
+    pub(super) fn apply_ui_action(&mut self, action: Action) {
+        if self.ui.menu.is_some_and(|menu| menu.pinned)
+            && self.enter_marking_submenu(action, Instant::now())
+        {
+            return;
+        }
+        self.ui.menu = None;
+        if self.ui.dropdown.is_some() && !is_dropdown(action) {
+            self.ui.dropdown = None;
+        }
+        match self.execute_ui_action(action) {
+            Ok(()) => self.chart.refresh_timeline(),
+            Err(error) if error.is::<arcade_aff::DecodeError>() => {
+                self.show_load_error(error.as_ref())
+            }
+            Err(error) => self.announce(error.to_string()),
+        }
+        self.update_pointer_draft();
+        self.update_status();
+    }
+
+    pub(in crate::platform::ui) fn execute_ui_action(
+        &mut self,
+        action: Action,
+    ) -> ProjectResult<()> {
+        match action {
+            Action::MessageConfirm => self.confirm_message()?,
+            Action::MessageReject => {
+                self.confirm_close = true;
+                self.ui.exit = true;
+            }
+            Action::MessageScroll => {}
+            Action::Play => self.toggle_ui_playback(),
+            Action::Open => self.pick_project()?,
+            Action::Folder => self.run_ui_command("folder")?,
+            Action::Undo => self.chart.editor.undo(),
+            Action::Redo => self.chart.editor.redo(),
+            Action::Save => {
+                self.chart.save()?;
+                self.announce("已保存谱面".into());
+            }
+            Action::Sort => self.run_ui_command(if self.preferences.chart_sort_mode == 0 {
+                "sort type"
+            } else {
+                "sort timing"
+            })?,
+            Action::Watch => {
+                let enabled = self.chart.toggle_watch();
+                self.announce(
+                    if enabled {
+                        "已开启文件监听"
+                    } else {
+                        "已关闭文件监听"
+                    }
+                    .into(),
+                );
+            }
+            Action::Auto => self.run_ui_command(if self.preferences.auto {
+                "auto off"
+            } else {
+                "auto on"
+            })?,
+            Action::Camera => self.playfield.camera_mode = self.playfield.camera_mode.next(),
+            Action::Exit => self.ui.exit = true,
+            Action::UndoClose => {
+                self.chart.save()?;
+                self.ui.exit = true;
+            }
+            Action::DiscardClose => {
+                self.confirm_close = true;
+                self.ui.exit = true;
+            }
+            Action::ToggleTime => self.ui.chart_clock = !self.ui.chart_clock,
+            Action::Rate => self.chart.cycle_rate(),
+            Action::Difficulty(number) => self.switch_difficulty(number)?,
+            Action::Show(panel) => {
+                if self.ui.panel == Some(panel) {
+                    self.close_ui_panel();
+                } else {
+                    self.show_ui_panel(panel);
+                }
+            }
+            Action::RefreshTiming => {
+                self.chart.refresh_timeline();
+                self.ui.scroll = 0;
+            }
+            Action::Close => {
+                self.confirm_close = false;
+                self.close_ui_panel();
+            }
+            Action::Create(tool) => self.chart.editor.select_creation_tool(tool),
+            Action::IdleCreation => {
+                self.chart
+                    .editor
+                    .select_creation_tool(arcade_editor::Tool::Select);
+            }
+            Action::ToggleCreation => self.chart.editor.toggle_creation(),
+            Action::ToggleArcLine => self.chart.editor.toggle_arc_line(),
+            Action::ToggleArcColor => self.chart.editor.toggle_arc_color(),
+            Action::CycleArcCurve => self.chart.editor.cycle_arc_curve(),
+            Action::SetArcCurve(curve) => self.chart.editor.set_creation_arc_curve(curve),
+            Action::ToggleArcTap => self.chart.editor.toggle_arc_tap_mode(),
+            Action::SetArcTapStandalone(standalone) => {
+                self.chart.editor.set_arc_tap_standalone(standalone)
+            }
+            Action::Reselect(field) => self.chart.editor.begin_reselect(field),
+            Action::Note(action) => self.chart.apply_note_action(action)?,
+            Action::SelectParent => self.chart.editor.select_parent_arc()?,
+            Action::SeparateArcTaps => self.chart.editor.separate_arc_taps()?,
+            Action::Group(group) => {
+                self.chart.editor.set_active_group(group)?;
+                self.ui.dropdown = None;
+                self.ui.scroll = 0;
+            }
+            Action::AddGroup => {
+                self.chart.editor.add_timing_group()?;
+                self.ui.scroll = 0;
+            }
+            Action::RemoveGroup(id) => {
+                self.show_ui_panel(Panel::DeleteGroup);
+                self.ui.confirm_group = Some(id);
+            }
+            Action::ConfirmRemoveGroup => {
+                if let Some(id) = self.ui.confirm_group.take() {
+                    self.chart.editor.remove_timing_group(id)?;
+                }
+                self.show_ui_panel(Panel::Timing);
+            }
+            Action::PropertyGroup(group) => {
+                self.chart.editor.set_property(Property::Group(group))?;
+                self.ui.dropdown = None;
+            }
+            Action::PropertyChoice(field, index) => {
+                self.ui.dropdown = None;
+                let value = match field {
+                    PropertyField::Curve => panels::CURVES[index as usize],
+                    PropertyField::Color => panels::COLORS[index as usize],
+                    _ => {
+                        if index == 0 {
+                            "false"
+                        } else {
+                            "true"
+                        }
+                    }
+                };
+                let property = parse_property(field, value, &self.chart)?;
+                self.chart.editor.set_property(property)?;
+            }
+            Action::AddTiming => {
+                let group = self.chart.editor.group();
+                let baseline = self
+                    .chart
+                    .editor
+                    .timings(group)?
+                    .into_iter()
+                    .rfind(|(_, timing)| timing.timing <= self.chart.time());
+                let (bpm, beats_per_line) =
+                    baseline.map_or((100., 4.), |(_, t)| (t.bpm, t.beats_per_line));
+                self.chart.editor.add_timing(
+                    group,
+                    Timing {
+                        timing: self.chart.time(),
+                        bpm,
+                        beats_per_line,
+                    },
+                )?;
+            }
+            Action::CloneTiming(id) => {
+                self.chart.editor.clone_timing(id)?;
+            }
+            Action::RemoveTiming(id) => self.chart.editor.remove_timing(id)?,
+            Action::OpenLog => open_path(&self.runtime_log_path())?,
+            Action::ToggleFullscreen => self.run_ui_command(if self.preferences.fullscreen {
+                "fullscreen off"
+            } else {
+                "fullscreen on"
+            })?,
+            Action::ToggleSync => self.run_ui_command(if self.preferences.playback_sync {
+                "sync off"
+            } else {
+                "sync on"
+            })?,
+            Action::TimingGroupOptions
+            | Action::PropertyOptions(_)
+            | Action::Resolution
+            | Action::Fps
+            | Action::SkinSelect(_) => {
+                self.ui.dropdown = (self.ui.dropdown != Some(action)).then_some(action);
+                self.ui.scroll = 0;
+                if let Action::SkinSelect(kind @ 1..=2) = action {
+                    self.ui.skin_choices = SkinAssets::choices(&self.preferences, skin_kind(kind));
+                }
+            }
+            Action::SelectResolution(index) => {
+                self.ui.dropdown = None;
+                if let Some(resolution) = panels::resolution(index) {
+                    self.run_ui_command(&format!("resolution {resolution}"))?;
+                }
+            }
+            Action::SelectFps(index) => {
+                self.ui.dropdown = None;
+                self.run_ui_command(&format!("fps {}", panels::FPS_VALUES[index as usize]))?
+            }
+            Action::ToggleGrid => self.chart.show_grid = !self.chart.show_grid,
+            Action::ToggleWall => self.show_wall = !self.show_wall,
+            Action::SkinReload => {
+                self.reload_skin()?;
+                self.reload_background_catalog();
+            }
+            Action::SkinSide(index) => {
+                self.ui.dropdown = None;
+                self.run_ui_command(&format!("side {}", panels::SIDES[index as usize]))?
+            }
+            Action::SkinChoice(kind, index) => {
+                self.ui.dropdown = None;
+                if let Some(name) = self.ui.skin_choices.get(index as usize) {
+                    let name = if index == 0 { "default" } else { name };
+                    self.run_ui_command(&format!("{} {name}", skin_kind(kind)))?;
+                }
+            }
+            Action::SkinBackground(index) => self.choose_background(index)?,
+            Action::BackgroundFolder => {
+                let path = executable_folder().join("Background");
+                std::fs::create_dir_all(&path)?;
+                open_path(&path)?;
+            }
+            Action::BackgroundReload => {
+                self.reload_skin()?;
+                self.reload_background_catalog();
+            }
+            Action::ObsAuth => self.run_ui_command(if self.obs.settings().use_password {
+                "obs-auth off"
+            } else {
+                "obs-auth on"
+            })?,
+            Action::ObsConnect => self.run_ui_command("obs-connect")?,
+            Action::ObsRecord => self.run_ui_command("obs-record")?,
+            Action::ObsDisconnect => self.run_ui_command("obs-disconnect")?,
+            Action::ObsStop => self.run_ui_command("obs-stop")?,
+            Action::FaultCheck => {
+                let (path, count) = self.check_project_faults()?;
+                self.ui.fault_count = Some(count);
+                open_path(&path)?;
+            }
+            Action::Hotkey(index) => self.ui.rebind = Some(index),
+            Action::ResetHotkeys => self.reset_hotkeys()?,
+            Action::Recovery(index) => self.run_ui_command(if index == 0 {
+                "recover autosave"
+            } else {
+                "recover backup"
+            })?,
+            Action::Reload => self.reload_ui_chart(false)?,
+            Action::CreateMenu => {
+                if !self.chart.editor.creation_enabled() {
+                    self.chart.editor.toggle_creation();
+                }
+            }
+            Action::MoreArcCurves => {}
+            Action::Seek
+            | Action::Flow
+            | Action::VolumeSlider(_)
+            | Action::HotkeyScroll
+            | Action::SkinScroll
+            | Action::SettingsOptionsScroll
+            | Action::Edit(_) => {}
+        }
+        Ok(())
+    }
+
+    pub(in crate::platform) fn reload_ui_chart(&mut self, force: bool) -> ProjectResult<()> {
+        if !force && self.chart.has_unsaved_file() {
+            return Err(invalid("请保存当前编辑，或用 Ctrl+Shift+R 强制重载"));
+        }
+        self.obs.cancel(&mut self.chart, Instant::now());
+        self.chart.reload(false)?;
+        self.playfield.reset_judgment_animation();
+        self.reload_skin()?;
+        self.announce("已重载谱面".into());
+        Ok(())
+    }
+
+    fn pick_project(&mut self) -> ProjectResult<()> {
+        self.can_replace_document()?;
+        if let Some(path) = self
+            .folder_dialog("选择 Arcaea 自制谱工程文件夹")
+            .pick_folder()
+        {
+            let chart = ChartView::open(Some(path))?;
+            self.queue_ui_chart(chart);
+            self.announce("已打开工程目录".into());
+        }
+        Ok(())
+    }
+
+    fn switch_difficulty(&mut self, number: u8) -> ProjectResult<()> {
+        self.can_replace_document()?;
+        let difficulty = Difficulty::new(number as usize).ok_or_else(|| invalid("难度不存在"))?;
+        if self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|document| document.project.as_ref())
+            .is_some_and(|project| project.difficulty == difficulty)
+        {
+            return Ok(());
+        }
+        let chart = self.chart.switch(difficulty)?;
+        self.queue_ui_chart(chart);
+        Ok(())
+    }
+
+    fn can_replace_document(&self) -> ProjectResult<()> {
+        if self.chart.has_unsaved_file() {
+            return Err(invalid("请保存当前谱面后继续"));
+        }
+        if self.obs.is_recording() {
+            return Err(invalid("请先停止 OBS 快速录制"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn run_ui_command(&mut self, command: &str) -> ProjectResult<()> {
+        if command.trim() == "recovery" {
+            self.show_ui_panel(Panel::Recovery);
+            return Ok(());
+        }
+        let notice = self.execute_project_command(command)?;
+        self.announce(notice);
+        Ok(())
+    }
+
+    fn folder_dialog(&self, title: &str) -> rfd::FileDialog {
+        rfd::FileDialog::new()
+            .set_parent(self.window.as_ref())
+            .set_title(title)
+    }
+}
+
+fn skin_kind(index: u8) -> &'static str {
+    ["", "theme", "note"][index as usize]
+}

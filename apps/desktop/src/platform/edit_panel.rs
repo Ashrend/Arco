@@ -1,0 +1,100 @@
+use arcade_chart::{ArcCurve, ChartTimeMs};
+use arcade_editor::{EditError, NoteAction, Property, PropertyField};
+
+use super::chart_view::ChartView;
+
+pub(super) fn action_label(action: NoteAction) -> &'static str {
+    use NoteAction::*;
+    match action {
+        Copy => "复制",
+        Cut => "剪切",
+        Delete => "删除",
+        Mirror => "镜像",
+        SnapTiming => "时间对齐",
+        SelectParent => "选择父 Arc",
+        SeparateArcTaps => "拆分 ArcTap",
+        Cancel => "取消当前操作",
+    }
+}
+
+const CURVES: [(&str, ArcCurve); 8] = [
+    ("s", ArcCurve::S),
+    ("b", ArcCurve::B),
+    ("si", ArcCurve::Si),
+    ("so", ArcCurve::So),
+    ("sisi", ArcCurve::SiSi),
+    ("siso", ArcCurve::SiSo),
+    ("sosi", ArcCurve::SoSi),
+    ("soso", ArcCurve::SoSo),
+];
+
+pub(super) fn property_value(value: Property, chart: &ChartView) -> String {
+    match value {
+        Property::Timing(time) | Property::EndTiming(time) => time.0.to_string(),
+        Property::Lane(lane) => lane.to_string(),
+        Property::StartPosition([x, y]) | Property::EndPosition([x, y]) => format!("{x:.2},{y:.2}"),
+        Property::Curve(curve) => CURVES
+            .iter()
+            .find(|(_, known)| *known == curve)
+            .unwrap()
+            .0
+            .to_string(),
+        Property::Color(color) => color.to_string(),
+        Property::Void(is_void) => is_void.to_string(),
+        Property::Group(group) => group
+            .and_then(|id| chart.editor.chart().timing_group_number(id))
+            .unwrap_or(0)
+            .to_string(),
+    }
+}
+
+pub(super) fn parse_property(
+    field: PropertyField,
+    text: &str,
+    chart: &ChartView,
+) -> Result<Property, EditError> {
+    use PropertyField::*;
+    Ok(match field {
+        Timing => Property::Timing(ChartTimeMs(parse(text)?)),
+        EndTiming => Property::EndTiming(ChartTimeMs(parse(text)?)),
+        Lane => Property::Lane(parse(text)?),
+        StartPosition | EndPosition => {
+            let (x, y) = text.split_once(',').ok_or(EditError::InvalidValue)?;
+            let point = [parse(x)?, parse(y)?];
+            if field == StartPosition {
+                Property::StartPosition(point)
+            } else {
+                Property::EndPosition(point)
+            }
+        }
+        Curve => Property::Curve(
+            CURVES
+                .iter()
+                .find(|(word, _)| *word == text.trim())
+                .ok_or(EditError::InvalidValue)?
+                .1,
+        ),
+        Color => Property::Color(parse(text)?),
+        Void => Property::Void(parse(text)?),
+        Group => {
+            let number: usize = parse(text)?;
+            let group = number
+                .checked_sub(1)
+                .map(|index| {
+                    chart
+                        .editor
+                        .chart()
+                        .timing_groups()
+                        .get(index)
+                        .map(|group| group.id)
+                        .ok_or(EditError::UnknownTimingGroup)
+                })
+                .transpose()?;
+            Property::Group(group)
+        }
+    })
+}
+
+fn parse<T: std::str::FromStr>(text: &str) -> Result<T, EditError> {
+    text.trim().parse().map_err(|_| EditError::InvalidValue)
+}

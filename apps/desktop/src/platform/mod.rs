@@ -1,0 +1,560 @@
+mod chart_view;
+mod edit_panel;
+mod input;
+mod obs_session;
+mod project_commands;
+mod system;
+mod ui;
+
+use std::{
+    error::Error,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use arcade_editor::Pointer;
+use arcade_playback::Step;
+use arcade_presentation::{playfield::Playfield, ui::Panel};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{Ime, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{ModifiersState, PhysicalKey},
+    window::{Fullscreen, Window, WindowId},
+};
+
+use crate::graphics::{DrawStatus, Graphics};
+use crate::project::{Preferences, SkinAssets, config_directory};
+use chart_view::ChartView;
+use obs_session::ObsSession;
+use ui::UiState;
+
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let mut app = App {
+        path: std::env::args_os().nth(1).map(PathBuf::from),
+        viewport: None,
+        error: None,
+    };
+    EventLoop::new()?.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
+}
+
+struct App {
+    path: Option<PathBuf>,
+    viewport: Option<ViewportWindow>,
+    error: Option<Box<dyn Error>>,
+}
+
+struct ViewportWindow {
+    window: Arc<Window>,
+    graphics: Graphics,
+    combo_color: [u8; 4],
+    messages: std::collections::VecDeque<ui::Message>,
+    playfield: Playfield,
+    pointer: Option<[f64; 2]>,
+    chart: ChartView,
+    modifiers: ModifiersState,
+    show_wall: bool,
+    confirm_close: bool,
+    ui: UiState,
+    notice: Option<String>,
+    notice_until: Option<Instant>,
+    next_maintenance: Instant,
+    next_play_frame: Option<Instant>,
+    preferences: Preferences,
+    preferences_path: PathBuf,
+    obs: ObsSession,
+    next_obs: Instant,
+    close_after_obs: bool,
+}
+
+impl App {
+    fn exit_with_error(&mut self, event_loop: &ActiveEventLoop, error: Box<dyn Error>) {
+        self.error = Some(error);
+        event_loop.exit();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.viewport.is_some() {
+            return;
+        }
+        match ViewportWindow::open(event_loop, self.path.take()) {
+            Ok(viewport) => self.viewport = Some(viewport),
+            Err(error) => self.exit_with_error(event_loop, error),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(viewport) = self.viewport.as_mut().filter(|view| view.window.id() == id) else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => {
+                viewport.close(event_loop);
+            }
+            WindowEvent::Resized(_) => viewport.window.request_redraw(),
+            WindowEvent::DroppedFile(path) => {
+                if viewport.ui_switching_document() || !viewport.messages.is_empty() {
+                    return;
+                }
+                if viewport.chart.has_unsaved_file() {
+                    viewport.announce("请保存当前谱面后再打开其他文件".into());
+                    return;
+                }
+                match ChartView::open(Some(path)) {
+                    Ok(chart) => viewport.queue_ui_chart(chart),
+                    Err(error) => {
+                        viewport.show_load_error(error.as_ref());
+                        return;
+                    }
+                }
+                viewport.notice = None;
+                viewport.update_status();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(point) => point.y / 40.0,
+                };
+                let notches = steps.round().clamp(-40.0, 40.0) as i32;
+                if viewport.ui_wheel(notches) {
+                    return;
+                }
+                for _ in 0..notches.unsigned_abs() {
+                    viewport
+                        .chart
+                        .seek_grid(Step::Subdivision(viewport.chart.grid_density), notches > 0);
+                }
+                viewport.update_pointer_draft();
+                viewport.update_status();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                viewport.modifiers = modifiers.state();
+                viewport.update_held_input(Instant::now());
+                if !viewport.selection_modifiers().range {
+                    viewport.chart.editor.end_range_selection();
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                viewport.ui_right(state.is_pressed());
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if !state.is_pressed() {
+                    viewport.ui_pointer_released();
+                }
+                if !viewport.ui_left(state.is_pressed()) && state.is_pressed() {
+                    viewport.click();
+                }
+                viewport.update_status();
+                if viewport.take_ui_exit() {
+                    viewport.close(event_loop);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                viewport.pointer = Some([position.x, position.y]);
+                viewport.ui_motion();
+                viewport.update_pointer_draft();
+                viewport.window.request_redraw();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                viewport.pointer = None;
+                viewport.update_pointer_draft();
+                viewport.window.request_redraw();
+            }
+            WindowEvent::Focused(false) => {
+                viewport.pointer = None;
+                viewport.ui_cancel_pointer();
+                viewport.clear_key_state();
+                viewport.update_held_input(Instant::now());
+                viewport.chart.editor.end_range_selection();
+                viewport.update_pointer_draft();
+                viewport.window.request_redraw();
+            }
+            WindowEvent::Occluded(false) => viewport.window.request_redraw(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    viewport.key_state(key, event.state.is_pressed());
+                    if event.state.is_pressed() {
+                        viewport.key(key, event.repeat, event.text.as_deref());
+                    } else if !viewport.selection_modifiers().range {
+                        viewport.chart.editor.end_range_selection();
+                    }
+                    viewport.update_held_input(Instant::now());
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => viewport.ui_ime(&text),
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => viewport.ui_preedit(text, cursor),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = viewport.draw() {
+                    self.exit_with_error(event_loop, error);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(viewport) = self.viewport.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        viewport.collect_import_warnings();
+        viewport.update_held_input(now);
+        viewport.update_menu_hover(now);
+        if viewport.notice_until.is_some_and(|end| end <= now) {
+            viewport.notice = None;
+            viewport.notice_until = None;
+            viewport.window.request_redraw();
+        }
+        if viewport.obs.needs_poll() && viewport.next_obs <= now {
+            viewport.next_obs = now + Duration::from_millis(40);
+            let was_playing = viewport.chart.is_playing();
+            if let Some(notice) = viewport.obs.tick(now, &mut viewport.chart) {
+                viewport.announce(notice);
+            }
+            if was_playing != viewport.chart.is_playing() {
+                viewport.window.request_redraw();
+            }
+        }
+        if viewport.close_after_obs && !viewport.obs.is_recording() {
+            viewport.close_after_obs = false;
+            viewport.close(event_loop);
+        }
+        if viewport.next_play_frame.is_some_and(|next| next <= now) {
+            viewport.next_play_frame = None;
+            viewport.window.request_redraw();
+        }
+        let maintaining = viewport.chart.has_maintenance();
+        if maintaining && now >= viewport.next_maintenance {
+            viewport.next_maintenance = now + Duration::from_millis(500);
+            if let Some(notice) = viewport.chart.maintain(
+                now,
+                viewport.ui_blocks_input() || viewport.obs.is_recording(),
+            ) {
+                if notice == "已重载磁盘谱面" {
+                    viewport.playfield.reset_judgment_animation();
+                    let _ = viewport.reload_skin();
+                }
+                viewport.announce(notice);
+            }
+        }
+        let deadline = viewport
+            .next_play_frame
+            .into_iter()
+            .chain(maintaining.then_some(viewport.next_maintenance))
+            .chain(viewport.obs.needs_poll().then_some(viewport.next_obs))
+            .chain(viewport.notice_until)
+            .chain(viewport.menu_deadline())
+            .chain(viewport.scroll_deadline())
+            .min();
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+impl ViewportWindow {
+    fn open(event_loop: &ActiveEventLoop, path: Option<PathBuf>) -> Result<Self, Box<dyn Error>> {
+        Self::open_in(event_loop, path, config_directory())
+    }
+
+    fn open_in(
+        event_loop: &ActiveEventLoop,
+        path: Option<PathBuf>,
+        configuration: PathBuf,
+    ) -> Result<Self, Box<dyn Error>> {
+        let preferences_path = configuration.join("Preferences.json");
+        let preferences = Preferences::load(&preferences_path).unwrap_or_else(|error| {
+            eprintln!("偏好读取失败 · {error}");
+            Preferences::default()
+        });
+        let [width, height] = preferences.resolution();
+        let mut messages = ui::Message::startup(&preferences);
+        let mut chart = match ChartView::open(path) {
+            Ok(chart) => chart,
+            Err(error) => {
+                messages.push_back(ui::Message::load_error(error.as_ref()));
+                ChartView::open(None)?
+            }
+        };
+        chart.configure(&preferences);
+        let window = Arc::new(
+            event_loop.create_window(
+                Window::default_attributes()
+                    .with_title(chart.title())
+                    .with_inner_size(LogicalSize::new(width, height))
+                    .with_fullscreen(
+                        preferences
+                            .fullscreen
+                            .then_some(Fullscreen::Borderless(None)),
+                    )
+                    .with_visible(false),
+            )?,
+        );
+        let graphics = pollster::block_on(Graphics::new(Arc::clone(&window)))?;
+        window.set_visible(true);
+        window.request_redraw();
+        let mut viewport = Self {
+            window,
+            messages,
+            graphics,
+            combo_color: [120, 60, 120, 191],
+            playfield: Playfield::default(),
+            pointer: None,
+            chart,
+            modifiers: ModifiersState::empty(),
+            show_wall: false,
+            confirm_close: false,
+            ui: UiState::default(),
+            notice: None,
+            notice_until: None,
+            next_maintenance: Instant::now(),
+            next_play_frame: None,
+            preferences,
+            preferences_path,
+            obs: ObsSession::new(configuration.join("OBS.json")),
+            next_obs: Instant::now(),
+            close_after_obs: false,
+        };
+        viewport.reload_skin()?;
+        viewport.playfield.grid_x =
+            arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
+        viewport.playfield.grid_y =
+            arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_y);
+        viewport.collect_import_warnings();
+        viewport.write_runtime_log("Arcade-Go 已启动");
+        Ok(viewport)
+    }
+
+    fn update_status(&self) {
+        self.window.set_title(&self.chart.title());
+        self.window.request_redraw();
+    }
+
+    fn announce(&mut self, notice: String) {
+        self.write_runtime_log(&notice);
+        self.notice = Some(notice);
+        self.notice_until = Some(Instant::now() + Duration::from_secs(4));
+        self.update_status();
+    }
+
+    fn runtime_log_path(&self) -> PathBuf {
+        self.preferences_path.with_file_name("Arcade-Go.log")
+    }
+
+    fn write_runtime_log(&self, message: &str) {
+        use std::io::Write;
+
+        let path = self.runtime_log_path();
+        let result = (|| -> std::io::Result<()> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            writeln!(file, "{message}")
+        })();
+        if let Err(error) = result {
+            eprintln!("无法写入运行日志。{error}");
+        }
+    }
+
+    fn configure_window(&self) {
+        self.window.set_fullscreen(
+            self.preferences
+                .fullscreen
+                .then_some(Fullscreen::Borderless(None)),
+        );
+        if !self.preferences.fullscreen {
+            let [width, height] = self.preferences.resolution();
+            let _ = self
+                .window
+                .request_inner_size(LogicalSize::new(width, height));
+        }
+    }
+
+    fn install_chart(&mut self, mut chart: ChartView) {
+        self.obs.cancel(&mut self.chart, Instant::now());
+        chart.inherit_controls(&self.chart);
+        self.chart = chart;
+        self.collect_import_warnings();
+        self.playfield.reset_judgment_animation();
+        self.chart.configure(&self.preferences);
+        self.reset_ui_session();
+        self.confirm_close = false;
+        if let Err(error) = self.reload_skin() {
+            self.announce(format!("皮肤读取失败 · {error}"));
+        }
+    }
+
+    fn close(&mut self, event_loop: &ActiveEventLoop) {
+        if self.obs.is_recording() {
+            self.obs.cancel(&mut self.chart, Instant::now());
+            self.close_after_obs = true;
+            self.announce("等待 OBS 停止录制".into());
+        } else if self.confirm_close {
+            event_loop.exit();
+        } else if self.chart.is_project() {
+            match self.chart.save() {
+                Ok(()) => event_loop.exit(),
+                Err(error) => {
+                    self.confirm_close = true;
+                    self.announce(format!("工程保存失败 · {error}"));
+                    self.show_ui_panel(Panel::Exit);
+                }
+            }
+        } else if self.chart.has_unsaved_file() {
+            self.confirm_close = true;
+            self.show_ui_panel(Panel::Exit);
+        } else {
+            event_loop.exit();
+        }
+    }
+
+    fn reload_skin(&mut self) -> std::io::Result<()> {
+        let assets = SkinAssets::load(&self.preferences);
+        let cover = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .and_then(|project| project.media.cover.as_deref())
+            .or(Some(assets.cover.as_path()));
+        self.combo_color = assets.combo_color;
+        self.playfield.side = assets.side;
+        self.playfield.track.background_aspect = self.graphics.set_skin(&assets, cover)?;
+        self.playfield.note_skin = assets.notes;
+        self.chart.set_sounds(assets.sounds);
+        Ok(())
+    }
+
+    fn click(&mut self) {
+        if self.chart.is_playing() || self.chart.document.is_none() {
+            return;
+        }
+        let Some(layout) = self.ui_layout(Instant::now()) else {
+            return;
+        };
+        if self
+            .playfield_pointer(&layout, &self.ui_frame(&layout))
+            .is_none()
+        {
+            return;
+        }
+        let pointer = self.pointer_target();
+        let modifiers = self.selection_modifiers();
+        self.chart.click(pointer, modifiers);
+        self.update_pointer_draft();
+    }
+
+    fn update_pointer_draft(&mut self) {
+        if !self.chart.is_playing() && self.chart.editor.wants_motion() {
+            let pointer = self.pointer_target();
+            self.chart.editor.move_pointer(pointer);
+        }
+    }
+
+    fn pointer_target(&mut self) -> Pointer {
+        let Some(layout) = self.ui_layout(Instant::now()) else {
+            return Pointer::default();
+        };
+        let Some(viewport) = layout.viewport() else {
+            return Pointer::default();
+        };
+        let pointer = self.playfield_pointer(&layout, &self.ui_frame(&layout));
+        self.configure_edit_cursor();
+        let preview = self.chart.preview();
+        let frame = self.playfield.prepare_preview(viewport, pointer, preview);
+        frame.pointer_target()
+    }
+
+    fn configure_edit_cursor(&mut self) {
+        let editing = self.chart.document.is_some() && !self.chart.is_playing();
+        let editor = &self.chart.editor;
+        self.playfield.hide_track_cursor = !editing || !editor.shows_track_cursor();
+        self.playfield.wall_follows_track = editing && editor.wall_follows_track();
+        self.playfield.wall_time = if editing {
+            editor
+                .wall_time()
+                .or(self.show_wall.then(|| self.chart.time()))
+        } else {
+            None
+        };
+    }
+
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.window.is_minimized() == Some(true) {
+            return Ok(());
+        }
+        let size = self.window.inner_size();
+        self.graphics.resize(size);
+        let was_playing = self.chart.is_playing();
+        let now = Instant::now();
+        self.chart.advance(now);
+        self.update_ui_mode(now);
+        let Some(layout) = self.ui_layout(now) else {
+            return Ok(());
+        };
+        let Some(viewport) = layout.viewport() else {
+            return Ok(());
+        };
+        let mut ui = self.ui_frame(&layout);
+        let pointer = self.playfield_pointer(&layout, &ui);
+        self.playfield.track.phase = self.chart.track_phase();
+        let playing = self.chart.is_playing();
+        self.configure_edit_cursor();
+        let preview = self.chart.preview();
+        let frame = if self.chart.document.is_some() {
+            self.playfield
+                .render_preview(viewport, pointer, preview, now)
+        } else {
+            self.playfield.prepare_frame(viewport, None)
+        };
+        if self.chart.document.is_some() && !playing && pointer.is_some() {
+            ui::cursor_information(&mut ui, &frame, &self.chart.editor);
+        }
+        match self.graphics.draw(&self.window, &frame, &layout, &ui)? {
+            DrawStatus::Presented => {
+                if playing
+                    || (self.chart.document.is_some() && self.playfield.has_judgment_animation())
+                    || self.playfield.camera_is_settling()
+                    || self.ui_needs_frame(now)
+                {
+                    if self.preferences.target_frame_rate > 0 {
+                        self.next_play_frame = Some(
+                            Instant::now()
+                                + Duration::from_secs_f64(
+                                    1.0 / f64::from(self.preferences.target_frame_rate),
+                                ),
+                        );
+                    } else {
+                        self.window.request_redraw();
+                    }
+                }
+                if was_playing {
+                    self.window.set_title(&self.chart.title());
+                }
+            }
+            DrawStatus::Occluded => {}
+            DrawStatus::Retry => self.window.request_redraw(),
+            DrawStatus::Lost => {
+                self.graphics = pollster::block_on(Graphics::new(Arc::clone(&self.window)))?;
+                self.reload_skin()?;
+                self.window.request_redraw();
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,414 @@
+use std::collections::{HashMap, HashSet};
+
+use arcade_chart::{Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId};
+use arcade_playback::Timeline;
+
+use super::{DraftNote, DraftPreview, Editor, history::Edit, select_id};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferMode {
+    Copy,
+    Cut,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditError {
+    OperationInProgress,
+    EmptySelection,
+    UnsupportedSelection,
+    InvalidValue,
+    InvalidTime,
+    ArcTapOutOfRange,
+    UnknownTimingGroup,
+    UnknownEvent,
+    LastTiming,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(match self {
+            Self::OperationInProgress => "有正在进行的操作",
+            Self::EmptySelection => "请先选择音符",
+            Self::UnsupportedSelection => "选中的事件不支持此操作",
+            Self::InvalidValue => "参数数值无效",
+            Self::InvalidTime => "时刻或时长超出允许范围",
+            Self::ArcTapOutOfRange => "ArcTap 超出了所在 Arc 的时间范围",
+            Self::UnknownTimingGroup => "Timing Group 不存在",
+            Self::UnknownEvent => "事件不存在",
+            Self::LastTiming => "每条轨道须保留至少一个 Timing",
+        })
+    }
+}
+
+impl std::error::Error for EditError {}
+
+struct TransferItem {
+    group: Option<TimingGroupId>,
+    original: Event,
+    child: Option<EventId>,
+}
+
+pub(super) struct Transfer {
+    items: Vec<TransferItem>,
+    mode: TransferMode,
+    hidden: HashSet<EventId>,
+    ghosts: Vec<DraftNote>,
+    anchor: ChartTimeMs,
+    last_time: Option<ChartTimeMs>,
+    error: Option<EditError>,
+}
+
+impl Transfer {
+    fn new(chart: &Chart, selection: &[EventId], mode: TransferMode) -> Option<Self> {
+        let selected: HashSet<_> = selection.iter().copied().collect();
+        let mut items = HashMap::with_capacity(selected.len());
+        for (location, event) in chart.entries() {
+            let mut add = |id, child, original| {
+                items.insert(
+                    id,
+                    TransferItem {
+                        group: location.group,
+                        original,
+                        child,
+                    },
+                );
+            };
+            if selected.contains(&event.id) {
+                add(event.id, None, event.clone());
+            } else if let EventKind::Arc(note) = &event.kind {
+                for child in note
+                    .taps()
+                    .iter()
+                    .filter(|child| selected.contains(&child.id))
+                {
+                    add(
+                        child.id,
+                        Some(child.id),
+                        event.arc_tap_snapshot(child).unwrap(),
+                    );
+                }
+            }
+        }
+        let items: Vec<_> = selection.iter().filter_map(|id| items.remove(id)).collect();
+        let anchor = items.iter().map(TransferItem::first_timing).min()?;
+        let hidden = if mode == TransferMode::Cut {
+            selected
+        } else {
+            HashSet::new()
+        };
+        let mut transfer = Self {
+            items,
+            mode,
+            hidden,
+            ghosts: Vec::new(),
+            anchor,
+            last_time: None,
+            error: None,
+        };
+        transfer.update(anchor);
+        Some(transfer)
+    }
+
+    pub fn preview(&self) -> DraftPreview<'_> {
+        DraftPreview {
+            notes: &self.ghosts,
+            hidden: Some(&self.hidden),
+        }
+    }
+
+    pub fn status(&self) -> &'static str {
+        match (self.mode, self.error) {
+            (_, Some(EditError::ArcTapOutOfRange)) => "ArcTap 超出父 Arc，重新定位",
+            (_, Some(_)) => "时间超出 AFF 范围，重新定位",
+            (TransferMode::Copy, None) => "定位复制",
+            (TransferMode::Cut, None) => "定位剪切",
+        }
+    }
+
+    pub fn update(&mut self, time: ChartTimeMs) {
+        if self.last_time == Some(time) {
+            return;
+        }
+        self.last_time = Some(time);
+        let offset = i128::from(time.0) - i128::from(self.anchor.0);
+        let mut error = None;
+        let ghosts =
+            self.items
+                .iter()
+                .map(|item| {
+                    let mut event = item.original.clone();
+                    if item.child.is_some() {
+                        let EventKind::Arc(note) = &mut event.kind else {
+                            unreachable!()
+                        };
+                        note.update_tap_times(|tap| shifted(tap.timing, offset))?;
+                    } else {
+                        shift_note(&mut event, offset)?;
+                    }
+                    if let EventKind::Arc(note) = &event.kind
+                        && note.taps().iter().any(|tap| {
+                            !(note.spec.timing..=note.spec.end_timing).contains(&tap.timing)
+                        })
+                    {
+                        error = Some(EditError::ArcTapOutOfRange);
+                    }
+                    Ok(DraftNote {
+                        group: item.group,
+                        event,
+                        replaces: None,
+                        only_taps: item.child.is_some(),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>();
+        match ghosts {
+            Ok(ghosts) => {
+                self.ghosts = ghosts;
+                self.error = error;
+            }
+            Err(reason) => self.error = Some(reason),
+        }
+    }
+}
+
+impl TransferItem {
+    fn first_timing(&self) -> ChartTimeMs {
+        let timing = self.original.kind.timing();
+        if let EventKind::Arc(arc) = &self.original.kind {
+            if self.child.is_some() {
+                return arc.taps()[0].timing;
+            }
+            return arc
+                .taps()
+                .iter()
+                .map(|tap| tap.timing)
+                .fold(timing, ChartTimeMs::min);
+        }
+        timing
+    }
+}
+
+impl Editor {
+    pub fn begin_transfer(&mut self, mode: TransferMode) -> Result<(), EditError> {
+        self.require_idle()?;
+        self.transfer = Some(
+            Transfer::new(&self.chart, &self.selection, mode).ok_or(EditError::EmptySelection)?,
+        );
+        self.selection.clear();
+        self.range_anchor = None;
+        self.ghost = None;
+        Ok(())
+    }
+
+    pub fn confirm_transfer(&mut self, time: ChartTimeMs, select_pasted: bool) -> bool {
+        let Some(transfer) = &mut self.transfer else {
+            return false;
+        };
+        transfer.update(time);
+        if transfer.error.is_some() {
+            return false;
+        }
+        let transfer = self.transfer.take().unwrap();
+        let mut edits = self.removal_edits(&transfer.hidden);
+        for edit in &edits {
+            edit.apply(&mut self.chart, true);
+        }
+        for (item, ghost) in transfer.items.into_iter().zip(transfer.ghosts) {
+            let Event { id, kind } = ghost.event;
+            match item.child {
+                Some(_) => {
+                    let EventKind::Arc(note) = kind else {
+                        unreachable!()
+                    };
+                    let parent = self.chart.locate_note(id).unwrap();
+                    let location = parent.location;
+                    let before = parent.event.clone();
+                    let child = self.chart.add_arc_tap(id, note.taps()[0].timing).unwrap();
+                    let after = self.chart.locate_note(id).unwrap().event.clone();
+                    edits.push(Edit {
+                        location,
+                        before: Some(before),
+                        after: Some(after),
+                    });
+                    if select_pasted {
+                        select_id(&mut self.selection, child);
+                    }
+                }
+                None => {
+                    let id = self.push_event(ghost.group, kind);
+                    let edit = self.addition(id);
+                    if select_pasted {
+                        if let EventKind::Arc(note) = &edit.after.as_ref().unwrap().kind {
+                            self.selection.extend(note.taps().iter().map(|tap| tap.id));
+                        }
+                        select_id(&mut self.selection, id);
+                    }
+                    edits.push(edit);
+                }
+            }
+        }
+        self.history.record(edits);
+        true
+    }
+
+    pub fn mirror_selection(&mut self) -> Result<(), EditError> {
+        self.require_idle()?;
+        self.edit_selected_notes(|kind| match kind {
+            EventKind::Tap(note) => note.lane = 5 - note.lane.min(5),
+            EventKind::Hold(note) => note.lane = 5 - note.lane.min(5),
+            EventKind::Arc(note) => {
+                note.spec.start_position[0] = 1.0 - note.spec.start_position[0];
+                note.spec.end_position[0] = 1.0 - note.spec.end_position[0];
+                if note.spec.color < 2 {
+                    note.spec.color = 1_i32.wrapping_sub(note.spec.color);
+                }
+            }
+            _ => {}
+        });
+        Ok(())
+    }
+
+    pub fn snap_selection(&mut self, timeline: &Timeline, density: f32) -> Result<(), EditError> {
+        self.require_idle()?;
+        let scroll = timeline.scroll(self.group);
+        let end = timeline.end();
+        let snap = |time: ChartTimeMs| scroll.edit_grid_times(time, end, density).0.unwrap_or(time);
+        let next = |time: ChartTimeMs| {
+            let (nearest, next) = scroll.edit_grid_times(time, end, density);
+            let next = next.unwrap_or_else(|| {
+                nearest.map_or(ChartTimeMs(time.0.saturating_add(50)), |_| time)
+            });
+            valid_time(i128::from(next.0))
+        };
+        let selected: HashSet<_> = self.selection.iter().copied().collect();
+        let mut edits = Vec::new();
+        for (location, before) in self.chart.entries() {
+            let parent_selected = selected.contains(&before.id);
+            let child_selected = matches!(&before.kind, EventKind::Arc(arc)
+                if arc.taps().iter().any(|tap| selected.contains(&tap.id)));
+            if !parent_selected && !child_selected {
+                continue;
+            }
+            let mut after = before.clone();
+            match &mut after.kind {
+                EventKind::Tap(note) => note.timing = snap(note.timing),
+                EventKind::Hold(note) => {
+                    note.timing = snap(note.timing);
+                    note.end_timing = snap(note.end_timing).max(note.timing);
+                    if note.end_timing == note.timing {
+                        note.end_timing = next(note.timing)?;
+                    }
+                }
+                EventKind::Arc(note) => {
+                    let has_taps = !note.taps().is_empty();
+                    let spec = &mut note.spec;
+                    if parent_selected {
+                        let carrier =
+                            spec.end_timing.0.checked_sub(spec.timing.0) == Some(1) && has_taps;
+                        spec.timing = snap(spec.timing);
+                        spec.end_timing = if carrier {
+                            shifted(spec.timing, 1)?
+                        } else {
+                            snap(spec.end_timing).max(spec.timing)
+                        };
+                        let stationary = spec
+                            .start_position
+                            .into_iter()
+                            .zip(spec.end_position)
+                            .all(|(a, b)| approximately(a, b));
+                        if spec.end_timing == spec.timing && (has_taps || stationary) {
+                            spec.end_timing = next(spec.timing)?;
+                        }
+                    }
+                    let range = spec.timing..=spec.end_timing;
+                    if range.is_empty() && has_taps {
+                        return Err(EditError::ArcTapOutOfRange);
+                    }
+                    note.update_tap_times::<EditError>(|tap| {
+                        if parent_selected || selected.contains(&tap.id) {
+                            Ok(snap(tap.timing).clamp(*range.start(), *range.end()))
+                        } else {
+                            Ok(tap.timing)
+                        }
+                    })?;
+                }
+                _ => continue,
+            }
+            if *before != after {
+                edits.push(Edit {
+                    location,
+                    before: Some(before.clone()),
+                    after: Some(after),
+                });
+            }
+        }
+        self.apply_edits(edits);
+        Ok(())
+    }
+
+    pub(super) fn require_idle(&self) -> Result<(), EditError> {
+        if self.has_operation() {
+            Err(EditError::OperationInProgress)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn edit_selected_notes(&mut self, mut transform: impl FnMut(&mut EventKind)) {
+        let selected: HashSet<_> = self.selection.iter().copied().collect();
+        let edits = self
+            .chart
+            .entries()
+            .filter_map(|(location, before)| {
+                if !selected.contains(&before.id) {
+                    return None;
+                }
+                let mut after = before.clone();
+                transform(&mut after.kind);
+                (*before != after).then(|| Edit {
+                    location,
+                    before: Some(before.clone()),
+                    after: Some(after),
+                })
+            })
+            .collect();
+        self.apply_edits(edits);
+    }
+
+    pub(super) fn push_event(&mut self, group: Option<TimingGroupId>, kind: EventKind) -> EventId {
+        match group {
+            Some(group) => self.chart.push_group_event(group, kind).unwrap(),
+            None => self.chart.push_event(kind),
+        }
+    }
+}
+
+fn shift_note(event: &mut Event, offset: i128) -> Result<(), EditError> {
+    match &mut event.kind {
+        EventKind::Tap(note) => note.timing = shifted(note.timing, offset)?,
+        EventKind::Hold(note) => {
+            note.timing = shifted(note.timing, offset)?;
+            note.end_timing = shifted(note.end_timing, offset)?;
+        }
+        EventKind::Arc(note) => {
+            note.spec.timing = shifted(note.spec.timing, offset)?;
+            note.spec.end_timing = shifted(note.spec.end_timing, offset)?;
+            note.update_tap_times(|tap| shifted(tap.timing, offset))?;
+        }
+        _ => return Err(EditError::UnsupportedSelection),
+    }
+    Ok(())
+}
+
+pub(super) fn valid_time(time: i128) -> Result<ChartTimeMs, EditError> {
+    i32::try_from(time)
+        .map(|value| ChartTimeMs(i64::from(value)))
+        .map_err(|_| EditError::InvalidTime)
+}
+
+fn shifted(time: ChartTimeMs, offset: i128) -> Result<ChartTimeMs, EditError> {
+    valid_time(i128::from(time.0) + offset)
+}
+
+fn approximately(a: f32, b: f32) -> bool {
+    (a - b).abs() < (1e-6 * a.abs().max(b.abs())).max(8.0 * f32::from_bits(1))
+}

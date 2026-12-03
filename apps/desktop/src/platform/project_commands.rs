@@ -1,0 +1,252 @@
+use std::{io, path::PathBuf, str::FromStr};
+
+use crate::project::{
+    Preferences, ProjectResult, SnapshotKind, executable_folder, parse_resolution,
+};
+
+use super::{ViewportWindow, system::open_path};
+
+impl ViewportWindow {
+    pub(super) fn execute_project_command(&mut self, input: &str) -> ProjectResult<String> {
+        let (name, value) = split(input.trim());
+        let value = value.trim_matches('"');
+        match name {
+            "open" => {
+                if self.chart.has_unsaved_file() {
+                    return Err(invalid("请先保存当前谱面"));
+                }
+                if value.is_empty() {
+                    return Err(invalid("请输入工程目录或 AFF 路径"));
+                }
+                let chart = super::ChartView::open(Some(PathBuf::from(value)))?;
+                self.install_chart(chart);
+                Ok("已打开".into())
+            }
+            "folder" => {
+                let document = self
+                    .chart
+                    .document
+                    .as_ref()
+                    .ok_or_else(|| invalid("请先打开谱面"))?;
+                let root = document
+                    .project
+                    .as_ref()
+                    .map(|project| project.root())
+                    .or_else(|| document.path().parent())
+                    .ok_or_else(|| invalid("目录不存在"))?;
+                open_path(root)?;
+                Ok("已打开目录".into())
+            }
+            "info" => self
+                .chart
+                .resource_status()
+                .ok_or_else(|| invalid("请先打开工程目录")),
+            "faults" => {
+                let (path, count) = self.check_project_faults()?;
+                if value == "open" {
+                    open_path(&path)?;
+                }
+                Ok(format!("检查完成 · {count} 个问题 · Arcade/ChartFault.txt"))
+            }
+            "title" | "artist" | "rating" | "bpm" | "offset" => self.edit_project(name, value),
+            "recover" => {
+                let (kind, index) = split(value);
+                let kind = match kind {
+                    "autosave" => SnapshotKind::Autosave,
+                    "backup" => SnapshotKind::Backup,
+                    _ => return Err(invalid("recover autosave 或 recover backup")),
+                };
+                let (index, force) = index
+                    .strip_suffix('!')
+                    .map_or((index, false), |index| (index.trim(), true));
+                if self.chart.has_unsaved_file() && !force {
+                    return Err(invalid("请先保存当前编辑，或在命令末尾加 !"));
+                }
+                self.obs.cancel(&mut self.chart, std::time::Instant::now());
+                self.chart
+                    .restore(kind, if index.is_empty() { 0 } else { parse(index)? })
+            }
+            "skin-reload" => {
+                self.reload_skin()?;
+                Ok("皮肤已重载".into())
+            }
+            command if command.starts_with("obs-") => {
+                self.obs.command(command, value, &mut self.chart)
+            }
+            "resolution" | "fullscreen" | "fps" | "velocity" | "undo" | "sync" | "auto"
+            | "global-offset" | "sort" | "skin" | "side" | "note" | "theme" | "background"
+            | "skin-background" => self.edit_preference(name, value),
+            _ => Err(invalid("工程命令见 README 的 PROJECT 操作表")),
+        }
+    }
+
+    pub(super) fn check_project_faults(&self) -> ProjectResult<(PathBuf, usize)> {
+        let project = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|document| document.project.as_ref())
+            .ok_or_else(|| invalid("请先打开工程目录"))?;
+        project.write_fault_report(self.chart.editor.chart())
+    }
+
+    fn edit_project(&mut self, name: &str, value: &str) -> ProjectResult<String> {
+        if name == "offset" {
+            self.chart.editor.set_audio_offset(parse(value)?)?;
+            self.chart.refresh_timeline();
+            self.chart.seek(self.chart.time().0);
+            return Ok("AFF AudioOffset 已更新".into());
+        }
+        let project = self
+            .chart
+            .document
+            .as_mut()
+            .and_then(|document| document.project.as_mut())
+            .ok_or_else(|| invalid("请先打开工程目录"))?;
+        let difficulty = project.difficulty.index();
+        let scoped = project.media.difficulty_audio;
+        let bpm = if name == "bpm" {
+            let bpm: f32 = parse(value)?;
+            if !bpm.is_finite() {
+                return Err(invalid("BPM 必须是有限数"));
+            }
+            if bpm <= 0.0 { 100.0 } else { bpm }
+        } else {
+            0.0
+        };
+        project.update_metadata(|data| match name {
+            "title" => data.title = Some(value.into()),
+            "artist" => data.artist = Some(value.into()),
+            "rating" => {
+                data.difficulties[difficulty]
+                    .get_or_insert_with(Default::default)
+                    .rating = Some(value.into())
+            }
+            "bpm" if scoped => {
+                data.difficulties[difficulty]
+                    .get_or_insert_with(Default::default)
+                    .base_bpm = bpm
+            }
+            "bpm" => data.base_bpm = bpm,
+            _ => unreachable!(),
+        })?;
+        if name == "bpm" {
+            self.chart.rebuild_timeline();
+        }
+        Ok("工程属性已写入 Project.arcade".into())
+    }
+
+    fn edit_preference(&mut self, name: &str, value: &str) -> ProjectResult<String> {
+        let mut settings = self.preferences.clone();
+        let changed_skin = patch_preference(&mut settings, name, value)?;
+        settings.save(&self.preferences_path)?;
+        self.preferences = settings;
+        self.chart.configure(&self.preferences);
+        if changed_skin {
+            self.reload_skin()?;
+        }
+        if matches!(name, "resolution" | "fullscreen") {
+            self.configure_window();
+        }
+        Ok(format!("设置已保存 · {name}"))
+    }
+}
+
+fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> ProjectResult<bool> {
+    match name {
+        "resolution" if parse_resolution(value).is_some() => {
+            settings.screen_resolution = value.into()
+        }
+        "fullscreen" => settings.fullscreen = toggle(value)?,
+        "fps" => {
+            let fps: i32 = parse(value)?;
+            if fps != -1 && !(1..=1000).contains(&fps) {
+                return Err(invalid("FPS 须为 -1 或 1–1000"));
+            }
+            settings.target_frame_rate = fps;
+        }
+        "velocity" => settings.velocity = parse::<u32>(value)?.clamp(30, 195),
+        "undo" => settings.undo_buffer_size = parse(value)?,
+        "sync" => settings.playback_sync = toggle(value)?,
+        "auto" => settings.auto = toggle(value)?,
+        "global-offset" => settings.global_audio_offset = parse(value)?,
+        "sort" => {
+            settings.chart_sort_mode = match value {
+                "timing" => 0,
+                "type" => 1,
+                _ => return Err(invalid("sort timing 或 sort type")),
+            }
+        }
+        "skin" => {
+            settings.skin_folder = optional(value).map(PathBuf::from);
+            if let Some(path) = &settings.skin_folder
+                && !path.is_dir()
+            {
+                return Err(invalid("皮肤文件夹不存在"));
+            }
+        }
+        "side" => {
+            if !["light", "conflict", "colorless", "lephon"]
+                .iter()
+                .any(|name| value.eq_ignore_ascii_case(name))
+            {
+                return Err(invalid("side light、conflict、colorless 或 lephon"));
+            }
+            settings.selected_side = value.into();
+        }
+        "note" => settings.selected_note = optional(value).map(str::to_owned),
+        "theme" => settings.selected_theme = optional(value).map(str::to_owned),
+        "skin-background" => {
+            settings.selected_background = optional(value).map(str::to_owned);
+            settings.external_background = None;
+            settings.selected_side.clear();
+            settings.selected_theme = None;
+        }
+        "background" => {
+            settings.external_background = optional(value).map(|value| {
+                let path = PathBuf::from(value);
+                if path.is_file() {
+                    path
+                } else {
+                    executable_folder()
+                        .join("Background")
+                        .join(format!("{value}.jpg"))
+                }
+            });
+            if let Some(path) = &settings.external_background {
+                crate::project::load_image(path)?;
+            }
+        }
+        _ => return Err(invalid("设置的值无效")),
+    }
+    Ok(matches!(
+        name,
+        "skin" | "side" | "note" | "theme" | "skin-background" | "background"
+    ))
+}
+
+pub(super) fn split(value: &str) -> (&str, &str) {
+    value
+        .split_once(char::is_whitespace)
+        .map_or((value, ""), |(name, tail)| (name, tail.trim()))
+}
+
+pub(super) fn invalid(message: &str) -> Box<dyn std::error::Error> {
+    io::Error::new(io::ErrorKind::InvalidInput, message.to_owned()).into()
+}
+
+pub(super) fn parse<T: FromStr>(value: &str) -> ProjectResult<T> {
+    value.parse().map_err(|_| invalid("参数格式无效"))
+}
+
+fn toggle(value: &str) -> ProjectResult<bool> {
+    match value {
+        "on" | "true" => Ok(true),
+        "off" | "false" => Ok(false),
+        _ => Err(invalid("请填写 on 或 off")),
+    }
+}
+
+fn optional(value: &str) -> Option<&str> {
+    (!value.is_empty() && value != "default").then_some(value)
+}

@@ -1,0 +1,419 @@
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use arcade_presentation::playfield::{NoteSkin, SfxMesh, SkinSide, Texture};
+use serde_json::Value;
+
+use super::{Preferences, media::AudioFile};
+
+#[derive(Clone, Debug)]
+pub struct BackgroundChoice {
+    pub name: String,
+    pub image: Option<PathBuf>,
+    pub side: Option<String>,
+    pub theme: Option<String>,
+    pub external: bool,
+}
+
+pub struct SkinAssets {
+    pub textures: HashMap<Texture, PathBuf>,
+    pub cover: PathBuf,
+    pub ui_root: PathBuf,
+    pub sounds: SkinSounds,
+    pub side: SkinSide,
+    pub notes: NoteSkin,
+    pub combo_color: [u8; 4],
+}
+
+#[derive(Clone, Default)]
+pub struct SkinSounds {
+    pub tap: Option<AudioFile>,
+    pub arc: Option<AudioFile>,
+    pub shutter_open: Option<AudioFile>,
+    pub shutter_close: Option<AudioFile>,
+}
+
+impl SkinAssets {
+    pub fn choices(preferences: &Preferences, kind: &str) -> Vec<String> {
+        let spec = read_skin_spec(&skin_folder(preferences));
+        collection_names(&spec[kind]).map(str::to_owned).collect()
+    }
+
+    pub fn backgrounds(preferences: &Preferences) -> Vec<BackgroundChoice> {
+        let root = skin_folder(preferences);
+        let spec = read_skin_spec(&root);
+        let themes: Vec<_> = collection_names(&spec["theme"]).collect();
+        let mut choices = Vec::<BackgroundChoice>::new();
+        if let Some(entries) = spec["background"].as_array() {
+            for entry in entries {
+                let Some(name) = entry["name"].as_str() else {
+                    continue;
+                };
+                let filename = entry["file"].as_str().unwrap_or(name);
+                let Some(image) = asset(&root.join("Playfield/Background"), filename, "jpg")
+                    .filter(|path| path.is_file())
+                else {
+                    continue;
+                };
+                if choices.iter().any(|choice| choice.name == name) {
+                    continue;
+                }
+                choices.push(BackgroundChoice {
+                    name: name.into(),
+                    image: Some(image),
+                    external: false,
+                    side: entry["side"]
+                        .as_str()
+                        .map(str::to_ascii_lowercase)
+                        .filter(|side| {
+                            matches!(side.as_str(), "light" | "conflict" | "colorless" | "lephon")
+                        }),
+                    theme: entry["theme"]
+                        .as_str()
+                        .filter(|name| themes.contains(name))
+                        .map(str::to_owned),
+                });
+            }
+        }
+        if choices.is_empty() {
+            let default_theme = themes[0];
+            for (name, side) in [
+                ("DefaultLight", "light"),
+                ("DefaultConflict", "conflict"),
+                ("DefaultColorless", "colorless"),
+                ("DefaultLephon", "colorless"),
+            ] {
+                choices.push(BackgroundChoice {
+                    name: format!("\"{name}\""),
+                    image: None,
+                    side: Some(side.into()),
+                    theme: Some(default_theme.into()),
+                    external: false,
+                });
+            }
+        }
+        let mut external: Vec<_> = fs::read_dir(executable_folder().join("Background"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("jpg"))
+            })
+            .collect();
+        external.sort();
+        choices.extend(external.into_iter().filter_map(|path| {
+            let name = path.file_stem()?.to_str()?.to_owned();
+            Some(BackgroundChoice {
+                name,
+                image: Some(path),
+                side: None,
+                theme: None,
+                external: true,
+            })
+        }));
+        choices
+    }
+
+    pub fn load(preferences: &Preferences) -> Self {
+        let root = skin_folder(preferences);
+        let spec = read_skin_spec(&root);
+        let background = spec["background"].as_array().and_then(|entries| {
+            match &preferences.selected_background {
+                Some(name) => entries
+                    .iter()
+                    .find(|entry| entry["name"].as_str() == Some(name)),
+                None => entries
+                    .iter()
+                    .find(|entry| entry["name"].as_str().is_some()),
+            }
+        });
+        let selected_side = if preferences.selected_side.is_empty() {
+            background
+                .and_then(|entry| entry["side"].as_str())
+                .unwrap_or("light")
+        } else {
+            &preferences.selected_side
+        }
+        .to_ascii_lowercase();
+        let side = if selected_side == "conflict" {
+            SkinSide::Conflict
+        } else {
+            SkinSide::Light
+        };
+        let theme = preferences
+            .selected_theme
+            .as_deref()
+            .or_else(|| background.and_then(|entry| entry["theme"].as_str()));
+        let mut textures = HashMap::new();
+        let field = root.join("Playfield");
+        let note_directory = field.join("Note");
+        let track_directory = field.join("Track");
+        let particle_directory = field.join("Particle");
+        for (texture, name) in [
+            (Texture::BackgroundDarken, "BackgroundDarken.png"),
+            (Texture::SkyInputLabel, "SkyInput/SkyInputLabel.png"),
+            (Texture::SkyInputLine, "SkyInput/SkyInputLine.png"),
+            (Texture::Divider, "Track/TrackLaneDivider.png"),
+            (Texture::ParticleArc, "Particle/ParticleArc.png"),
+            (Texture::ParticleSfxTap, "Particle/ParticleSfxTap.png"),
+            (Texture::ArcCap, "Note/ArcCap.png"),
+            (Texture::ArcTapShadow, "Note/ArcTapShadow.png"),
+            (Texture::HeightIndicator, "Note/HeightIndicator.png"),
+            (Texture::ArcBody(false), "Note/ArcBody/ArcBody.png"),
+            (Texture::ArcBody(true), "Note/ArcBody/ArcBodyHighlight.png"),
+        ] {
+            textures.insert(texture, field.join(name));
+        }
+        let note = collection(&spec["note"], preferences.selected_note.as_deref());
+        let theme = collection(&spec["theme"], theme);
+        for (texture, key, folder, extension) in [
+            (
+                Texture::Tap(side),
+                "tapnote",
+                note_directory.join("TapNote"),
+                "png",
+            ),
+            (
+                Texture::Hold(side, false),
+                "holdnote",
+                note_directory.join("HoldNote"),
+                "png",
+            ),
+            (
+                Texture::Hold(side, true),
+                "holdnote-highlight",
+                note_directory.join("HoldNote"),
+                "png",
+            ),
+            (
+                Texture::ArcTap(side),
+                "arctap",
+                note_directory.join("ArcTap"),
+                "png",
+            ),
+            (
+                Texture::SfxArcTap(side, false),
+                "sfx-arctap-note",
+                note_directory.join("SfxArcTap"),
+                "jpg",
+            ),
+            (
+                Texture::SfxArcTap(side, true),
+                "sfx-arctap-core",
+                note_directory.join("SfxArcTap"),
+                "jpg",
+            ),
+            (
+                Texture::Track(side),
+                "track",
+                track_directory.join("TrackBase"),
+                "png",
+            ),
+            (
+                Texture::ExtraLane(side),
+                "track-extra",
+                track_directory.join("TrackExtra"),
+                "png",
+            ),
+            (
+                Texture::CriticalLine,
+                "track-critical-line",
+                track_directory.join("CriticalLine"),
+                "png",
+            ),
+            (
+                Texture::ExtraCriticalLine,
+                "track-critical-line-extra",
+                track_directory.join("CriticalLine"),
+                "png",
+            ),
+            (
+                Texture::ParticleNote,
+                "particle-note",
+                particle_directory.join("ParticleNote"),
+                "png",
+            ),
+        ] {
+            let collection = if key.starts_with("track") || key == "particle-note" {
+                theme
+            } else {
+                note
+            };
+            if let Some(path) = named_asset(collection, &selected_side, key, &folder, extension) {
+                textures.insert(texture, path);
+            }
+        }
+        if let Some(path) = preferences.external_background.clone().or_else(|| {
+            let entry = background?;
+            let name = entry["file"].as_str().or(entry["name"].as_str())?;
+            asset(&field.join("Background"), name, "jpg")
+        }) {
+            textures.insert(Texture::Background(side), path);
+        }
+        let note_color = |key| named_color(note, &selected_side, key);
+        let theme_color = |key| named_color(theme, &selected_side, key);
+        let model_path = field.join("Note/SfxArcTap/SfxArcTap.obj");
+        let model = fs::read_to_string(&model_path).ok().and_then(|text| {
+            let model = SfxMesh::parse(&text);
+            if model.is_none() {
+                eprintln!("SFX ArcTap 模型读取失败 · {}", model_path.display());
+            }
+            model
+        });
+        Self {
+            textures,
+            cover: root.join("UI/UnknownCover.jpg"),
+            ui_root: root.clone(),
+            side,
+            combo_color: theme_color("combo-text-color").map_or_else(
+                || {
+                    if side == SkinSide::Conflict {
+                        [150, 100, 175, 191]
+                    } else {
+                        [120, 60, 120, 191]
+                    }
+                },
+                |[r, g, b, _]| [r, g, b, 0.75].map(|v| (v * 255.).round() as u8),
+            ),
+            notes: NoteSkin {
+                arc_low: [
+                    "arc-blue-low",
+                    "arc-red-low",
+                    "arc-green-low",
+                    "arc-unknown-low",
+                ]
+                .map(note_color),
+                arc_high: [
+                    "arc-blue-high",
+                    "arc-red-high",
+                    "arc-green-high",
+                    "arc-unknown-high",
+                ]
+                .map(note_color),
+                void: note_color("arc-void"),
+                designant: note_color("arc-designant"),
+                tap_designant: note_color("arctap-designant"),
+                connection: note_color("connection-line-color"),
+                particle: ["particle-arc-start-color", "particle-arc-end-color"].map(theme_color),
+                sfx_model: model,
+            },
+            sounds: SkinSounds {
+                tap: AudioFile::open(root.join("Sound/Tap.wav")),
+                arc: AudioFile::open(root.join("Sound/Arc.wav")),
+                shutter_open: AudioFile::open(root.join("Sound/ShutterOpen.wav")),
+                shutter_close: AudioFile::open(root.join("Sound/ShutterClose.wav")),
+            },
+        }
+    }
+}
+
+fn skin_folder(preferences: &Preferences) -> PathBuf {
+    preferences
+        .skin_folder
+        .clone()
+        .unwrap_or_else(|| executable_folder().join("Skin"))
+}
+
+fn read_skin_spec(root: &Path) -> Value {
+    let path = root.join("Arcade-editor-skin.json");
+    fs::read(&path)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+                .map_err(|error| eprintln!("皮肤配置读取失败 · {} · {error}", path.display()))
+                .ok()
+        })
+        .unwrap_or(Value::Null)
+}
+
+type Collection<'a> = (&'a Value, &'a Value);
+
+fn collection_names(base: &Value) -> impl Iterator<Item = &str> {
+    let default = base["default-name"]
+        .as_str()
+        .or_else(|| base["default"].as_str())
+        .unwrap_or("\"Default\"");
+    std::iter::once(default).chain(
+        base["additional"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["name"].as_str()),
+    )
+}
+
+fn collection<'a>(base: &'a Value, selected: Option<&str>) -> Collection<'a> {
+    let chosen = selected
+        .filter(|name| {
+            base["default"].as_str() != Some(*name) && base["default-name"].as_str() != Some(*name)
+        })
+        .and_then(|name| {
+            base["additional"]
+                .as_array()?
+                .iter()
+                .find(|entry| entry["name"].as_str() == Some(name))
+        });
+    (chosen.unwrap_or(base), base)
+}
+
+fn named_asset(
+    collection: Collection<'_>,
+    selected_side: &str,
+    key: &str,
+    folder: &Path,
+    extension: &str,
+) -> Option<PathBuf> {
+    side_fields(collection, selected_side)
+        .into_iter()
+        .filter_map(|fields| fields[key].as_str())
+        .filter_map(|name| asset(folder, name, extension))
+        .find(|path| path.is_file())
+}
+
+fn named_color(collection: Collection<'_>, selected_side: &str, key: &str) -> Option<[f32; 4]> {
+    side_fields(collection, selected_side)
+        .into_iter()
+        .filter_map(|fields| fields[key].as_str())
+        .find_map(|color| {
+            let text = color.strip_prefix('#')?;
+            let rgb = (text.len() == 6)
+                .then(|| u32::from_str_radix(text, 16).ok())
+                .flatten()?;
+            Some([
+                (rgb >> 16) as f32 / 255.0,
+                ((rgb >> 8) & 255) as f32 / 255.0,
+                (rgb & 255) as f32 / 255.0,
+                1.0,
+            ])
+        })
+}
+
+fn side_fields<'a>((chosen, base): Collection<'a>, selected_side: &str) -> [&'a Value; 2] {
+    [&chosen[selected_side], &base[selected_side]]
+}
+
+fn asset(folder: &Path, name: &str, extension: &str) -> Option<PathBuf> {
+    let mut pieces = Path::new(name).components();
+    if let Some(std::path::Component::Normal(name)) = pieces.next()
+        && pieces.next().is_none()
+    {
+        let mut name = name.to_os_string();
+        name.push(format!(".{extension}"));
+        return Some(folder.join(name));
+    }
+    None
+}
+
+pub fn executable_folder() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_owned))
+        .unwrap_or_else(|| PathBuf::from("."))
+}

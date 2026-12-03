@@ -1,0 +1,57 @@
+use crate::ChartTimeMs;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraEase {
+    Linear,
+    QuadraticIn,
+    QuadraticOut,
+    Reset,
+    Smooth,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Camera {
+    pub timing: ChartTimeMs,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 3],
+    pub easing: CameraEase,
+    pub duration: ChartTimeMs,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneParameter {
+    Integer(i32),
+    Decimal(f32),
+    Word(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneAction {
+    TrackHide,
+    TrackShow,
+    TrackDisplay {
+        duration: f32,
+        value: i32,
+    },
+    HideGroup {
+        enabled: bool,
+    },
+    EnwidenCamera {
+        duration: f32,
+        enabled: bool,
+    },
+    EnwidenLanes {
+        duration: f32,
+        enabled: bool,
+    },
+    Unknown {
+        name: String,
+        parameters: Vec<SceneParameter>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneControl {
+    pub timing: ChartTimeMs,
+    pub action: SceneAction,
+}

@@ -1,0 +1,614 @@
+use std::{
+    cell::Cell,
+    error::Error,
+    io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use crate::project::{
+    Difficulty, Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds,
+    SnapshotKind, WatchUpdate,
+};
+use arcade_aff::{DecodedChart, SortMode};
+use arcade_chart::{Chart, ChartTimeMs};
+use arcade_editor::{EditError, Editor, NoteAction, Pointer, SelectionModifiers};
+use arcade_playback::{Step, Timeline, Transport};
+use arcade_presentation::playfield::Preview;
+
+pub(super) struct ChartView {
+    pub editor: Editor,
+    pub(super) import_warnings: Vec<arcade_aff::Diagnostic>,
+    timeline: Timeline,
+    score_cache: Cell<Option<(ChartTimeMs, arcade_playback::Score)>>,
+    transport: Transport,
+    pub(super) document: Option<Document>,
+    pub show_grid: bool,
+    pub grid_density: f32,
+    timeline_revision: u64,
+    saved_revision: u64,
+    phase: f32,
+    track_phase_sample: Option<Instant>,
+    audio: PreviewAudio,
+    pub sort_mode: SortMode,
+    watch: Option<ExternalWatch>,
+    last_autosave: Instant,
+    preferences: Preferences,
+    sounds: SkinSounds,
+}
+
+impl ChartView {
+    pub fn open(path: Option<PathBuf>) -> Result<Self, Box<dyn Error>> {
+        match path {
+            Some(path) => {
+                let (document, decoded) = Document::open(&path)?;
+                Ok(Self::from_open(Some(document), decoded))
+            }
+            None => {
+                let decoded = arcade_aff::decode(b"AudioOffset:0\n-\ntiming(0,100.00,4.00);\n")?;
+                Ok(Self::from_open(None, decoded))
+            }
+        }
+    }
+
+    fn from_open(document: Option<Document>, decoded: DecodedChart) -> Self {
+        for warning in &decoded.warnings {
+            eprintln!(
+                "AFF {}:{} {}",
+                warning.position.line, warning.position.column, warning.message
+            );
+        }
+        let preferences = Preferences::default();
+        let timeline = timeline_for(document.as_ref(), &decoded.chart, preferences.velocity);
+        let time = document
+            .as_ref()
+            .and_then(|source| source.project.as_ref())
+            .map_or(0, |project| {
+                i64::from(project.metadata.last_working_timing)
+                    .clamp(0, project.media.audio.duration.as_millis() as i64)
+                    - decoded.chart.audio_offset.0
+            });
+        Self {
+            editor: Editor::new(decoded.chart),
+            import_warnings: decoded.warnings,
+            timeline,
+            score_cache: Cell::new(None),
+            transport: Transport::paused(ChartTimeMs(time)),
+            document,
+            show_grid: false,
+            grid_density: 4.,
+            timeline_revision: 0,
+            saved_revision: 0,
+            phase: 0.0,
+            track_phase_sample: None,
+            audio: PreviewAudio::default(),
+            sort_mode: SortMode::Timing,
+            watch: None,
+            last_autosave: Instant::now(),
+            preferences,
+            sounds: SkinSounds::default(),
+        }
+    }
+
+    pub fn switch(&self, difficulty: Difficulty) -> Result<Self, Box<dyn Error>> {
+        let document = self
+            .document
+            .as_ref()
+            .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
+        let (document, decoded) = document.switch(difficulty)?;
+        let mut view = Self::from_open(Some(document), decoded);
+        view.configure(&self.preferences);
+        view.set_sounds(self.sounds.clone());
+        view.sort_mode = self.sort_mode;
+        view.watch = self.watch.as_ref().map(|_| ExternalWatch::default());
+        Ok(view)
+    }
+
+    pub fn preview(&self) -> Preview<'_> {
+        Preview {
+            chart: self.editor.chart(),
+            timeline: &self.timeline,
+            time: self.time(),
+            group: self.editor.interaction_group(),
+            grid_density: if self.show_grid && !self.is_playing() {
+                self.grid_density
+            } else {
+                0.
+            },
+            selected: self.editor.selection(),
+            draft: if self.is_playing() {
+                None
+            } else {
+                self.editor.preview()
+            },
+            auto_judge: self.preferences.auto,
+            play_start: self.transport.start().filter(|_| self.preferences.auto),
+        }
+    }
+
+    pub fn click(&mut self, pointer: Pointer, modifiers: SelectionModifiers) {
+        self.editor.click(pointer, modifiers);
+        self.refresh_timeline();
+    }
+
+    pub fn refresh_timeline(&mut self) {
+        let revision = self.editor.revision();
+        if revision != self.timeline_revision {
+            self.rebuild_timeline();
+            if self.is_playing() {
+                self.start_audio(false);
+            }
+        }
+    }
+
+    pub(super) fn rebuild_timeline(&mut self) {
+        self.timeline = timeline_for(
+            self.document.as_ref(),
+            self.editor.chart(),
+            self.preferences.velocity,
+        );
+        self.timeline_revision = self.editor.revision();
+        self.score_cache.set(None);
+    }
+
+    pub fn configure(&mut self, preferences: &Preferences) {
+        let adjust_audio = self.preferences.global_audio_offset != preferences.global_audio_offset;
+        let adjust_timeline = self.preferences.velocity != preferences.velocity;
+        let chart_changed = self.editor.revision() != self.timeline_revision;
+        if self.is_playing()
+            && (adjust_audio || self.preferences.playback_sync != preferences.playback_sync)
+        {
+            self.advance(Instant::now());
+        }
+        self.preferences = preferences.clone();
+        self.audio.set_volumes(
+            preferences.music_volume,
+            if preferences.auto {
+                preferences.effect_volume
+            } else {
+                0
+            },
+        );
+        self.sort_mode = preferences.sort();
+        self.editor
+            .set_history_capacity(preferences.undo_buffer_size);
+        if adjust_timeline || chart_changed {
+            self.rebuild_timeline();
+        }
+        if (adjust_audio || chart_changed) && self.is_playing() {
+            self.start_audio(false);
+        }
+    }
+
+    pub fn set_sounds(&mut self, sounds: SkinSounds) {
+        self.sounds = sounds;
+        if self.is_playing() {
+            self.start_audio(false);
+        }
+    }
+
+    pub fn shutter_sound(&mut self, opens: bool) {
+        let (sound, fallback): (_, &'static [u8]) = if opens {
+            (
+                self.sounds.shutter_open.as_ref(),
+                include_bytes!("../../../../assets/skins/Arcade-Go/Sound/ShutterOpen.wav"),
+            )
+        } else {
+            (
+                self.sounds.shutter_close.as_ref(),
+                include_bytes!("../../../../assets/skins/Arcade-Go/Sound/ShutterClose.wav"),
+            )
+        };
+        if let Err(error) = self.audio.interface_sound(sound, fallback) {
+            eprintln!("无法播放切换音效。{error}");
+        }
+    }
+
+    pub fn apply_note_action(&mut self, action: NoteAction) -> Result<(), EditError> {
+        self.editor
+            .apply_note_action(action, &self.timeline, self.grid_density)?;
+        self.refresh_timeline();
+        Ok(())
+    }
+
+    pub fn time(&self) -> ChartTimeMs {
+        self.transport.time()
+    }
+
+    pub fn source_time(&self) -> i64 {
+        self.time().0 + self.editor.chart().audio_offset.0
+    }
+
+    pub fn seek_source(&mut self, time: i64) {
+        self.seek(time.saturating_sub(self.editor.chart().audio_offset.0));
+    }
+
+    pub fn end_time(&self) -> i64 {
+        self.timeline.end().0
+    }
+
+    pub fn seek_bar_range(&self) -> (i64, i64) {
+        let start = self.start_time().0;
+        let end = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .map_or_else(
+                || self.end_time(),
+                |project| start.saturating_add(project.media.audio.duration.as_millis() as i64),
+            );
+        (start, end)
+    }
+
+    pub fn score(&self) -> arcade_playback::Score {
+        if let Some((time, score)) = self.score_cache.get()
+            && time == self.time()
+        {
+            return score;
+        }
+        let score = self.timeline.score_at(self.time());
+        self.score_cache.set(Some((self.time(), score)));
+        score
+    }
+
+    pub fn rate(&self) -> u16 {
+        self.transport.rate().percent()
+    }
+
+    pub fn cycle_rate(&mut self) {
+        let now = Instant::now();
+        self.advance(now);
+        self.transport.set_rate(self.transport.rate().next(), now);
+        if self.is_playing() {
+            self.start_audio(false);
+        }
+    }
+
+    pub fn base_bpm(&self) -> f32 {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .map_or(100., |project| project.base_bpm())
+    }
+
+    pub fn is_watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    pub fn inherit_controls(&mut self, current: &Self) {
+        self.show_grid = current.show_grid;
+        self.grid_density = current.grid_density;
+        self.transport
+            .set_rate(current.transport.rate(), Instant::now());
+        self.editor.inherit_creation_settings(&current.editor);
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.saved_revision != self.editor.revision()
+    }
+
+    pub fn has_unsaved_file(&self) -> bool {
+        self.document.is_some() && self.is_dirty()
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.transport.start().is_some()
+    }
+
+    pub fn pause(&mut self, now: Instant) {
+        if self.is_playing() {
+            self.advance(now);
+            self.transport.pause();
+            self.audio.stop();
+        }
+    }
+
+    pub fn project_duration(&self) -> Option<Duration> {
+        Some(
+            self.document
+                .as_ref()?
+                .project
+                .as_ref()?
+                .media
+                .audio
+                .duration,
+        )
+    }
+
+    pub fn start_recording_preview(&mut self, now: Instant) {
+        self.editor.cancel();
+        self.transport
+            .seek(ChartTimeMs(-3000 - self.source_offset()), now);
+        self.transport.play(now);
+        self.track_phase_sample = Some(now);
+        self.start_audio(true);
+    }
+
+    pub fn track_phase(&self) -> f32 {
+        self.phase
+    }
+
+    pub fn toggle_playback(&mut self, at: Instant) {
+        if self.is_playing() {
+            self.advance(at);
+            self.transport.pause();
+            self.audio.stop();
+        } else {
+            self.editor.cancel();
+            if self.time() >= self.timeline.end() {
+                self.transport.seek(self.start_time(), at);
+            }
+            self.transport.play(at);
+            self.track_phase_sample = Some(at);
+            self.start_audio(true);
+        }
+    }
+
+    pub fn advance(&mut self, now: Instant) {
+        if !self.is_playing() {
+            return;
+        }
+        let retry = self.audio.should_resume(now);
+        let device = if self.preferences.playback_sync {
+            self.audio.position().map(ChartTimeMs)
+        } else {
+            None
+        };
+        self.transport.advance(now, device, self.timeline.end());
+        if let Some(previous) = self.track_phase_sample.replace(now) {
+            let elapsed = now
+                .saturating_duration_since(previous)
+                .as_secs_f64()
+                .min(0.1);
+            self.phase =
+                self.timeline
+                    .scroll(None)
+                    .advance_track_phase(self.phase, self.time(), elapsed);
+        }
+        if !self.is_playing() {
+            self.audio.stop();
+            self.transport.seek(self.start_time(), now);
+        } else if retry {
+            self.start_audio(false);
+        }
+    }
+
+    pub fn save(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.document.is_none() {
+            return Err(io::Error::other("请先打开要编辑的 AFF 文件").into());
+        }
+        if !self.is_dirty() && !self.is_project() {
+            return Ok(());
+        }
+        let bytes = arcade_aff::encode(self.editor.chart(), self.sort_mode)?;
+        let audio_time = (self.time().0 + self.editor.chart().audio_offset.0)
+            .clamp(0, i64::from(i32::MAX)) as i32;
+        self.document.as_mut().unwrap().save_bytes(bytes)?;
+        self.saved_revision = self.editor.revision();
+        if let Some(project) = self
+            .document
+            .as_mut()
+            .and_then(|document| document.project.as_mut())
+        {
+            project.save_position(audio_time)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_project(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.project.is_some())
+    }
+
+    pub fn toggle_watch(&mut self) -> bool {
+        self.watch = if self.watch.is_none() && self.document.is_some() {
+            Some(ExternalWatch::default())
+        } else {
+            None
+        };
+        self.watch.is_some()
+    }
+
+    pub fn reload(&mut self, keep_position: bool) -> Result<(), Box<dyn Error>> {
+        let document = self
+            .document
+            .as_ref()
+            .ok_or_else(|| io::Error::other("请先打开谱面"))?;
+        let (document, decoded) = document.reload()?;
+        let mut replacement = Self::from_open(Some(document), decoded);
+        replacement.configure(&self.preferences);
+        replacement.set_sounds(self.sounds.clone());
+        replacement.sort_mode = self.sort_mode;
+        replacement.inherit_controls(self);
+        replacement.watch = self.watch.as_ref().map(|_| ExternalWatch::default());
+        if keep_position {
+            replacement.seek(self.time().0);
+        }
+        *self = replacement;
+        Ok(())
+    }
+
+    pub fn restore(&mut self, kind: SnapshotKind, index: usize) -> Result<String, Box<dyn Error>> {
+        let project = self
+            .document
+            .as_ref()
+            .and_then(|document| document.project.as_ref())
+            .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
+        let (path, decoded) = project.snapshot(kind, index)?;
+        self.audio.stop();
+        self.transport.pause();
+        self.import_warnings = decoded.warnings;
+        let mut editor = Editor::new(decoded.chart);
+        editor.inherit_creation_settings(&self.editor);
+        self.editor = editor;
+        self.editor
+            .set_history_capacity(self.preferences.undo_buffer_size);
+        self.saved_revision = u64::MAX;
+        self.rebuild_timeline();
+        self.seek(self.time().0);
+        Ok(format!(
+            "已打开恢复快照 {} · Ctrl+S 写入主谱面",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    }
+
+    pub fn has_maintenance(&self) -> bool {
+        self.is_project() || self.watch.is_some()
+    }
+
+    pub fn maintain(&mut self, now: Instant, input_open: bool) -> Option<String> {
+        self.advance(now);
+        let mut notice = None;
+        let document = self.document.as_ref()?;
+        if self.is_project()
+            && now.saturating_duration_since(self.last_autosave) >= Duration::from_secs(30)
+        {
+            self.last_autosave = now;
+            if !self.is_playing()
+                && let Err(error) = document.autosave(self.editor.chart(), self.sort_mode)
+            {
+                notice = Some(format!("自动保存失败 · {error}"));
+            }
+        }
+        if self.is_playing() || self.editor.has_operation() || input_open {
+            return notice;
+        }
+        match self.watch.as_mut().and_then(|watch| watch.probe(document)) {
+            Some(WatchUpdate::Changed) if self.is_dirty() => {
+                Some("磁盘谱面已修改 · Ctrl+Shift+R 放弃内存更改并重载".into())
+            }
+            Some(WatchUpdate::Changed) => Some(match self.reload(true) {
+                Ok(()) => "已重载磁盘谱面".into(),
+                Err(error) => format!("无法重载磁盘谱面 · {error}"),
+            }),
+            Some(WatchUpdate::Unavailable(error)) => Some(format!("无法访问磁盘谱面 · {error}")),
+            None => notice,
+        }
+    }
+
+    pub fn seek_grid(&mut self, step: Step, forward: bool) {
+        let scroll = self.timeline.scroll(self.editor.interaction_group());
+        let next = scroll.adjacent_grid_time(self.time(), self.timeline.end(), step, forward);
+        let delta = if forward { 50 } else { -50 };
+        self.seek(next.map_or_else(|| self.time().0.saturating_add(delta), |time| time.0));
+    }
+
+    pub fn seek(&mut self, time: i64) {
+        let now = Instant::now();
+        self.transport.seek(
+            ChartTimeMs(time.clamp(self.start_time().0, self.timeline.end().0)),
+            now,
+        );
+        if self.is_playing() {
+            self.start_audio(true);
+        }
+    }
+
+    fn start_audio(&mut self, include_start: bool) {
+        self.transport
+            .set_source_zero(ChartTimeMs(-self.source_offset()));
+        if let Some(project) = self.document.as_ref().and_then(|doc| doc.project.as_ref()) {
+            let request = PlaybackRequest {
+                music: project.media.audio.clone(),
+                source_ms: self.time().0 + self.source_offset(),
+                chart_ms: self.time().0,
+                end_ms: self.end_time(),
+                rate: self.transport.rate(),
+                cues: self.timeline.sounds(),
+                sounds: self.sounds.clone(),
+                effects: project.media.effects.clone(),
+                include_start,
+            };
+            if let Err(error) = self.audio.start(request) {
+                eprintln!("无法播放工程音频。{error}");
+            }
+        }
+    }
+
+    fn source_offset(&self) -> i64 {
+        self.editor.chart().audio_offset.0 + i64::from(self.preferences.global_audio_offset)
+    }
+
+    pub fn resource_status(&self) -> Option<String> {
+        let project = self.document.as_ref()?.project.as_ref()?;
+        let audio = project.media.audio.path.file_name()?.to_string_lossy();
+        let cover = project
+            .media
+            .cover
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map_or_else(|| "默认".into(), |name| name.to_string_lossy());
+        Some(format!(
+            "音频 {audio} · 封面 {cover} · BPM {} · {} 个谱面音效",
+            project.base_bpm(),
+            project.media.effects.len()
+        ))
+    }
+
+    pub fn start_time(&self) -> ChartTimeMs {
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.project.is_some())
+        {
+            ChartTimeMs(-self.editor.chart().audio_offset.0)
+        } else {
+            ChartTimeMs(0)
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let name = self.document.as_ref().map_or_else(
+            || "预览谱面".to_string(),
+            |document| {
+                if let Some(project) = &document.project {
+                    let title = project
+                        .metadata
+                        .title
+                        .as_deref()
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| {
+                            project
+                                .root()
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("工程")
+                        });
+                    format!("{title} [{}]", project.difficulty.label())
+                } else {
+                    document
+                        .path()
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                }
+            },
+        );
+        let dirty = if self.is_dirty() { " *" } else { "" };
+        let group = self
+            .editor
+            .group()
+            .and_then(|id| self.editor.chart().timing_group_number(id))
+            .unwrap_or_default();
+        let status = if self.is_playing() {
+            "播放预览"
+        } else {
+            self.editor.status()
+        };
+        format!(
+            "Arcade-Go · {name}{dirty} · {} ms · 组 {group} · {status}",
+            self.time().0
+        )
+    }
+}
+
+fn timeline_for(document: Option<&Document>, chart: &Chart, velocity: u32) -> Timeline {
+    if let Some(project) = document.and_then(|document| document.project.as_ref()) {
+        let end = project.media.audio.duration.as_millis() as i64 - chart.audio_offset.0;
+        Timeline::new(chart, project.base_bpm(), velocity).with_end(ChartTimeMs(end))
+    } else {
+        Timeline::new(chart, 100.0, velocity)
+    }
+}

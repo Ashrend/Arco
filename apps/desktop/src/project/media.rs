@@ -1,0 +1,107 @@
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use arcade_chart::{Chart, EventKind};
+use rodio::{Decoder, Source};
+
+use super::{Difficulty, ProjectResult};
+
+#[derive(Clone)]
+pub struct AudioFile {
+    pub path: PathBuf,
+    pub duration: Duration,
+}
+
+impl AudioFile {
+    pub fn open(path: PathBuf) -> Option<Self> {
+        let mut source = Decoder::try_from(File::open(&path).ok()?).ok()?;
+        source.next()?;
+        let duration = source.total_duration().or_else(|| {
+            let rate = u64::from(source.sample_rate().get()) * u64::from(source.channels().get());
+            let samples = 1_u64 + source.count() as u64;
+            (rate > 0).then(|| Duration::from_secs_f64(samples as f64 / rate as f64))
+        })?;
+        Some(Self { path, duration })
+    }
+}
+
+pub struct ProjectMedia {
+    pub audio: AudioFile,
+    pub difficulty_audio: bool,
+    pub cover: Option<PathBuf>,
+    pub effects: BTreeMap<String, AudioFile>,
+}
+
+impl ProjectMedia {
+    pub fn load(root: &Path, difficulty: Difficulty) -> ProjectResult<Self> {
+        let key = difficulty.index().to_string();
+        let (difficulty_audio, audio) = [(true, key.as_str()), (false, "base")]
+            .into_iter()
+            .find_map(|(specific, key)| {
+                ["ogg", "mp3", "wav"]
+                    .into_iter()
+                    .find_map(|extension| AudioFile::open(root.join(format!("{key}.{extension}"))))
+                    .map(|audio| (specific, audio))
+            })
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} 中没有可读取的难度音频或 base 音频", root.display()),
+                )
+            })?;
+        let cover = [key.as_str(), "base"]
+            .into_iter()
+            .flat_map(|stem| {
+                [
+                    format!("1080_{stem}.jpg"),
+                    format!("{stem}.jpg"),
+                    format!("1080_{stem}_256.jpg"),
+                    format!("{stem}_256.jpg"),
+                ]
+            })
+            .map(|file| root.join(file))
+            .find(|path| load_image(path).is_ok());
+        Ok(Self {
+            audio,
+            difficulty_audio,
+            cover,
+            effects: BTreeMap::new(),
+        })
+    }
+
+    pub fn find_effects(&mut self, root: &Path, chart: &Chart) {
+        self.effects.clear();
+        let mut effects = std::collections::BTreeSet::new();
+        for (_, event) in chart.entries() {
+            if let EventKind::Arc(note) = &event.kind
+                && note.spec.effect.ends_with("_wav")
+            {
+                effects.insert(&note.spec.effect);
+            }
+        }
+        for effect in effects {
+            let basename = effect.strip_suffix("_wav").unwrap();
+            if basename
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                && let Some(audio) = AudioFile::open(root.join(format!("{basename}.wav")))
+            {
+                self.effects.insert(effect.clone(), audio);
+            }
+        }
+    }
+}
+
+pub fn load_image(path: &Path) -> image::ImageResult<image::RgbaImage> {
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    Ok(reader.decode()?.into_rgba8())
+}
