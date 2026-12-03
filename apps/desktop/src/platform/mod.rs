@@ -517,6 +517,7 @@ impl ViewportWindow {
 
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         if self.window.is_minimized() == Some(true) {
+            self.graphics.invalidate();
             return Ok(());
         }
         let size = self.window.inner_size();
@@ -552,7 +553,7 @@ impl ViewportWindow {
             ui::cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
         }
         match self.graphics.draw(&self.window, &frame, &layout, &ui)? {
-            DrawStatus::Presented => {
+            DrawStatus::Presented | DrawStatus::Unchanged => {
                 if playing
                     || (self.chart.document.is_some() && self.playfield.has_judgment_animation())
                     || self.playfield.camera_is_settling()

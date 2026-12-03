@@ -1,7 +1,7 @@
 const NEAR: f64 = 0.01;
 const FAR: f64 = 10_000.0;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     origin: [u32; 2],
     size: [u32; 2],

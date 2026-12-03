@@ -64,7 +64,7 @@ pub struct NoteHit {
     pub parent_arc: Option<EventId>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub color: [f32; 4],

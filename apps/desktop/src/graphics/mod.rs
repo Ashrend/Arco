@@ -1,3 +1,4 @@
+mod copy;
 mod filter;
 mod playfield;
 mod selection;
@@ -7,8 +8,8 @@ mod ui;
 use std::{error::Error, io, sync::Arc};
 
 use arcade_presentation::{
-    playfield::PlayfieldFrame,
-    ui::{Frame, Layout},
+    playfield::{PlayfieldFrame, Viewport},
+    ui::{Color, EditMark, Frame, Layout, Paint, Rect, Thumbnail},
 };
 use wgpu as gpu;
 use winit::{dpi::PhysicalSize, window::Window};
@@ -25,13 +26,40 @@ pub struct Graphics {
     filter_settings: (bool, bool),
     playfield: PlayfieldPass,
     ui: ui::UiPass,
+    /// The playfield scene of the frame on screen, reused while the scene stays the same.
+    scene: Option<copy::SceneCopy>,
+    scene_state: Option<SceneState>,
+    ui_state: Option<u64>,
+    /// Set whenever the surface or the cached image can no longer be trusted.
+    force: bool,
+    /// Bumped whenever textures change behind the passes.
+    generation: u64,
 }
 
 pub enum DrawStatus {
     Presented,
+    /// The frame on screen already shows the requested image.
+    Unchanged,
     Occluded,
     Retry,
     Lost,
+}
+
+/// Everything the cached scene image depends on besides the staged geometry and camera.
+#[derive(Clone, Copy, PartialEq)]
+struct SceneState {
+    viewport: Viewport,
+    guides: bool,
+    size: [u32; 2],
+    filter: (bool, bool),
+    generation: u64,
+}
+
+/// What a frame has to redraw once its scene is staged.
+struct FramePlan {
+    scene: bool,
+    state: SceneState,
+    ui: u64,
 }
 
 impl Graphics {
@@ -42,8 +70,12 @@ impl Graphics {
     ) -> io::Result<Option<f32>> {
         self.ui.set_cover(&self.queue, cover);
         self.ui.set_skin(&self.queue, &assets.ui_root);
-        self.playfield
-            .set_skin(&self.device, &self.queue, assets, cover)
+        let aspect = self
+            .playfield
+            .set_skin(&self.device, &self.queue, assets, cover)?;
+        self.generation += 1;
+        self.force = true;
+        Ok(aspect)
     }
 
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
@@ -96,6 +128,11 @@ impl Graphics {
             filter_settings: (false, false),
             playfield,
             ui,
+            scene: None,
+            scene_state: None,
+            ui_state: None,
+            force: true,
+            generation: 0,
         };
         graphics.resize(size);
         Ok(graphics)
@@ -117,6 +154,9 @@ impl Graphics {
         self.surface.configure(&self.device, &self.config);
         self.depth = Some(self.create_depth_view());
         self.refresh_filter();
+        self.scene = Some(copy::SceneCopy::new(&self.device, &self.config));
+        self.scene_state = None;
+        self.force = true;
     }
 
     pub fn configure_video(&mut self, vsync: bool, aa: bool, sharpen: bool) {
@@ -130,10 +170,12 @@ impl Graphics {
             if self.depth.is_some() {
                 self.surface.configure(&self.device, &self.config);
             }
+            self.force = true;
         }
         if self.filter_settings != (aa, sharpen) {
             self.filter_settings = (aa, sharpen);
             self.refresh_filter();
+            self.force = true;
         }
     }
     fn refresh_filter(&mut self) {
@@ -141,28 +183,73 @@ impl Graphics {
         self.filter = (self.depth.is_some() && (aa || sharpen))
             .then(|| filter::SceneFilter::new(&self.device, &self.config, aa, sharpen));
     }
-    fn render_layers(
+    /// Stage the scene and work out what the next frame has to redraw.
+    fn plan(&mut self, frame: &PlayfieldFrame<'_>, layout: &Layout, ui: &Frame) -> FramePlan {
+        let guides = layout.player < 1.;
+        let moved = self
+            .playfield
+            .stage(&self.device, &self.queue, frame, guides);
+        let state = SceneState {
+            viewport: frame.viewport,
+            guides,
+            size: [self.config.width, self.config.height],
+            filter: self.filter_settings,
+            generation: self.generation,
+        };
+        FramePlan {
+            scene: moved || self.scene_state != Some(state),
+            state,
+            ui: ui_fingerprint(layout, ui, self.generation),
+        }
+    }
+
+    /// Whether the image on screen already shows what the plan describes.
+    fn is_current(&self, plan: &FramePlan) -> bool {
+        !self.force && !plan.scene && self.ui_state == Some(plan.ui)
+    }
+
+    /// Remember what the image on screen shows.
+    fn remember(&mut self, plan: FramePlan) {
+        self.scene_state = Some(plan.state);
+        self.ui_state = Some(plan.ui);
+        self.force = false;
+    }
+
+    /// Copy the cached scene into the target and draw the UI over it, drawing the scene again
+    /// first when it changed.
+    fn compose(
         &mut self,
         target: &gpu::TextureView,
         frame: &PlayfieldFrame<'_>,
         layout: &Layout,
         ui: &Frame,
-    ) -> impl Iterator<Item = gpu::CommandBuffer> + use<> {
-        let input = self.filter.as_ref().map_or(target, |f| &f.input);
-        let scene = self.playfield.render(
-            &self.device,
-            &self.queue,
-            input,
-            self.depth.as_ref().expect("drawable depth"),
-            frame,
-            layout.player < 1.,
+        redraw_scene: bool,
+    ) -> Vec<gpu::CommandBuffer> {
+        let depth = self.depth.as_ref().expect("drawable depth");
+        let cache = self.scene.as_ref().expect("drawable scene cache");
+        let mut commands = Vec::with_capacity(4);
+        if redraw_scene {
+            let input = self.filter.as_ref().map_or(&cache.view, |f| &f.input);
+            commands.push(self.playfield.encode(&self.device, input, depth, frame));
+            commands.extend(
+                self.filter
+                    .as_ref()
+                    .map(|f| f.render(&self.device, &cache.view)),
+            );
+        }
+        commands.push(cache.blit(&self.device, target));
+        commands.push(
+            self.ui
+                .render(&self.device, &self.queue, target, layout, ui),
         );
-        let filtered = self.filter.as_ref().map(|f| f.render(&self.device, target));
-        let chrome = self
-            .ui
-            .render(&self.device, &self.queue, target, layout, ui);
-        [Some(scene), filtered, Some(chrome)].into_iter().flatten()
+        commands
     }
+
+    /// Forget the cached image, so the next frame is composed from scratch.
+    pub fn invalidate(&mut self) {
+        self.force = true;
+    }
+
     pub fn draw(
         &mut self,
         window: &Window,
@@ -175,27 +262,43 @@ impl Graphics {
         if self.depth.is_none() {
             return Ok(DrawStatus::Occluded);
         }
+        let plan = self.plan(frame, layout, ui);
+        if self.is_current(&plan) {
+            return Ok(DrawStatus::Unchanged);
+        }
         let (surface_texture, should_reconfigure) = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(texture) => (texture, false),
             CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
-            CurrentSurfaceTexture::Timeout => return Ok(DrawStatus::Retry),
-            CurrentSurfaceTexture::Occluded => return Ok(DrawStatus::Occluded),
-            CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+            CurrentSurfaceTexture::Timeout => {
+                self.force = true;
                 return Ok(DrawStatus::Retry);
             }
-            CurrentSurfaceTexture::Lost => return Ok(DrawStatus::Lost),
+            CurrentSurfaceTexture::Occluded => {
+                self.force = true;
+                return Ok(DrawStatus::Occluded);
+            }
+            CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                self.force = true;
+                return Ok(DrawStatus::Retry);
+            }
+            CurrentSurfaceTexture::Lost => {
+                self.force = true;
+                return Ok(DrawStatus::Lost);
+            }
             CurrentSurfaceTexture::Validation => {
                 return Err(io::Error::other("Window surface validation failed"));
             }
         };
         let target = surface_texture.texture.create_view(&Default::default());
-        let commands = self.render_layers(&target, frame, layout, ui);
+        let commands = self.compose(&target, frame, layout, ui, plan.scene);
         self.queue.submit(commands);
+        self.remember(plan);
         window.pre_present_notify();
         surface_texture.present();
         if should_reconfigure {
             self.surface.configure(&self.device, &self.config);
+            self.force = true;
         }
         Ok(DrawStatus::Presented)
     }
@@ -218,4 +321,172 @@ impl Graphics {
             })
             .create_view(&Default::default())
     }
+}
+
+/// Accumulates what a frame draws. Speed matters more than collision resistance here: the
+/// fingerprint only decides whether the image on screen can stay.
+#[derive(Default)]
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+    fn word(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(Self::SEED);
+    }
+    fn float(&mut self, value: f32) {
+        self.word(u64::from(value.to_bits()));
+    }
+    fn rect(&mut self, rect: Rect) {
+        for value in [rect.x, rect.y, rect.width, rect.height] {
+            self.float(value);
+        }
+    }
+    fn color(&mut self, color: Color) {
+        self.word(u64::from_le_bytes([
+            color[0], color[1], color[2], color[3], 0, 0, 0, 0,
+        ]));
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.word(bytes.len() as u64);
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.word(u64::from_le_bytes(word));
+        }
+    }
+}
+
+/// Everything the UI pass reads, so an unchanged frame does not have to be composed again.
+fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
+    let mut hash = Fingerprint::default();
+    hash.word(generation);
+    hash.float(layout.scale);
+    hash.rect(layout.bounds);
+    hash.word(ui.font_locale as u64);
+    for paint in &ui.paint {
+        match paint {
+            Paint::SkinFill { rect, color } => {
+                hash.word(0);
+                hash.rect(*rect);
+                hash.color(*color);
+            }
+            Paint::Surface {
+                rect,
+                sprite,
+                fill,
+                stroke,
+            } => {
+                hash.word(1);
+                hash.rect(*rect);
+                hash.word(*sprite as u64);
+                hash.color(*fill);
+                hash.color(*stroke);
+            }
+            Paint::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => {
+                hash.word(2);
+                hash.rect(*rect);
+                hash.float(*radius);
+                hash.float(*blur);
+                hash.color(*color);
+            }
+            Paint::Ring {
+                rect,
+                radius,
+                width,
+                color,
+            } => {
+                hash.word(3);
+                hash.rect(*rect);
+                hash.float(*radius);
+                hash.float(*width);
+                hash.color(*color);
+            }
+            Paint::Fill { rect, color } => {
+                hash.word(4);
+                hash.rect(*rect);
+                hash.color(*color);
+            }
+            Paint::Image {
+                rect,
+                sprite,
+                color,
+            } => {
+                hash.word(5);
+                hash.rect(*rect);
+                hash.word(*sprite as u64);
+                hash.color(*color);
+            }
+            Paint::Thumbnail {
+                rect,
+                slot,
+                source,
+                selected,
+                opacity,
+            } => {
+                hash.word(6);
+                hash.rect(*rect);
+                hash.word(u64::from(*slot));
+                hash.word(u64::from(*selected));
+                hash.word(u64::from(*opacity));
+                match source {
+                    Thumbnail::Light => hash.word(0),
+                    Thumbnail::Conflict => hash.word(1),
+                    Thumbnail::File(path) => {
+                        hash.word(2);
+                        hash.bytes(path.as_os_str().as_encoded_bytes());
+                    }
+                }
+            }
+            Paint::Label {
+                rect,
+                value,
+                size,
+                color,
+                align,
+                font,
+                edit,
+            } => {
+                hash.word(7);
+                hash.rect(*rect);
+                hash.bytes(value.as_bytes());
+                hash.float(*size);
+                hash.color(*color);
+                hash.word(*align as u64);
+                hash.word(*font as u64);
+                match edit {
+                    Some(EditMark {
+                        cursor,
+                        selection,
+                        preedit,
+                    }) => {
+                        hash.word(1);
+                        hash.word(*cursor as u64);
+                        hash.word(selection[0] as u64);
+                        hash.word(selection[1] as u64);
+                        hash.word(u64::from(*preedit));
+                    }
+                    None => hash.word(0),
+                }
+            }
+            Paint::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                hash.word(8);
+                for value in [from[0], from[1], to[0], to[1], *width] {
+                    hash.float(value);
+                }
+                hash.color(*color);
+            }
+        }
+    }
+    hash.0
 }

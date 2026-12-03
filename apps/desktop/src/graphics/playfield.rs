@@ -20,6 +20,11 @@ pub struct PlayfieldPass {
     camera_buffer: gpu::Buffer,
     vertex_buffer: gpu::Buffer,
     staging: Vec<GpuVertex>,
+    /// Geometry, guides and camera the GPU buffers currently hold, so an unchanged scene is not
+    /// sent again.
+    sent: Vec<Vertex>,
+    guides: bool,
+    camera: [[f32; 4]; 5],
     skin: Skin,
     skin_layout: gpu::BindGroupLayout,
     selection: SelectionPass,
@@ -153,6 +158,9 @@ impl PlayfieldPass {
             camera_buffer,
             vertex_buffer: create_vertex_buffer(device, (64 * size_of::<GpuVertex>()) as u64),
             staging: Vec::new(),
+            sent: Vec::new(),
+            guides: false,
+            camera: [[0.; 4]; 5],
             skin,
             skin_layout,
             selection: SelectionPass::new(device, color_format),
@@ -171,16 +179,14 @@ impl PlayfieldPass {
         Ok(self.skin.background_aspect)
     }
 
-    pub fn render(
+    /// Draw the staged geometry into the target.
+    pub fn encode(
         &mut self,
         device: &gpu::Device,
-        queue: &gpu::Queue,
         target: &gpu::TextureView,
         depth: &gpu::TextureView,
         frame: &PlayfieldFrame<'_>,
-        editor_guides: bool,
     ) -> gpu::CommandBuffer {
-        self.upload(device, queue, frame, editor_guides);
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("Playfield encoder"),
         });
@@ -283,53 +289,68 @@ impl PlayfieldPass {
         }
     }
 
-    fn upload(
+    /// Upload the geometry and camera when they changed; returns whether the GPU inputs moved.
+    pub fn stage(
         &mut self,
         device: &gpu::Device,
         queue: &gpu::Queue,
         frame: &PlayfieldFrame<'_>,
         editor_guides: bool,
-    ) {
-        self.staging.clear();
-        self.staging.extend(frame.vertices.iter().map(|vertex| {
-            let [x, y, z] = vertex.position;
-            let [red, green, blue, alpha] = vertex.color;
-            let [u, v] = vertex.uv;
-            let kind = if vertex.screen_space {
-                1.
-            } else if editor_guides && vertex.guide_offset != 0. {
-                if vertex.texture == Texture::Divider {
-                    2.
+    ) -> bool {
+        let mut changed = false;
+        if frame.vertices != self.sent.as_slice() || self.guides != editor_guides {
+            self.staging.clear();
+            self.staging.extend(frame.vertices.iter().map(|vertex| {
+                let [x, y, z] = vertex.position;
+                let [red, green, blue, alpha] = vertex.color;
+                let [u, v] = vertex.uv;
+                let kind = if vertex.screen_space {
+                    1.
+                } else if editor_guides && vertex.guide_offset != 0. {
+                    if vertex.texture == Texture::Divider {
+                        2.
+                    } else {
+                        3.
+                    }
                 } else {
-                    3.
-                }
-            } else {
-                0.
-            };
-            [
-                x,
-                y,
-                z,
-                red,
-                green,
-                blue,
-                alpha,
-                u,
-                v,
-                kind,
-                vertex.guide_offset,
-            ]
-        }));
-        let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
-        if vertices.len() as u64 > self.vertex_buffer.size() {
-            self.vertex_buffer =
-                create_vertex_buffer(device, vertices.len().next_power_of_two() as u64);
+                    0.
+                };
+                [
+                    x,
+                    y,
+                    z,
+                    red,
+                    green,
+                    blue,
+                    alpha,
+                    u,
+                    v,
+                    kind,
+                    vertex.guide_offset,
+                ]
+            }));
+            let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
+            if vertices.len() as u64 > self.vertex_buffer.size() {
+                self.vertex_buffer =
+                    create_vertex_buffer(device, vertices.len().next_power_of_two() as u64);
+            }
+            if !vertices.is_empty() {
+                queue.write_buffer(&self.vertex_buffer, 0, vertices);
+            }
+            self.sent.clear();
+            self.sent.extend_from_slice(frame.vertices);
+            self.guides = editor_guides;
+            changed = true;
         }
-        queue.write_buffer(&self.vertex_buffer, 0, vertices);
         let [width, height] = frame.viewport.size();
         let [x, y, z, w] = frame.view_projection;
         let camera = [x, y, z, w, [width as f32, height as f32, 0., 0.]];
-        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+        if camera != self.camera {
+            queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+            self.camera = camera;
+            changed = true;
+        }
+        changed
     }
 }
 
