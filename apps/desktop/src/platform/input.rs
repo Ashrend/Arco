@@ -6,6 +6,9 @@ use super::ViewportWindow;
 
 impl ViewportWindow {
     pub(super) fn key(&mut self, key: KeyCode, repeat: bool, text: Option<&str>) {
+        if !repeat && self.traverse_ui(key) {
+            return;
+        }
         if !self.messages.is_empty() {
             match key {
                 KeyCode::ArrowDown => self.scroll_message(1),

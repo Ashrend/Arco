@@ -27,6 +27,9 @@ impl Rect {
     pub fn center(self) -> [f32; 2] {
         [self.x + self.width * 0.5, self.y + self.height * 0.5]
     }
+    pub fn outset(self, value: f32) -> Self {
+        self.inset(-value)
+    }
     pub fn inset(self, value: f32) -> Self {
         Self::new(
             self.x + value,
@@ -53,40 +56,85 @@ impl Rect {
     }
 }
 
-/// ArcEditor uses width matching against a 1920×1080 reference canvas.
+/// Desktop metrics use 1.5 design units per logical pixel. Playback uses the skin's 1920-wide canvas.
 pub struct Layout {
     pub bounds: Rect,
     pub scale: f32,
     pub player: f32,
     pub size: [u32; 2],
+    pub left_rail: f32,
+    pub properties_docked: bool,
+    pub timing_docked: bool,
 }
 
 impl Layout {
+    pub const RAIL: f32 = 84.;
+    pub const PROPERTIES: f32 = 340.;
+    pub const TIMING: f32 = 392.;
+
     pub fn new(size: [u32; 2], player: f32) -> Option<Self> {
-        let [width, height] = size;
-        if width == 0 || height == 0 {
+        Self::desktop(size, player, 1., false, false)
+    }
+
+    pub fn desktop(
+        size: [u32; 2],
+        player: f32,
+        dpi: f32,
+        properties: bool,
+        timing: bool,
+    ) -> Option<Self> {
+        let [w, h] = size.map(|v| v as f32);
+        if w == 0. || h == 0. {
             return None;
         }
-        let scale = width as f32 / 1920.;
+        let player = player.clamp(0., 1.);
+        let desktop = (dpi / 1.5).min(w / 1360.).min(h / 825.);
+        let scale = desktop + (w / 1920. - desktop) * player;
+        // Three 12 px CJK glyphs plus the button margins must fit even on compact displays.
+        let left_rail = Self::RAIL.max(52. / desktop);
+        let reserved = left_rail
+            + Self::RAIL
+            + if properties { Self::PROPERTIES } else { 0. }
+            + if timing { Self::TIMING } else { 0. };
+        let fits = (w - reserved * desktop) / dpi >= 640.;
         Some(Self {
-            bounds: Rect::new(0., 0., 1920., height as f32 / scale),
+            bounds: Rect::new(0., 0., w / scale, h / scale),
             scale,
-            player: player.clamp(0., 1.),
+            player,
             size,
+            left_rail,
+            properties_docked: properties && fits,
+            timing_docked: timing && fits,
         })
     }
 
     pub fn viewport(&self) -> Option<Viewport> {
-        let height = self.bounds.height;
-        let editor_height = (height - 128.).max(1.);
-        let editor_width = (1920_f32 - 200.).max(editor_height / 0.75).min(1920.);
-        let inset_x = (1920. - editor_width) * (1. - self.player) * 0.5;
-        let inset_y = 64_f32.min((height - 1.).max(0.) * 0.5) * (1. - self.player);
-        let [x, y] = [
-            (inset_x * self.scale).round() as u32,
-            (inset_y * self.scale).round() as u32,
-        ];
-        Viewport::new([x, y], [self.size[0] - 2 * x, self.size[1] - 2 * y])
+        let factor = (1. - self.player) * self.scale;
+        let skin_scale = self.size[0] as f32 / 1920.;
+        let h = self.size[1] as f32 / skin_scale;
+        let skin_width = 1720_f32.max((h - 128.).max(1.) / 0.75).min(1920.);
+        let original_x =
+            ((1920. - skin_width) * 0.5 * skin_scale * (1. - self.player)).round() as u32;
+        let left = if self.properties_docked {
+            ((self.left_rail + Self::PROPERTIES) * factor).round() as u32
+        } else {
+            original_x
+        };
+        let right = if self.timing_docked {
+            ((Self::RAIL + Self::TIMING) * factor).round() as u32
+        } else {
+            original_x
+        };
+        let y =
+            (64_f32.min((h - 1.).max(0.) * 0.5) * skin_scale * (1. - self.player)).round() as u32;
+        Viewport::new(
+            [left, y],
+            [
+                self.size[0].saturating_sub(left + right).max(1),
+                self.size[1].saturating_sub(2 * y).max(1),
+            ],
+        )
+        .map(|view| view.with_window_backdrop(self.size))
     }
 
     pub fn logical_point(&self, [x, y]: [f64; 2]) -> [f32; 2] {

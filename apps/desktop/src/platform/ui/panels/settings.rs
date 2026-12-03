@@ -1,0 +1,444 @@
+use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_dropdown};
+use crate::{platform::ui::input::volume_text, project::Appearance};
+use arcade_presentation::ui::{
+    Action, Align, Elevation, Frame, Layout, Rect, SettingsPage, Sprite, TextField,
+};
+const SETTINGS_VISIBLE_ROWS: usize = 4;
+const FPS_LABELS: [&str; 6] = ["自动确定", "30", "60", "90", "120", "144"];
+
+impl ViewportWindow {
+    pub(in crate::platform::ui) fn settings_option_last_row(&self) -> usize {
+        match self.ui.dropdown {
+            Some(Action::Resolution) => RESOLUTIONS.len() - SETTINGS_VISIBLE_ROWS,
+            Some(Action::Fps) => FPS_LABELS.len() - SETTINGS_VISIBLE_ROWS,
+            _ => 0,
+        }
+    }
+
+    fn draw_settings_options(
+        &self,
+        frame: &mut Frame,
+        layout: &Layout,
+        anchor: Rect,
+        labels: &[&str],
+        selected: &str,
+        choose: impl Fn(u8) -> Action,
+    ) {
+        let start = self.ui.scroll.min(self.settings_option_last_row());
+        let rect = fit_dropdown(layout, anchor, SETTINGS_VISIBLE_ROWS);
+        frame.flyout(rect);
+        for (row, &label) in labels
+            .iter()
+            .skip(start)
+            .take(SETTINGS_VISIBLE_ROWS)
+            .enumerate()
+        {
+            let entry = Rect::new(
+                rect.x + 3.,
+                rect.y + FLYOUT_PADDING * 0.5 + row as f32 * FLYOUT_ROW,
+                rect.width - 25.,
+                FLYOUT_ROW - 1.,
+            );
+            frame.menu_item(entry, choose((start + row) as u8), label, label == selected);
+        }
+        frame.scrollbar(
+            Rect::new(
+                rect.right() - 19.,
+                rect.y + FLYOUT_PADDING * 0.5,
+                19.,
+                rect.height - FLYOUT_PADDING,
+            ),
+            Action::SettingsOptionsScroll,
+            start as f32 / self.settings_option_last_row().max(1) as f32,
+            SETTINGS_VISIBLE_ROWS as f32 / labels.len() as f32,
+        );
+    }
+}
+const PAGES: [(SettingsPage, &str, Sprite); 8] = [
+    (SettingsPage::Appearance, "外观", Sprite::Settings),
+    (SettingsPage::Video, "视频", Sprite::Camera),
+    (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
+    (SettingsPage::Skin, "皮肤", Sprite::Skin),
+    (SettingsPage::Volume, "音量", Sprite::Volume),
+    (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
+    (SettingsPage::Grid, "网格线", Sprite::Grid),
+    (SettingsPage::About, "关于", Sprite::Folder),
+];
+
+impl ViewportWindow {
+    pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout) {
+        let page = self.ui.settings_page;
+        let rect = Rect::new(
+            (layout.bounds.width - 1232.) / 2.,
+            (layout.bounds.height - 752.) / 2.,
+            1232.,
+            752.,
+        );
+        frame.block(layout.bounds);
+        frame.fill(layout.bounds, [12, 10, 18, 106]);
+        frame.shadow(rect, Elevation::Dialog);
+        frame.surface(rect);
+        let nav = Rect::new(rect.x + 10., rect.y + 10., 274., rect.height - 20.);
+        frame.tint(nav, Sprite::Card, frame.colors.surface);
+        frame.text(
+            Rect::new(nav.x + 24., nav.y + 20., 190., 64.),
+            "设置",
+            43.,
+            frame.colors.text,
+            Align::Left,
+        );
+        let mut heading = "";
+        for (i, (item, label, icon)) in PAGES.into_iter().enumerate() {
+            let selected = item == page;
+            let row = Rect::new(
+                nav.x + 10.,
+                nav.y + 104. + i as f32 * 64.,
+                nav.width - 20.,
+                56.,
+            );
+            frame.tool_button(row, Action::SettingsPage(item), selected, true);
+            frame.tint(
+                Rect::new(row.x + 16., row.y + 12., 32., 32.),
+                icon,
+                if selected {
+                    frame.colors.accent
+                } else {
+                    frame.colors.secondary
+                },
+            );
+            frame.text(
+                Rect::new(row.x + 62., row.y, row.width - 72., row.height),
+                label,
+                25.,
+                frame.colors.text,
+                Align::Left,
+            );
+            if selected {
+                heading = label;
+            }
+        }
+        let body = Rect::new(
+            rect.x + 322.,
+            rect.y + 104.,
+            rect.width - 362.,
+            rect.height - 132.,
+        );
+        frame.text(
+            Rect::new(body.x, rect.y + 24., body.width - 80., 62.),
+            heading,
+            42.,
+            frame.colors.text,
+            Align::Left,
+        );
+        frame.button(
+            Rect::new(rect.right() - 62., rect.y + 20., 42., 42.),
+            Action::Close,
+            "×",
+            30.,
+            true,
+            false,
+        );
+        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 86., 801., 760.);
+        let first_paint = frame.paint.len();
+        match page {
+            SettingsPage::Skin => self.skin_content(frame, layout, legacy),
+            SettingsPage::Hotkeys => self.hotkey_panel(frame, legacy),
+            SettingsPage::Video => self.video_settings(frame, layout, body),
+            SettingsPage::Appearance => {
+                let card = setting_card(frame, body, 0, "应用主题", "选择编辑器窗口和控件的颜色");
+                for (i, (action, name, theme)) in [
+                    (Action::SystemAppearance, "跟随系统", Appearance::System),
+                    (Action::LightAppearance, "浅色", Appearance::Light),
+                    (Action::DarkAppearance, "深色", Appearance::Dark),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    frame.button(
+                        Rect::new(
+                            card.right() - 344. + i as f32 * 106.,
+                            card.y + 22.,
+                            100.,
+                            44.,
+                        ),
+                        action,
+                        name,
+                        20.,
+                        true,
+                        self.preferences.appearance == theme,
+                    );
+                }
+                let material =
+                    setting_card(frame, body, 1, "云母材质", "为窗口背景添加柔和色差与细纹");
+                toggle(frame, material, Action::ToggleMica, self.preferences.mica);
+                let motion = setting_card(frame, body, 2, "界面动效", "按钮反馈和窗口打开过渡");
+                toggle(
+                    frame,
+                    motion,
+                    Action::ToggleMotion,
+                    self.preferences.ui_motion,
+                );
+            }
+            SettingsPage::Editing => {
+                self.number_setting(
+                    frame,
+                    body,
+                    0,
+                    ("撤销次数", "保留的编辑历史步数"),
+                    TextField::UndoLimit,
+                    self.preferences.undo_buffer_size.to_string(),
+                );
+                let card = setting_card(frame, body, 1, "音画同步", "根据音频设备输出时刻同步预览");
+                toggle(
+                    frame,
+                    card,
+                    Action::ToggleSync,
+                    self.preferences.playback_sync,
+                );
+                self.number_setting(
+                    frame,
+                    body,
+                    2,
+                    ("全局音频偏移", "毫秒"),
+                    TextField::GlobalOffset,
+                    self.preferences.global_audio_offset.to_string(),
+                );
+            }
+            SettingsPage::Volume => {
+                for (i, (label, field, value)) in [
+                    (
+                        "谱面音量",
+                        TextField::MusicVolume,
+                        self.preferences.music_volume,
+                    ),
+                    (
+                        "判定音量",
+                        TextField::EffectVolume,
+                        self.preferences.effect_volume,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let card = setting_card(
+                        frame,
+                        body,
+                        i,
+                        label,
+                        if i == 0 {
+                            "歌曲播放音量"
+                        } else {
+                            "音符判定音效音量"
+                        },
+                    );
+                    frame.slider(
+                        Rect::new(card.right() - 400., card.y + 28., 256., 32.),
+                        Action::VolumeSlider(i as u8),
+                        f32::from(value) / 100.,
+                        true,
+                        false,
+                    );
+                    self.draw_field(
+                        frame,
+                        Rect::new(card.right() - 126., card.y + 22., 102., 44.),
+                        field,
+                        &volume_text(value),
+                        true,
+                    );
+                }
+            }
+            SettingsPage::Grid => {
+                for (i, (label, field, value)) in [
+                    ("横向网格", TextField::GridX, &self.preferences.grid_x),
+                    ("纵向网格", TextField::GridY, &self.preferences.grid_y),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let card = setting_card(
+                        frame,
+                        body,
+                        i,
+                        label,
+                        if i == 0 {
+                            "X 轴范围与间隔"
+                        } else {
+                            "Y 轴范围与间隔"
+                        },
+                    );
+                    self.draw_left_field(
+                        frame,
+                        Rect::new(card.right() - 422., card.y + 22., 398., 44.),
+                        field,
+                        value,
+                        true,
+                    );
+                }
+            }
+            SettingsPage::About => {
+                let fonts = setting_card(frame, body, 2, "界面字体", "Noto Sans CJK · Noto Sans");
+                frame.button(
+                    value_rect(fonts),
+                    Action::FontLicense,
+                    "字体许可",
+                    22.,
+                    true,
+                    false,
+                );
+
+                setting_card(
+                    frame,
+                    body,
+                    0,
+                    "Arcade-Go",
+                    concat!(
+                        "版本 ",
+                        env!("CARGO_PKG_VERSION"),
+                        "   ·   ",
+                        env!("CARGO_PKG_LICENSE")
+                    ),
+                );
+                let card =
+                    setting_card(frame, body, 1, "运行日志", "查看窗口、图形与工程的运行记录");
+                frame.button(
+                    value_rect(card),
+                    Action::OpenLog,
+                    "打开日志",
+                    22.,
+                    true,
+                    false,
+                );
+            }
+        }
+        let now = std::time::Instant::now();
+        if self.settings_animates(now)
+            && let Some(start) = self.ui.settings_transition
+        {
+            let t = (now - start).as_secs_f32() / 0.14;
+            frame.fade_from(first_paint, 1. - 0.42 * (1. - t).powi(2));
+        }
+    }
+    fn number_setting(
+        &self,
+        frame: &mut Frame,
+        body: Rect,
+        index: usize,
+        labels: (&str, &str),
+        field: TextField,
+        value: String,
+    ) {
+        let card = setting_card(frame, body, index, labels.0, labels.1);
+        self.draw_left_field(frame, value_rect(card), field, &value, true);
+    }
+    fn video_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
+        let prefs = &self.preferences;
+        let resolution = value_rect(setting_card(
+            frame,
+            body,
+            0,
+            "窗口分辨率",
+            "窗口模式下的客户区尺寸",
+        ));
+        frame.dropdown(
+            resolution,
+            Action::Resolution,
+            &prefs.screen_resolution,
+            !prefs.fullscreen,
+        );
+        let screen = setting_card(frame, body, 1, "全屏", "使用显示器的当前分辨率");
+        toggle(frame, screen, Action::ToggleFullscreen, prefs.fullscreen);
+        let fps = value_rect(setting_card(
+            frame,
+            body,
+            2,
+            "帧数限制",
+            "播放及连续刷新时的最高帧率",
+        ));
+        let rate = if prefs.target_frame_rate < 0 {
+            FPS_LABELS[0].into()
+        } else {
+            prefs.target_frame_rate.to_string()
+        };
+        frame.dropdown(fps, Action::Fps, &rate, true);
+        for (i, (label, description, action, enabled)) in [
+            (
+                "垂直同步",
+                "与显示器刷新同步呈现",
+                Action::ToggleVsync,
+                prefs.vsync,
+            ),
+            (
+                "抗锯齿",
+                "平滑视口内的高对比边缘",
+                Action::ToggleAntialiasing,
+                prefs.antialiasing,
+            ),
+            (
+                "后处理",
+                "对视口画面应用轻度锐化",
+                Action::ToggleSharpen,
+                prefs.sharpen,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = setting_card(frame, body, i + 3, label, description);
+            toggle(frame, card, action, enabled);
+        }
+        match self.ui.dropdown {
+            Some(Action::Resolution) => self.draw_settings_options(
+                frame,
+                layout,
+                below(resolution),
+                &RESOLUTIONS,
+                &prefs.screen_resolution,
+                Action::SelectResolution,
+            ),
+            Some(Action::Fps) => self.draw_settings_options(
+                frame,
+                layout,
+                below(fps),
+                &FPS_LABELS,
+                &rate,
+                Action::SelectFps,
+            ),
+            _ => {}
+        }
+    }
+}
+fn setting_card(
+    frame: &mut Frame,
+    body: Rect,
+    index: usize,
+    title: &str,
+    description: &str,
+) -> Rect {
+    let rect = Rect::new(body.x, body.y + index as f32 * 99., body.width, 88.);
+    frame.surface_fill(rect, frame.colors.control);
+    frame.text(
+        Rect::new(rect.x + 24., rect.y + 10., 430., 36.),
+        title,
+        25.,
+        frame.colors.text,
+        Align::Left,
+    );
+    frame.text(
+        Rect::new(rect.x + 24., rect.y + 46., 440., 29.),
+        description,
+        19.,
+        frame.colors.secondary,
+        Align::Left,
+    );
+    rect
+}
+fn value_rect(card: Rect) -> Rect {
+    Rect::new(card.right() - 222., card.y + 22., 198., 44.)
+}
+fn toggle(frame: &mut Frame, card: Rect, action: Action, on: bool) {
+    frame.toggle(
+        Rect::new(card.right() - 85., card.y + 29., 60., 30.),
+        action,
+        on,
+    );
+}

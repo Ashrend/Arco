@@ -9,9 +9,32 @@ use serde::{Deserialize, Serialize};
 
 use super::{ProjectResult, write_atomic};
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn dark(self, system_dark: bool) -> bool {
+        self == Self::Dark || self == Self::System && system_dark
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
+    pub appearance: Appearance,
+    pub ui_locale: String,
+    pub pin_properties: bool,
+    pub pin_timing: bool,
+    pub vsync: bool,
+    pub antialiasing: bool,
+    pub sharpen: bool,
+    pub mica: bool,
+    pub ui_motion: bool,
     pub agreed_user_agreement_version: u32,
     pub screen_resolution: String,
     pub fullscreen: bool,
@@ -38,6 +61,15 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            appearance: Appearance::System,
+            ui_locale: "zh_cn".into(),
+            pin_properties: false,
+            pin_timing: false,
+            vsync: true,
+            antialiasing: false,
+            sharpen: false,
+            mica: false,
+            ui_motion: true,
             agreed_user_agreement_version: 0,
             screen_resolution: "1280x720".into(),
             fullscreen: false,

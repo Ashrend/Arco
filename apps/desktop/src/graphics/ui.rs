@@ -1,8 +1,11 @@
 mod atlas;
+mod text;
 
 use std::{io, path::Path};
 
-use arcade_presentation::ui::{Align, Color, EditMark, Font, Frame, Layout, Paint, Rect, Sprite};
+use arcade_presentation::ui::{
+    Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sprite,
+};
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
 
@@ -12,6 +15,7 @@ struct Vertex {
     position: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+    shape: [f32; 4],
 }
 
 pub struct UiPass {
@@ -38,7 +42,7 @@ impl UiPass {
                 buffers: &[gpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: gpu::VertexStepMode::Vertex,
-                    attributes: &gpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                    attributes: &gpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
                 }],
             },
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
@@ -96,12 +100,76 @@ impl UiPass {
         frame: &Frame,
     ) -> gpu::CommandBuffer {
         self.vertices.clear();
-        self.atlas.begin_frame();
+        self.atlas.begin_frame(frame.font_locale);
         for paint in &frame.paint {
             match paint {
-                Paint::Fill { rect, color } => {
+                Paint::Surface {
+                    rect,
+                    sprite,
+                    fill,
+                    stroke,
+                } => {
+                    let rect = pixel_rect(*rect, layout.scale);
+                    let border = (1.5 * layout.scale).round().max(1.) / layout.scale;
+                    self.sprite(layout, rect, *sprite, *stroke);
+                    self.sprite(layout, rect.inset(border), *sprite, *fill);
+                }
+                Paint::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                } => {
+                    let rect = pixel_rect(*rect, layout.scale);
+                    let half = [
+                        rect.width * layout.scale * 0.5,
+                        rect.height * layout.scale * 0.5,
+                    ];
+                    self.rounded(
+                        layout,
+                        Shape {
+                            center: rect.center(),
+                            axis: [1., 0.],
+                            half,
+                            radius: radius * layout.scale,
+                            color: *color,
+                            thickness: -blur * layout.scale,
+                        },
+                    );
+                }
+                Paint::Ring {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    let rect = pixel_rect(*rect, layout.scale);
+                    let half = [
+                        rect.width * layout.scale * 0.5,
+                        rect.height * layout.scale * 0.5,
+                    ];
+                    self.rounded(
+                        layout,
+                        Shape {
+                            center: rect.center(),
+                            axis: [1., 0.],
+                            half,
+                            radius: radius * layout.scale,
+                            color: *color,
+                            thickness: width * layout.scale,
+                        },
+                    );
+                }
+                Paint::SkinFill { rect, color } => {
                     self.quad(layout, *rect, WHITE, *color, layout.bounds)
                 }
+                Paint::Fill { rect, color } => self.quad(
+                    layout,
+                    pixel_rect(*rect, layout.scale),
+                    WHITE,
+                    *color,
+                    layout.bounds,
+                ),
                 Paint::Image {
                     rect,
                     sprite,
@@ -114,6 +182,7 @@ impl UiPass {
                     slot,
                     source,
                     selected,
+                    opacity,
                 } => {
                     if let Some(tile) = self.atlas.thumbnail(queue, *slot, source) {
                         self.quad(
@@ -121,9 +190,9 @@ impl UiPass {
                             *rect,
                             tile,
                             if *selected {
-                                [181, 181, 181, 255]
+                                [181, 181, 181, *opacity]
                             } else {
-                                [255; 4]
+                                [255, 255, 255, *opacity]
                             },
                             layout.bounds,
                         );
@@ -193,6 +262,40 @@ impl UiPass {
     }
 
     fn sprite(&mut self, layout: &Layout, rect: Rect, sprite: Sprite, color: Color) {
+        if matches!(sprite, Sprite::Control | Sprite::Card | Sprite::Thumb) {
+            let rect = pixel_rect(rect, layout.scale);
+            let half = [
+                rect.width * layout.scale * 0.5,
+                rect.height * layout.scale * 0.5,
+            ];
+            let radius = match sprite {
+                Sprite::Thumb => half[0].min(half[1]),
+                Sprite::Card => RADIUS_CARD * layout.scale,
+                _ => RADIUS_CONTROL * layout.scale,
+            };
+            self.rounded(
+                layout,
+                Shape {
+                    center: rect.center(),
+                    axis: [1., 0.],
+                    half,
+                    radius,
+                    color,
+                    thickness: 0.,
+                },
+            );
+            return;
+        }
+        if let Some(icon) = self.atlas.command(sprite, rect.width * layout.scale) {
+            self.quad_uv(
+                layout,
+                pixel_rect(rect, layout.scale),
+                icon.edges(),
+                color,
+                layout.bounds,
+            );
+            return;
+        }
         let tile = self.atlas.sprite(sprite);
         let (border, source_scale) = match sprite {
             Sprite::Top => ([0, 0, 0, 20], 1.),
@@ -200,7 +303,7 @@ impl UiPass {
             Sprite::Left => ([0, 0, 20, 0], 1.),
             Sprite::Right => ([20, 0, 0, 0], 1.),
             Sprite::Tool => ([8; 4], 1.),
-            Sprite::Control => ([4; 4], 1.),
+            Sprite::MicaLight | Sprite::MicaDark => ([17; 4], 1.),
             Sprite::Dialog => ([36, 0, 40, 60], 448. / 801.),
             Sprite::DialogTop => ([36, 0, 40, 0], 448. / 801.),
             _ => {
@@ -231,23 +334,53 @@ impl UiPass {
     }
 
     fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
-        let font_size = (label.size * layout.scale).round().clamp(1., 160.) as u16;
+        let font_size = label
+            .font
+            .physical_size(label.size, layout.scale, label.rect.height);
         let line_size = f32::from(font_size) / layout.scale;
         let line_height = 1.18 * line_size;
         let line_count = label.value.split('\n').count() as f32;
         let top = label.rect.center()[1] - line_height * line_count * 0.5;
         let clip = label.rect.intersect(layout.bounds);
         for (line_number, line) in label.value.split('\n').enumerate() {
-            let baseline = top + line_number as f32 * line_height + line_height * 0.78;
-            let glyphs: Vec<_> = line
+            let mut baseline = top + line_number as f32 * line_height + line_height * 0.78;
+            let mut glyphs: Vec<_> = line
                 .chars()
                 .map(|character| self.atlas.glyph(queue, character, font_size, label.font))
                 .collect();
-            let width = glyphs
-                .iter()
-                .map(|glyph| glyph.metrics.advance_width)
-                .sum::<f32>()
-                / layout.scale;
+            let mut advance_px = glyphs.iter().map(|g| g.metrics.advance_width).sum::<f32>();
+            if label.font.is_desktop() {
+                let available_px = (clip.width * layout.scale).floor();
+                if label.edit.is_none() && advance_px > available_px {
+                    let ellipsis = self.atlas.glyph(queue, '…', font_size, label.font);
+                    let mut used = 0.;
+                    glyphs.truncate(
+                        glyphs
+                            .iter()
+                            .take_while(|g| {
+                                used += g.metrics.advance_width;
+                                used + ellipsis.metrics.advance_width <= available_px
+                            })
+                            .count(),
+                    );
+                    if ellipsis.metrics.advance_width <= available_px {
+                        glyphs.push(ellipsis);
+                    }
+                    advance_px = glyphs.iter().map(|g| g.metrics.advance_width).sum();
+                }
+                let ascent = glyphs
+                    .iter()
+                    .map(|g| g.metrics.height as i32 + g.metrics.ymin)
+                    .max()
+                    .unwrap_or(0) as f32;
+                let descent = glyphs.iter().map(|g| g.metrics.ymin).min().unwrap_or(0) as f32;
+                let min = (clip.y * layout.scale).ceil() + ascent;
+                let max = (clip.bottom() * layout.scale).floor() + descent;
+                if min <= max {
+                    baseline = (baseline * layout.scale).round().clamp(min, max) / layout.scale;
+                }
+            }
+            let width = advance_px / layout.scale;
             let mut x = match label.align {
                 Align::Left => label.rect.x,
                 Align::Center => label.rect.x + (label.rect.width - width).max(0.) * 0.5,
@@ -294,13 +427,23 @@ impl UiPass {
             for glyph in glyphs {
                 let metrics = glyph.metrics;
                 if let Some(tile) = glyph.tile {
+                    let origin = if label.font.is_desktop() {
+                        (x * layout.scale).round() / layout.scale
+                    } else {
+                        x
+                    };
                     let rect = Rect::new(
-                        x + metrics.xmin as f32 / layout.scale,
+                        origin + metrics.xmin as f32 / layout.scale,
                         baseline - (metrics.height as f32 + metrics.ymin as f32) / layout.scale,
                         tile.width as f32 / layout.scale,
                         tile.height as f32 / layout.scale,
                     );
-                    self.quad(layout, rect, tile, label.color, clip);
+                    let uv = if label.font.is_desktop() {
+                        tile.edges()
+                    } else {
+                        tile.uv()
+                    };
+                    self.quad_uv(layout, rect, uv, label.color, clip);
                 }
                 x += metrics.advance_width / layout.scale;
             }
@@ -322,11 +465,21 @@ impl UiPass {
     }
 
     fn quad(&mut self, layout: &Layout, rect: Rect, tile: Tile, color: Color, clip: Rect) {
+        self.quad_uv(layout, rect, tile.uv(), color, clip);
+    }
+    fn quad_uv(
+        &mut self,
+        layout: &Layout,
+        rect: Rect,
+        uv_rect: [f32; 4],
+        color: Color,
+        clip: Rect,
+    ) {
         let visible = rect.intersect(clip);
         if visible.width <= 0. || visible.height <= 0. {
             return;
         }
-        let [u0, v0, u1, v1] = tile.uv();
+        let [u0, v0, u1, v1] = uv_rect;
         let uv = |x, y| {
             [
                 u0 + (u1 - u0) * (x - rect.x) / rect.width,
@@ -337,6 +490,7 @@ impl UiPass {
         let vertex = |x, y| Vertex {
             position: clip_point(layout, [x, y]),
             uv: uv(x, y),
+            shape: [0.; 4],
             color,
         };
         let [left, top, right, bottom] = [visible.x, visible.y, visible.right(), visible.bottom()];
@@ -355,22 +509,72 @@ impl UiPass {
         if length < 0.01 {
             return;
         }
-        let [x, y] = [-dy * width * 0.5 / length, dx * width * 0.5 / length];
-        let [u, v, ..] = WHITE.uv();
-        let color = normalized_color(color);
-        let vertex = |x, y| Vertex {
-            position: clip_point(layout, [x, y]),
-            uv: [u, v],
+        let thickness = (width * layout.scale).max(1.);
+        self.rounded(
+            layout,
+            Shape {
+                center: [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5],
+                axis: [dx / length, dy / length],
+                half: [(length * layout.scale + thickness) * 0.5, thickness * 0.5],
+                radius: thickness * 0.5,
+                color,
+                thickness: 0.,
+            },
+        );
+    }
+
+    /// Interpolate in device pixels so both the inner and outer curve retain fractional coverage.
+    fn rounded(&mut self, layout: &Layout, shape: Shape) {
+        let Shape {
+            center,
+            axis,
+            half,
+            radius,
             color,
+            thickness,
+        } = shape;
+        if half[0] <= 0. || half[1] <= 0. {
+            return;
+        }
+        let radius = radius.min(half[0]).min(half[1]);
+        let margin = if thickness < 0. { 1. - thickness } else { 1. };
+        let color = normalized_color(color);
+        let vertex = |sx: f32, sy: f32| {
+            let x = sx * (half[0] + margin);
+            let y = sy * (half[1] + margin);
+            Vertex {
+                position: clip_point(
+                    layout,
+                    [
+                        center[0] + (axis[0] * x - axis[1] * y) / layout.scale,
+                        center[1] + (axis[1] * x + axis[0] * y) / layout.scale,
+                    ],
+                ),
+                uv: [x, y],
+                color,
+                shape: [half[0], half[1], radius, thickness],
+            }
         };
         let [a, b, c, d] = [
-            vertex(from[0] + x, from[1] + y),
-            vertex(to[0] + x, to[1] + y),
-            vertex(to[0] - x, to[1] - y),
-            vertex(from[0] - x, from[1] - y),
+            vertex(-1., -1.),
+            vertex(1., -1.),
+            vertex(1., 1.),
+            vertex(-1., 1.),
         ];
         self.vertices.extend([a, b, c, a, c, d]);
     }
+}
+
+/// A rounded shape measured in device pixels. A positive thickness draws a ring inside the edge;
+/// a negative one draws a soft shadow that fades out over that distance.
+#[derive(Clone, Copy)]
+struct Shape {
+    center: [f32; 2],
+    axis: [f32; 2],
+    half: [f32; 2],
+    radius: f32,
+    color: Color,
+    thickness: f32,
 }
 
 struct Label<'a> {
@@ -381,6 +585,26 @@ struct Label<'a> {
     align: Align,
     font: Font,
     edit: Option<EditMark>,
+}
+
+/// Snap opposite edges together and keep thin rules at least one device pixel wide.
+fn pixel_rect(rect: Rect, scale: f32) -> Rect {
+    let snap = |v: f32| (v * scale).round() / scale;
+    let x = snap(rect.x);
+    let y = snap(rect.y);
+    let span = |end: f32, start: f32, size: f32| {
+        if size > 0. {
+            (snap(end) - start).max(1. / scale)
+        } else {
+            0.
+        }
+    };
+    Rect::new(
+        x,
+        y,
+        span(rect.right(), x, rect.width),
+        span(rect.bottom(), y, rect.height),
+    )
 }
 
 fn clip_point(layout: &Layout, [x, y]: [f32; 2]) -> [f32; 2] {

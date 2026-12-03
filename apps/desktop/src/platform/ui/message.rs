@@ -5,7 +5,7 @@ use arcade_presentation::ui::{Action, Align, Frame, Layout, Rect};
 
 use super::{
     ViewportWindow,
-    panels::dialogs::{LEFT, RIGHT, SINGLE, dialog_header},
+    panels::dialogs::{dialog_header, footer_button},
 };
 use crate::project::{Preferences, ProjectResult};
 
@@ -19,6 +19,7 @@ enum Kind {
 }
 
 pub(in crate::platform) struct Message {
+    pub(super) appeared: Instant,
     kind: Kind,
     title: &'static str,
     rows: Vec<String>,
@@ -43,6 +44,7 @@ impl Message {
             rows.push(row);
         }
         Self {
+            appeared: Instant::now(),
             kind,
             title,
             rows,
@@ -58,6 +60,18 @@ impl Message {
         messages
     }
 
+    pub(super) fn font_license() -> Self {
+        Self::new(
+            Kind::Diagnostics,
+            "字体许可",
+            concat!(
+                "Noto Sans CJK Regular 2.004\n© 2014–2021 Adobe.\n",
+                include_str!("../../../../../assets/fonts/OFL-NotoSansCJK.txt"),
+                "\n",
+                include_str!("../../../../../assets/skins/Arcade-Go/Fonts/OFL-NotoSans.txt")
+            ),
+        )
+    }
     fn diagnostics(title: &'static str, intro: &str, items: &[Diagnostic]) -> Self {
         let mut text = String::from(intro);
         if items.len() > 256 {
@@ -92,18 +106,18 @@ impl Message {
     }
 
     fn rect(&self, layout: &Layout) -> Rect {
-        // CommonSingle/CommonDual: 74 px title, up to 619 px of content and 66 px buttons.
+        // A 74-unit title, up to 619 units of content and a 72-unit footer with right-aligned buttons.
         let content = (self.rows.len() as f32 * 36.).clamp(64., 619.);
-        let height = (140. + content).min(layout.bounds.height - 12.).max(170.);
+        let height = (152. + content).min(layout.bounds.height - 12.).max(200.);
         Rect::new(
-            (1920. - 795.) / 2.,
+            (layout.bounds.width - 795.) / 2.,
             (layout.bounds.height - height) / 2.,
             795.,
             height,
         )
     }
     fn visible(&self, layout: &Layout) -> usize {
-        ((self.rect(layout).height - 140.) / 36.).max(1.) as usize
+        ((self.rect(layout).height - 152.) / 36.).max(1.) as usize
     }
     fn max_top(&self, layout: &Layout) -> usize {
         self.rows.len().saturating_sub(self.visible(layout))
@@ -141,6 +155,9 @@ impl ViewportWindow {
             self.preferences = prefs;
         }
         self.messages.pop_front();
+        if let Some(next) = self.messages.front_mut() {
+            next.appeared = Instant::now();
+        }
         self.window.request_redraw();
         Ok(())
     }
@@ -174,7 +191,7 @@ impl ViewportWindow {
                 ),
                 line,
                 30.,
-                [50, 50, 50, 255],
+                frame.colors.text,
                 if msg.kind == Kind::Agreement {
                     Align::Center
                 } else {
@@ -184,34 +201,33 @@ impl ViewportWindow {
         }
         if last > 0 {
             frame.scrollbar(
-                Rect::new(rect.right() - 26., rect.y + 82., 19., rect.height - 152.),
+                Rect::new(rect.right() - 26., rect.y + 82., 19., rect.height - 164.),
                 Action::MessageScroll,
                 top as f32 / last as f32,
                 visible as f32 / msg.rows.len() as f32,
             );
         }
-        let y = rect.bottom() - 62.;
         if msg.kind == Kind::Agreement {
             frame.dialog_button(
-                Rect::new(rect.x + 3., y, 395., 58.),
+                footer_button(rect, 1),
                 Action::MessageConfirm,
                 "同意",
-                LEFT,
+                true,
                 true,
             );
             frame.dialog_button(
-                Rect::new(rect.x + 397., y, 395., 58.),
+                footer_button(rect, 0),
                 Action::MessageReject,
                 "拒绝",
-                RIGHT,
+                false,
                 true,
             );
         } else {
             frame.dialog_button(
-                Rect::new(rect.x + 6., y, rect.width - 12., 58.),
+                footer_button(rect, 0),
                 Action::MessageConfirm,
                 "确认",
-                SINGLE,
+                true,
                 true,
             );
         }

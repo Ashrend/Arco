@@ -1,0 +1,76 @@
+# Build the portable Windows distribution. Run with PowerShell 7 on a native MSVC host.
+#Requires -Version 7.0
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+Push-Location -LiteralPath $root
+try {
+    $target = ((rustc -vV | Select-String '^host: (\S+)$').Matches.Groups[1].Value)
+    if ($target -notmatch '^(x86_64|aarch64|i686)-pc-windows-msvc$') {
+        throw 'Run the Windows packager with a Windows MSVC Rust toolchain.'
+    }
+    $arch = @{ x86_64 = 'x64'; aarch64 = 'arm64'; i686 = 'x86' }[$Matches[1]]
+    # An explicit target keeps the static CRT flags off build scripts and procedural macros.
+    cargo build --locked --release --package arcade-go --target $target --config "target.$target.rustflags=['-C','target-feature=+crt-static']"
+    if ($LASTEXITCODE) { throw 'Cargo release build failed.' }
+
+    $metadataJson = cargo metadata --locked --format-version 1 --filter-platform $target
+    if ($LASTEXITCODE) { throw 'Could not read Cargo metadata.' }
+    $metadata = $metadataJson | ConvertFrom-Json
+    $deps = cargo tree --locked --package arcade-go --target $target --edges normal --prefix none --format '{p}'
+    if ($LASTEXITCODE) { throw 'Could not read runtime dependency information.' }
+    $used = @{}
+    foreach ($line in $deps) {
+        if ($line -match '^(\S+) v(\S+)') { $used[$Matches[1] + ' ' + $Matches[2]] = $true }
+    }
+
+    $dist = Join-Path $root 'dist'
+    $app = Join-Path $dist 'Arcade-Go'
+    $data = Join-Path $app 'Arcade-Go_Data'
+    $defaultFolders = @('Background', 'Tool')
+    [IO.Directory]::CreateDirectory($data) | Out-Null
+    foreach ($folder in $defaultFolders) {
+        [IO.Directory]::CreateDirectory((Join-Path $app $folder)) | Out-Null
+    }
+    Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arcade-go.exe") -Destination (Join-Path $app 'Arcade-Go.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $data 'LICENSE.txt') -Force
+
+    $notices = [Text.StringBuilder]::new()
+    function Add-Notice($label, $file) {
+        [void]$notices.AppendLine("`n===== $label =====`n")
+        [void]$notices.AppendLine([IO.File]::ReadAllText($file))
+    }
+    Add-Notice 'Noto Sans CJK · Copyright 2014–2021 Adobe' (Join-Path $root 'assets/fonts/OFL-NotoSansCJK.txt')
+    $skin = Join-Path $root 'assets/skins/Arcade-Go'
+    foreach ($file in 'README.md', 'LICENSE', 'LICENSE.texture', 'Fonts/OFL-Exo.txt', 'Fonts/OFL-NotoSans.txt', 'Icon/LICENSE-MDI.txt', 'Icon/LICENSE-Apache-2.0.txt') {
+        Add-Notice "Skin/$file" (Join-Path $skin $file)
+    }
+    foreach ($package in ($metadata.packages | Sort-Object name, version)) {
+        $key = "$($package.name) $($package.version)"
+        if (!$package.source -or !$used.ContainsKey($key)) { continue }
+        [void]$notices.AppendLine("`n===== $key =====`n$($package.license)`n$($package.repository)")
+        $source = Split-Path -Parent $package.manifest_path
+        $files = @(Get-ChildItem -LiteralPath $source -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)([.\-_]|$)' })
+        if ($package.license_file) { $files += Get-Item -LiteralPath (Join-Path $source $package.license_file) }
+        foreach ($file in ($files | Sort-Object FullName -Unique)) { Add-Notice "$key / $($file.Name)" $file.FullName }
+    }
+    [IO.File]::WriteAllText((Join-Path $data 'ThirdPartyNotices.txt'), $notices.ToString())
+
+    # Archive only shipped files, even if this unpacked copy has user skins or backgrounds.
+    $zipPath = Join-Path $dist "Arcade-Go-windows-$arch.zip"
+    $tempZip = Join-Path $dist ([IO.Path]::GetRandomFileName())
+    try {
+        $archive = [IO.Compression.ZipFile]::Open($tempZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($folder in $defaultFolders) {
+                [void]$archive.CreateEntry("Arcade-Go/$folder/")
+            }
+            foreach ($name in 'Arcade-Go.exe', 'Arcade-Go_Data/LICENSE.txt', 'Arcade-Go_Data/ThirdPartyNotices.txt') {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app $name), "Arcade-Go/$name")
+            }
+        } finally { $archive.Dispose() }
+        [IO.File]::Move($tempZip, $zipPath, $true)
+    } finally {
+        if ([IO.File]::Exists($tempZip)) { [IO.File]::Delete($tempZip) }
+    }
+    Write-Output (Join-Path $app 'Arcade-Go.exe'), $zipPath
+} finally { Pop-Location }

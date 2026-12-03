@@ -103,7 +103,12 @@ impl Project {
     fn snapshots(&self, kind: SnapshotKind) -> io::Result<Vec<PathBuf>> {
         let prefix = format!("{}_", self.difficulty.index());
         let mut paths = Vec::new();
-        for entry in fs::read_dir(self.snapshot_dir(kind))? {
+        let entries = match fs::read_dir(self.snapshot_dir(kind)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(paths),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_file()
                 && entry

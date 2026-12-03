@@ -24,7 +24,7 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
             continue;
         }
         let half_width = 0.1 - 0.0105 * f32::from(line.importance);
-        Material::solid(colors[usize::from(line.importance)]).floor(
+        Material::solid(colors[usize::from(line.importance)]).floor_guide(
             vertices,
             [-edge, edge],
             strip(-line.distance, half_width),

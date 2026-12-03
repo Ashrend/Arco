@@ -52,6 +52,7 @@ impl Material {
             uv: uv[index],
             texture: self.texture,
             screen_space: self.screen_space,
+            guide_offset: 0.,
             note: self.note,
             selected: false,
         }));
@@ -67,6 +68,20 @@ impl Material {
                 [x[1], y, z[1]],
             ],
         );
+    }
+
+    pub fn floor_guide(self, vertices: &mut Vec<Vertex>, x: [f32; 2], z: [f32; 2], y: f32) {
+        let start = vertices.len();
+        self.floor(vertices, x, z, y);
+        let (axis, span) = if self.texture == Texture::Divider {
+            (0, x)
+        } else {
+            (2, z)
+        };
+        let center = (span[0] + span[1]) * 0.5;
+        for vertex in &mut vertices[start..] {
+            vertex.guide_offset = vertex.position[axis] - center;
+        }
     }
 
     pub fn wall(self, vertices: &mut Vec<Vertex>, x: [f32; 2], y: [f32; 2], z: f32) {

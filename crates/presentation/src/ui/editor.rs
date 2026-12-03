@@ -1,10 +1,11 @@
 use super::{
-    Action, Align, EditMark, Font, Frame, Layout, Paint, Panel, Rect, Sprite, TextField,
-    widgets::{DARK, WHITE},
+    Action, Align, EditMark, Elevation, Font, Frame, Layout, Paint, Panel, Rect, Sprite, TextField,
+    widgets::WHITE,
 };
 
 pub struct EditorHud<'a> {
     pub chart_loaded: bool,
+    pub chrome_opacity: f32,
     pub project: bool,
     pub playing: bool,
     pub pressed: Option<Action>,
@@ -34,38 +35,80 @@ pub struct EditorHud<'a> {
 }
 
 pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
+    let skin_scale = layout.bounds.width / 1920.;
+    let skin_height = layout.bounds.height / skin_scale;
     if !state.chart_loaded {
-        let banner = Rect::new(0., -37.3, 1920., 521.1);
-        frame.image(banner, Sprite::Tutorial);
+        frame.skin_layer(skin_scale, |frame| {
+            let banner = Rect::new(0., -37.3, 1920., 521.1);
+            frame.image(banner, Sprite::Tutorial);
+        });
+    }
+    if layout.player < 1. {
+        let start = frame.paint.len();
+        editor_bars(frame, layout, state);
+        if state.chrome_opacity < 1. {
+            frame.fade_from(start, state.chrome_opacity);
+        }
+    }
+    frame.skin_layer(skin_scale, |frame| {
+        song_panel(frame, state);
+        if state.combo >= 2 {
+            frame.paint.push(Paint::Label {
+                rect: Rect::new(587., skin_height * 0.5 - 164., 746., 448.),
+                value: state.combo.to_string(),
+                size: 171.,
+                color: state.combo_color,
+                align: Align::Center,
+                font: Font::Score,
+                edit: None,
+            });
+        }
+    });
+    if let Some(notice) = state.notice
+        && layout.player == 0.
+    {
+        let width = (notice.chars().count() as f32 * 25. + 80.).clamp(230., 1140.);
+        let toast = Rect::new((layout.bounds.width - width) * 0.5, 88., width, 64.);
+        frame.shadow(toast, Elevation::Card);
+        frame.surface(toast);
         frame.text(
-            Rect::new(banner.x, banner.y - 7.5, banner.width, banner.height),
-            "欢迎使用 Arcade-Go\n请点击右上角歌曲封面打开谱面文件夹",
-            45.,
-            [255; 4],
+            toast.inset(8.),
+            notice,
+            25.,
+            frame.colors.text,
             Align::Center,
         );
     }
-    if layout.player < 1. {
-        editor_bars(frame, layout, state);
-    }
-    song_panel(frame, state);
-    if state.combo >= 2 {
-        frame.paint.push(Paint::Label {
-            rect: Rect::new(587., layout.bounds.height * 0.5 - 164., 746., 448.),
-            value: state.combo.to_string(),
-            size: 171.,
-            color: state.combo_color,
-            align: Align::Center,
-            font: Font::Score,
-            edit: None,
-        });
-    }
-    if let Some(notice) = state.notice {
-        let width = (notice.chars().count() as f32 * 25. + 80.).clamp(230., 1140.);
-        let toast = Rect::new((1920. - width) * 0.5, 88., width, 64.);
-        frame.image(toast, Sprite::Tool);
-        frame.text(toast.inset(8.), notice, 25., DARK, Align::Center);
-    }
+}
+
+pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
+    let [x, y] = layout.bounds.center();
+    let card = Rect::new(x - 264., y - 106., 528., 212.);
+    frame.shadow(card, Elevation::Card);
+    frame.surface(card);
+    frame.block(card);
+    frame.text(
+        Rect::new(card.x + 32., card.y + 20., 464., 56.),
+        "欢迎使用 Arcade-Go",
+        36.,
+        frame.colors.text,
+        Align::Left,
+    );
+    frame.text(
+        Rect::new(card.x + 32., card.y + 80., 464., 34.),
+        "选择歌曲工程文件夹，开始编辑谱面。",
+        23.,
+        frame.colors.secondary,
+        Align::Left,
+    );
+    frame.button(
+        Rect::new(card.x + 32., card.bottom() - 72., 232., 48.),
+        Action::Open,
+        "打开谱面文件夹",
+        24.,
+        true,
+        true,
+    );
 }
 
 fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
@@ -193,103 +236,83 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
 
 fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     let height = layout.bounds.height;
-    let shift = layout.player;
-    let top = -84. * shift;
-    let bottom = height - 84. + 84. * shift;
-    let left = -120. * shift;
-    let right = 1800. + 120. * shift;
-    for (rect, sprite, interactive) in [
-        (
-            Rect::new(left, 0., 120., height),
-            Sprite::Left,
-            Rect::new(left, 120., 100., (height - 184.).max(0.)),
-        ),
-        (
-            Rect::new(right, 0., 120., height),
-            Sprite::Right,
-            Rect::new(right + 20., 230., 100., (height - 294.).max(0.)),
-        ),
-        (
-            Rect::new(0., top, 1920., 84.),
-            Sprite::Top,
-            Rect::new(189., top, 1320., 64.),
-        ),
-        (
-            Rect::new(0., bottom, 1920., 84.),
-            Sprite::Bottom,
-            Rect::new(0., bottom + 20., 1920., 64.),
-        ),
+    let width = layout.bounds.width;
+    let rail = Layout::RAIL;
+    let right = width - rail;
+    let bottom = height - 84.;
+    for rect in [
+        Rect::new(0., 0., layout.left_rail, height),
+        Rect::new(right, 0., rail, height),
+        Rect::new(0., 0., width, 64.),
+        Rect::new(0., height - 64., width, 64.),
     ] {
-        frame.image(rect, sprite);
-        frame.block(interactive);
+        frame.fill(rect, frame.colors.layer);
+        frame.block(rect);
     }
-    let y = top + 14.;
-    frame.text(
-        Rect::new(200., y, 120., 36.),
-        "音符流速",
-        30.,
-        DARK,
-        Align::Left,
-    );
-    frame.slider(
-        Rect::new(336., y + 8., 160., 20.),
-        Action::Flow,
-        (state.velocity as f32 - 30.) / 165.,
-        true,
-        false,
-    );
-    edit_field(
-        frame,
-        state,
-        Rect::new(512., y, 100., 36.),
-        TextField::Velocity,
-        &format!("{:.1}", state.velocity as f32 / 30.),
-        true,
-    );
-    for (x, caption, size, field, value) in [
+    for x in [layout.left_rail - 1.5, right] {
+        frame.fill(Rect::new(x, 64., 1.5, height - 128.), frame.colors.stroke);
+    }
+    for y in [62.5, height - 64.] {
+        frame.fill(Rect::new(0., y, width, 1.5), frame.colors.stroke);
+    }
+    let y = 14.;
+    let compact = width < 1700.;
+    let mut x = width * (189. / 1920.) + 8.;
+    for (caption, field, value) in [
         (
-            644.,
-            "流速基准",
-            120.,
-            TextField::BaseBpm,
-            if state.chart_loaded {
-                state.bpm.to_string()
-            } else {
-                "0".into()
-            },
+            "音符流速",
+            TextField::Velocity,
+            format!("{:.1}", state.velocity as f32 / 30.),
         ),
+        ("基准 BPM", TextField::BaseBpm, state.bpm.to_string()),
+        ("偏移", TextField::Offset, state.offset.to_string()),
         (
-            912.,
-            "延迟",
-            60.,
-            TextField::Offset,
-            state.offset.to_string(),
-        ),
-        (
-            1120.,
             if state.chart_clock {
                 "谱面时间"
             } else {
                 "音频时间"
             },
-            120.,
             TextField::Time,
             state.clock.to_string(),
         ),
     ] {
-        frame.text(Rect::new(x, y, size, 36.), caption, 30., DARK, Align::Left);
+        let label_width = if caption == "偏移" { 52. } else { 102. };
+        frame.text(
+            Rect::new(x, y, label_width, 36.),
+            caption,
+            22.,
+            frame.colors.secondary,
+            Align::Left,
+        );
+        x += label_width + 6.;
+        if field == TextField::Velocity {
+            let slider_width = if compact { 64. } else { 122. };
+            frame.slider(
+                Rect::new(x, y + 4., slider_width, 28.),
+                Action::Flow,
+                (state.velocity as f32 - 30.) / 165.,
+                true,
+                false,
+            );
+            x += slider_width + 8.;
+        }
+        let entry_width = if compact { 64. } else { 96. };
         edit_field(
             frame,
             state,
-            Rect::new(x + size + 16., y, 100., 36.),
+            Rect::new(x, y, entry_width, 36.),
             field,
             &value,
-            field == TextField::Time || state.chart_loaded,
+            state.chart_loaded || matches!(field, TextField::Velocity | TextField::Time),
         );
+        x += entry_width + 16.;
     }
-    let swap = Rect::new(1372., y, 36., 36.);
-    frame.button(swap, Action::ToggleTime, "", 23., true, false);
-    frame.tint(swap.inset(6.), Sprite::Swap, DARK);
+    frame.icon(
+        Rect::new(x, y, 36., 36.),
+        Action::ToggleTime,
+        Sprite::Swap,
+        false,
+    );
     let y = bottom + 28.;
     for (x, action, sprite, enabled) in [
         (8., Action::Undo, Sprite::Undo, state.can_undo),
@@ -297,13 +320,21 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     ] {
         let rect = Rect::new(x, y, 48., 48.);
         frame.tool_button(rect, action, false, enabled);
-        frame.tint(rect.inset(8.), sprite, [127, 127, 127, 255]);
+        frame.tint(
+            rect.inset(8.),
+            sprite,
+            if enabled {
+                frame.colors.text
+            } else {
+                frame.colors.disabled
+            },
+        );
     }
     frame.text(
         Rect::new(144., y, 120., 48.),
         "节拍细分",
-        30.,
-        DARK,
+        23.,
+        frame.colors.secondary,
         Align::Left,
     );
     edit_field(
@@ -317,8 +348,8 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     frame.text(
         Rect::new(412., y, 150., 48.),
         "当前时间组",
-        30.,
-        DARK,
+        23.,
+        frame.colors.secondary,
         Align::Left,
     );
     frame.button(
@@ -330,14 +361,14 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         false,
     );
     frame.text(
-        Rect::new(1536., y, 180., 48.),
+        Rect::new(width - 384., y, 180., 48.),
         "乐曲播放速度",
-        30.,
-        DARK,
+        23.,
+        frame.colors.secondary,
         Align::Left,
     );
     frame.button(
-        Rect::new(1732., y + 6., 100., 36.),
+        Rect::new(width - 188., y + 6., 100., 36.),
         Action::Rate,
         &format!("{}%", state.rate),
         23.,
@@ -345,25 +376,26 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         false,
     );
     frame.icon(
-        Rect::new(1864., y, 48., 48.),
+        Rect::new(width - 56., y, 48., 48.),
         Action::Exit,
         Sprite::Power,
         false,
     );
-    left_bar(frame, left, height, state);
+    left_bar(frame, layout, state);
     for (index, (action, sprite)) in [
         (Action::Show(Panel::Timing), Sprite::Timeline),
-        (Action::Show(Panel::Skin), Sprite::Skin),
-        (Action::Show(Panel::Grid), Sprite::Grid),
-        (Action::Show(Panel::Volume), Sprite::Volume),
-        (Action::Show(Panel::Hotkeys), Sprite::Hotkeys),
         (Action::Show(Panel::Faults), Sprite::Check),
     ]
     .into_iter()
     .enumerate()
     {
         frame.icon(
-            Rect::new(right + 40., 248. + index as f32 * 76., 60., 60.),
+            Rect::new(
+                right + 12.,
+                width * (230. / 1920.) + 8. + index as f32 * 68.,
+                60.,
+                60.,
+            ),
             action,
             sprite,
             false,
@@ -371,54 +403,57 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     }
 }
 
-fn left_bar(frame: &mut Frame, x: f32, height: f32, state: &EditorHud<'_>) {
-    frame.icon(
-        Rect::new(x + 20., 140., 60., 60.),
-        Action::Save,
-        Sprite::Save,
-        false,
-    );
-    let sort = Rect::new(x + 20., 216., 60., 32.);
+fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
+    // Anchor below the skin's playback button, whose size follows the window width.
+    let top = (layout.bounds.width * (120. / 1920.) + 8.).max(140.);
+    let icon_x = (layout.left_rail - 60.) * 0.5;
+    let icon = |y: f32| Rect::new(icon_x, y, 60., 60.);
+    let text_button = |y: f32, h: f32| Rect::new(4., y, layout.left_rail - 8., h);
+    frame.icon(icon(top), Action::Save, Sprite::Save, false);
+    let sort = text_button(top + 76., 36.);
     frame.tool_button(sort, Action::Sort, false, true);
     frame.text(
-        sort,
+        sort.inset(5.),
         if state.sort_by_type {
             "按类别"
         } else {
             "按时间"
         },
-        20.,
-        DARK,
+        19.,
+        frame.colors.text,
         Align::Center,
     );
-    frame.icon(
-        Rect::new(x + 20., 264., 60., 60.),
-        Action::Watch,
-        Sprite::Watch,
-        state.watch,
-    );
-    let auto = Rect::new(x + 20., 340., 60., 60.);
-    frame.tool_button(auto, Action::Auto, state.auto, true);
-    frame.text(auto, "AUTO", 20., DARK, Align::Center);
-    frame.icon(
-        Rect::new(x + 20., 416., 60., 60.),
-        Action::Folder,
-        Sprite::Folder,
-        false,
-    );
+    frame.icon(icon(top + 124.), Action::Watch, Sprite::Watch, state.watch);
 
-    let y = (height - 296.).max(484.);
-    let obs = Rect::new(x + 20., y, 60., 60.);
+    let auto = text_button(top + 200., 60.);
+    frame.tool_button(auto, Action::Auto, state.auto, true);
+    frame.paint.push(Paint::Label {
+        rect: auto.inset(8.),
+        value: "AUTO".into(),
+        size: 16.,
+        font: Font::Caption,
+        color: if state.auto {
+            frame.colors.accent
+        } else {
+            frame.colors.text
+        },
+        align: Align::Center,
+        edit: None,
+    });
+    frame.icon(icon(top + 276.), Action::Folder, Sprite::Folder, false);
+
+    let bottom_group = (layout.bounds.height - 296.).max(top + 340.);
+    let obs = text_button(bottom_group, 60.);
     frame.tool_button(obs, Action::Show(Panel::Obs), false, true);
-    frame.text(obs, "OBS", 20., DARK, Align::Center);
+    frame.text(obs.inset(5.), "OBS", 19., frame.colors.text, Align::Center);
     frame.icon(
-        Rect::new(x + 20., y + 76., 60., 60.),
+        icon(bottom_group + 76.),
         Action::Camera,
         Sprite::Camera,
         false,
     );
     frame.icon(
-        Rect::new(x + 20., y + 152., 60., 60.),
+        icon(bottom_group + 152.),
         Action::Show(Panel::Settings),
         Sprite::Settings,
         false,

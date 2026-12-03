@@ -19,12 +19,19 @@ use super::{ChartView, ViewportWindow};
 mod hotkeys;
 mod input;
 mod message;
+mod motion;
 mod panels;
 pub(super) use message::Message;
 
 #[derive(Default)]
 pub(super) struct UiState {
     panel: Option<Panel>,
+    keyboard_focus: Option<Action>,
+    settings_transition: Option<Instant>,
+    panel_opened: Option<Instant>,
+    startup: Option<Instant>,
+    button_motion: Option<motion::ButtonMotion>,
+    settings_page: arcade_presentation::ui::SettingsPage,
     focus: Option<input::TextInput>,
     clipboard: Option<arboard::Clipboard>,
     pressed: Option<Action>,
@@ -153,12 +160,47 @@ impl Transition {
 impl ViewportWindow {
     pub(super) fn ui_layout(&self, now: Instant) -> Option<Layout> {
         let size = self.window.inner_size();
-        Layout::new([size.width, size.height], self.ui.playback.value(now))
+        let loaded = self.chart.document.is_some();
+        Layout::desktop(
+            [size.width, size.height],
+            if self.obs.is_recording() {
+                1.
+            } else {
+                self.ui.playback.value(now)
+            },
+            self.window.scale_factor() as f32,
+            loaded && self.preferences.pin_properties,
+            loaded && self.preferences.pin_timing,
+        )
     }
 
     pub(super) fn ui_frame(&self, layout: &Layout) -> Frame {
         let pointer = self.pointer.map(|point| layout.logical_point(point));
         let mut frame = Frame::new(pointer, self.ui.pressed);
+        if self.preferences.ui_motion {
+            frame.feedback = self
+                .ui
+                .button_motion
+                .map(|motion| motion.sample(Instant::now()));
+        }
+        frame.font_locale =
+            arcade_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
+        let dark = self
+            .preferences
+            .appearance
+            .dark(self.window.theme() == Some(winit::window::Theme::Dark));
+        frame.colors = if dark {
+            arcade_presentation::ui::Palette::DARK
+        } else {
+            arcade_presentation::ui::Palette::LIGHT
+        };
+        if self.preferences.mica {
+            frame.material = Some(if dark {
+                Sprite::MicaDark
+            } else {
+                Sprite::MicaLight
+            });
+        }
         let project = self
             .chart
             .document
@@ -179,7 +221,9 @@ impl ViewportWindow {
             .map(|input| (input.field, input.visible()));
         let active = self.chart.editor.group();
         let score = self.chart.score();
+        let startup = self.entrance(self.ui.startup);
         let state = EditorHud {
+            chrome_opacity: 1. - 0.38 * startup * startup,
             chart_loaded: self.chart.document.is_some(),
             project: project.is_some(),
             playing: self.ui.playback.player,
@@ -225,10 +269,18 @@ impl ViewportWindow {
             notice: self.notice.as_deref(),
         };
         editor_hud(&mut frame, layout, &state);
+        if !state.chart_loaded && layout.player == 0. {
+            frame.entrance_layer(layout.bounds, startup, |frame| {
+                arcade_presentation::ui::welcome_card(frame, layout)
+            });
+        }
+        if layout.player == 1. {
+            return frame;
+        }
         self.draw_ui_panels(&mut frame, layout);
         if let Some(shutter) = &self.ui.shutter {
             let amount = shutter.amount(Instant::now());
-            let scale = 1920. / 1286.6666;
+            let scale = layout.bounds.width / 1286.6666;
             let [left, right] = [1216. * scale, 425. * scale];
             let height = (965_f32 * scale).max(layout.bounds.height);
             frame.image(
@@ -236,12 +288,20 @@ impl ViewportWindow {
                 Sprite::ShutterLeft,
             );
             frame.image(
-                Rect::new(1920. - right * amount, 0., right, height),
+                Rect::new(layout.bounds.width - right * amount, 0., right, height),
                 Sprite::ShutterRight,
             );
             frame.block(layout.bounds);
         }
-        self.draw_message(&mut frame, layout);
+        if let Some(message) = self.messages.front() {
+            let opening = self.entrance(Some(message.appeared)).max(startup);
+            frame.entrance_layer(layout.bounds, opening, |frame| {
+                self.draw_message(frame, layout)
+            });
+        }
+        if let Some(action) = self.ui.keyboard_focus {
+            frame.focus_ring(action);
+        }
         frame
     }
 
@@ -254,7 +314,8 @@ impl ViewportWindow {
     }
 
     pub(super) fn ui_needs_frame(&self, now: Instant) -> bool {
-        self.ui.playback.animates(now)
+        self.desktop_animates(now)
+            || self.ui.playback.animates(now)
             || self.ui.shutter.is_some()
             || self
                 .ui
@@ -262,6 +323,34 @@ impl ViewportWindow {
                 .is_some_and(|menu| now.saturating_duration_since(menu.entered) < MENU_FADE)
     }
 
+    fn entrance(&self, start: Option<Instant>) -> f32 {
+        if self.preferences.ui_motion {
+            motion::remaining(start, Instant::now(), motion::ENTRANCE)
+        } else {
+            0.
+        }
+    }
+    pub(super) fn start_window_motion(&mut self) {
+        self.ui.startup = Some(Instant::now());
+    }
+    pub(super) fn desktop_animates(&self, now: Instant) -> bool {
+        self.preferences.ui_motion
+            && (self.ui.button_motion.is_some_and(|m| m.active(now))
+                || [
+                    self.ui.panel_opened,
+                    self.ui.startup,
+                    self.messages.front().map(|m| m.appeared),
+                ]
+                .into_iter()
+                .any(|start| motion::remaining(start, now, motion::ENTRANCE) > 0.)
+                || self.settings_animates(now))
+    }
+    pub(super) fn settings_animates(&self, now: Instant) -> bool {
+        self.preferences.ui_motion
+            && self.ui.settings_transition.is_some_and(|start| {
+                now.saturating_duration_since(start) < Duration::from_millis(140)
+            })
+    }
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
         if self.ui.playback.player && !self.chart.is_playing() {
@@ -413,6 +502,22 @@ impl ViewportWindow {
     pub(super) fn show_ui_panel(&mut self, panel: Panel) {
         self.close_ui_panel();
         self.ui.panel = Some(panel);
+        self.ui.panel_opened = Some(Instant::now());
+        if matches!(
+            panel,
+            Panel::Settings | Panel::Grid | Panel::Hotkeys | Panel::Volume | Panel::Skin
+        ) && self.preferences.ui_motion
+        {
+            self.ui.settings_transition = Some(Instant::now());
+        }
+        use arcade_presentation::ui::SettingsPage;
+        self.ui.settings_page = match panel {
+            Panel::Skin => SettingsPage::Skin,
+            Panel::Hotkeys => SettingsPage::Hotkeys,
+            Panel::Volume => SettingsPage::Volume,
+            Panel::Grid => SettingsPage::Grid,
+            _ => SettingsPage::Appearance,
+        };
         if panel == Panel::Skin {
             self.reload_background_catalog();
         }
@@ -433,7 +538,10 @@ impl ViewportWindow {
     }
 
     fn close_ui_panel(&mut self) {
+        self.ui.keyboard_focus = None;
+        self.ui.settings_transition = None;
         self.ui.panel = None;
+        self.ui.panel_opened = None;
         self.ui.focus = None;
         self.ui.dropdown = None;
         self.ui.scroll = 0;
@@ -457,7 +565,12 @@ impl ViewportWindow {
     }
 }
 
-pub(super) fn cursor_information(ui: &mut Frame, viewport: &PlayfieldFrame<'_>, editor: &Editor) {
+pub(super) fn cursor_information(
+    ui: &mut Frame,
+    viewport: &PlayfieldFrame<'_>,
+    editor: &Editor,
+    layout: &Layout,
+) {
     let time = if viewport.wall_hit.is_some() {
         editor.wall_time().or(viewport.track_time)
     } else if editor.shows_track_cursor() {
@@ -517,7 +630,13 @@ pub(super) fn cursor_information(ui: &mut Frame, viewport: &PlayfieldFrame<'_>, 
         lines.push_str(&format!("\nArc: {:.2}%, {x:.2}, {y:.2}", fraction * 100.));
     }
     let height = lines.lines().count() as f32 * 27. + 18.;
-    let rect = Rect::new(1220., 80., 268., height);
-    ui.image(rect, Sprite::Tool);
-    ui.text(rect.inset(8.), lines, 23., [50, 50, 50, 255], Align::Left);
+    let x = layout.bounds.width
+        - if layout.timing_docked {
+            Layout::RAIL + Layout::TIMING + 280.
+        } else {
+            640.
+        };
+    let rect = Rect::new(x, 80., 268., height);
+    ui.surface(rect);
+    ui.text(rect.inset(8.), lines, 23., ui.colors.text, Align::Left);
 }

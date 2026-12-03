@@ -1,8 +1,6 @@
-use arcade_presentation::ui::{
-    Action, Align, Frame, Layout, Paint, Rect, Sprite, TextField, Thumbnail,
-};
+use arcade_presentation::ui::{Action, Align, Frame, Layout, Paint, Rect, TextField, Thumbnail};
 
-use super::{INK, SIDES, ViewportWindow, below, dialogs::dialog_shell, draw_choices};
+use super::{SIDES, ViewportWindow, below, draw_choices};
 use crate::project::{BackgroundChoice, ProjectResult, SkinAssets};
 
 const COLUMNS: usize = 4;
@@ -70,9 +68,7 @@ impl ViewportWindow {
             .or_else(|| internal.into_iter().next())
     }
 
-    pub(super) fn skin_dialog(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = Rect::new(559.5, (layout.bounds.height - 760.) / 2., 801., 760.);
-        dialog_shell(frame, layout, rect, "皮肤");
+    pub(super) fn skin_content(&self, frame: &mut Frame, layout: &Layout, rect: Rect) {
         let search = Rect::new(rect.x + 43., rect.y + 107., 719., 38.);
         self.draw_left_field(
             frame,
@@ -86,7 +82,7 @@ impl ViewportWindow {
                 search.inset(6.),
                 "搜索背景……",
                 24.,
-                [156, 156, 156, 255],
+                frame.colors.secondary,
                 Align::Left,
             );
         }
@@ -103,7 +99,7 @@ impl ViewportWindow {
             Rect::new(labels_x, background_row, 162., 38.),
             "背景文件夹",
             30.,
-            INK,
+            frame.colors.text,
             Align::Left,
         );
         for (x, action, title) in [
@@ -154,7 +150,7 @@ impl ViewportWindow {
                 Rect::new(labels_x, y, 162., 38.),
                 label,
                 30.,
-                INK,
+                frame.colors.text,
                 Align::Left,
             );
             let location = Rect::new(box_x, y, 200., 38.);
@@ -177,7 +173,15 @@ impl ViewportWindow {
                 38.,
             ));
             if kind == 0 {
-                draw_choices(frame, layout, anchor, &SIDE_LABELS, Action::SkinSide, 0);
+                draw_choices(
+                    frame,
+                    layout,
+                    anchor,
+                    &SIDE_LABELS,
+                    Action::SkinSide,
+                    0,
+                    Some(side),
+                );
             } else {
                 let choices = &self.ui.skin_choices;
                 let start = self.ui.scroll.min(choices.len().saturating_sub(7));
@@ -187,6 +191,9 @@ impl ViewportWindow {
                     .take(7)
                     .map(String::as_str)
                     .collect();
+                let selected = labels
+                    .iter()
+                    .position(|label| *label == [SIDE_LABELS[side], theme, note][kind as usize]);
                 draw_choices(
                     frame,
                     layout,
@@ -194,6 +201,7 @@ impl ViewportWindow {
                     &labels,
                     |index| Action::SkinChoice(kind, (start + usize::from(index)) as u16),
                     0,
+                    selected,
                 );
             }
         }
@@ -204,26 +212,23 @@ impl ViewportWindow {
         let index = self.ui.skin_page.min(pages.len() - 1);
         let page = &pages[index];
         let active = self.current_background();
-        frame.fill(rect, [216, 211, 218, 255]);
+        frame.fill(rect, frame.colors.surface);
         frame.text(
             Rect::new(rect.x + 14., rect.y + 8., rect.width - 38., 32.),
             page.title,
             20.,
-            INK,
+            frame.colors.text,
             Align::Left,
         );
         for (slot, (index, choice)) in page.choices.iter().enumerate() {
             let tile = Rect::new(rect.x + 14. + slot as f32 * 160., rect.y + 53., 144., 108.);
             let is_selected = active.is_some_and(|selected| std::ptr::eq(selected, *choice));
-            frame.image(
-                Rect::new(
-                    tile.x - 8.,
-                    tile.y - 8.,
-                    tile.width + 16.,
-                    tile.height + 16.,
-                ),
-                Sprite::Tool,
-            );
+            frame.surface(Rect::new(
+                tile.x - 8.,
+                tile.y - 8.,
+                tile.width + 16.,
+                tile.height + 16.,
+            ));
             let source = match &choice.image {
                 Some(path) => Thumbnail::File(path.clone()),
                 None if choice.side.as_deref() == Some("conflict") => Thumbnail::Conflict,
@@ -234,9 +239,10 @@ impl ViewportWindow {
                 slot: slot as u8,
                 source,
                 selected: is_selected,
+                opacity: 255,
             });
             let label = Rect::new(tile.x - 5., tile.bottom(), 154., 36.);
-            frame.text(label, &choice.name, 18., INK, Align::Center);
+            frame.text(label, &choice.name, 18., frame.colors.text, Align::Center);
             frame.region(
                 Rect::new(tile.x, tile.y, tile.width, tile.height + 36.),
                 Action::SkinBackground(*index),

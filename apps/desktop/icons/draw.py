@@ -1,0 +1,67 @@
+"""Redraw Arcade-Go's desktop assets. Run with Python and Pillow from any directory."""
+from pathlib import Path
+from math import cos, sin, pi
+from PIL import Image, ImageDraw
+
+OUT = Path(__file__).resolve().parent
+S = 12  # supersampling on a 24-unit icon grid
+
+
+def tool(name):
+    image = Image.new('RGBA', (24*S, 24*S))
+    draw = ImageDraw.Draw(image)
+    width = 1.65
+    def stroke(*points):
+        points = [(round(x*S), round(y*S)) for x,y in points]
+        draw.line(points, fill='white', width=round(width*S), joint='curve')
+        r = width*S/2
+        for x,y in points:
+            draw.ellipse((x-r,y-r,x+r,y+r), fill='white')
+    def arc(x,y,rx,ry,start=0,end=360):
+        stroke(*[(x+rx*cos(t*pi/180),y+ry*sin(t*pi/180)) for t in [start+(end-start)*i/48 for i in range(49)]])
+    def box(x,y,w,h,r=1.5):
+        draw.rounded_rectangle(tuple(round(v*S) for v in (x,y,x+w,y+h)),radius=round(r*S),outline='white',width=round(width*S))
+    if name=='Save':
+        stroke((4,4),(16,4),(20,8),(20,20),(4,20),(4,4)); box(7,4,8,6,1);box(7,13,10,7,1)
+    elif name in ('Undo','Redo'):
+        stroke((8,5),(3.5,9.5),(8,14));stroke((4,9.5),(13,9.5));arc(13,16,7,6.5,-90,0);stroke((20,16),(20,18))
+        if name=='Redo': image=image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    elif name=='Watch':
+        box(3.5,3,12,16);stroke((6.5,7),(12,7));stroke((6.5,10.5),(10,10.5));arc(17,16,4,4,10,285);stroke((18,11),(19,13.5),(21,11.5))
+    elif name=='Folder':stroke((3.5,8),(3.5,5.5),(9,5.5),(11.5,8),(20.5,8),(20.5,18.5),(3.5,18.5),(3.5,8),(20.5,8))
+    elif name=='Camera':box(2.5,6,13.5,12,2);stroke((16,10),(21,7),(21,17),(16,14))
+    elif name=='Settings':
+        for x,cy in [(5,9),(12,15),(19,8)]:
+            stroke((x,4),(x,cy-2.5));stroke((x,cy+2.5),(x,20));arc(x,cy,2.4,2.4)
+    elif name=='Timeline':
+        stroke((5,3.5),(5,20.5));box(8,4,12,4);box(8,10,7,4);box(8,16,10,4)
+    elif name=='Skin':
+        stroke((4,14),(14,4),(20,10),(10,20),(4,20),(4,14));stroke((11.5,6.5),(17.5,12.5));stroke((4,14),(10,20))
+    elif name=='Grid':box(3,3,18,18,3);stroke((9.5,4),(9.5,20));stroke((15,4),(15,20));stroke((4,10),(20,10));stroke((4,15.5),(20,15.5))
+    elif name=='Volume':stroke((3,9),(7,9),(12,5),(12,19),(7,15),(3,15),(3,9));arc(12,12,4.5,5,-52,52);arc(12,12,8.5,9,-52,52)
+    elif name=='Hotkeys':
+        box(2,5,20,14,2.5)
+        for y in (9,12):
+            for x in (6,10,14,18):stroke((x,y),(x+.3,y))
+        stroke((8,15.5),(16,15.5))
+    elif name=='Check':stroke((12,3),(20,6),(19,14),(16,18),(12,21),(8,18),(5,14),(4,6),(12,3));stroke((8.5,11.5),(11,14),(15.5,9.5))
+    elif name=='Power':stroke((12,3),(12,11));arc(12,12,8.2,8.2,-58,238)
+    elif name=='Refresh':arc(12,12,8,8,-32,288);stroke((16.5,3),(16.5,7.5),(12,7.5))
+    elif name=='Swap':stroke((3.5,8),(20,8),(16,4));stroke((20.5,16),(4,16),(8,20))
+    return image.resize((96,96),Image.Resampling.LANCZOS)
+
+
+NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap'.split()
+sheet=Image.new('RGBA',(96*len(NAMES),96))
+for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
+sheet.save(OUT/'commands.png')
+
+# The central ribbon follows a note between the two converging lanes.
+n=1024
+icon=Image.new('RGBA',(n,n)); pixels=icon.load();mask=Image.new('L',(n,n));ImageDraw.Draw(mask).rounded_rectangle((32,32,991,991),radius=212,fill=255)
+for y in range(n):
+    for x in range(n):
+        t=min(1,(x*.35+y*.65)/n);pixels[x,y]=(round(107-65*t),round(70-41*t),round(185-96*t),255)
+icon.putalpha(mask); d=ImageDraw.Draw(icon)
+for poly,fill in [([(190,764),(432,263),(478,263),(346,764)],'#b6a1fa'), ([(627,263),(665,263),(849,764),(745,764)],'#8b73dd'), ([(316,678),(417,510),(566,481),(633,325),(726,325),(621,552),(478,581),(416,678)],'#faf7ff'), ([(571,325),(652,241),(739,325),(657,410)],'#e9dcff')]:d.polygon(poly,fill=fill)
+icon.resize((256,256),Image.Resampling.LANCZOS).save(OUT/'arcade-go.png');icon.save(OUT/'arcade-go.ico',sizes=[(k,k) for k in (16,20,24,32,40,48,64,128,256)]);icon.save(OUT/'arcade-go.icns')

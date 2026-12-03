@@ -5,6 +5,7 @@ const FAR: f64 = 10_000.0;
 pub struct Viewport {
     origin: [u32; 2],
     size: [u32; 2],
+    backdrop_size: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -28,7 +29,28 @@ impl CameraMode {
 impl Viewport {
     /// Physical window pixels, measured right and down from the top left.
     pub fn new(origin: [u32; 2], size: [u32; 2]) -> Option<Self> {
-        (size[0] > 0 && size[1] > 0).then_some(Self { origin, size })
+        (size[0] > 0 && size[1] > 0).then_some(Self {
+            origin,
+            size,
+            backdrop_size: None,
+        })
+    }
+
+    pub(crate) fn with_window_backdrop(mut self, size: [u32; 2]) -> Self {
+        self.backdrop_size = Some(size);
+        self
+    }
+
+    /// Drawing area of the skin background in physical pixels.
+    pub fn backdrop(self) -> Self {
+        match self.backdrop_size {
+            Some(size) => Self {
+                origin: [0, 0],
+                size,
+                backdrop_size: None,
+            },
+            None => self,
+        }
     }
 
     pub fn origin(self) -> [u32; 2] {

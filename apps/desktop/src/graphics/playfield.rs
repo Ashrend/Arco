@@ -7,9 +7,9 @@ use super::{selection::SelectionPass, skin::Skin};
 
 pub const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 
-type GpuVertex = [f32; 10];
+type GpuVertex = [f32; 11];
 const VERTEX_ATTRIBUTES: [gpu::VertexAttribute; 4] =
-    gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32];
+    gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x2];
 
 pub struct PlayfieldPass {
     pipeline: gpu::RenderPipeline,
@@ -131,7 +131,7 @@ impl PlayfieldPass {
         );
         let camera_buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("Playfield camera"),
-            size: size_of::<[[f32; 4]; 4]>() as u64,
+            size: size_of::<[[f32; 4]; 5]>() as u64,
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -178,8 +178,9 @@ impl PlayfieldPass {
         target: &gpu::TextureView,
         depth: &gpu::TextureView,
         frame: &PlayfieldFrame<'_>,
+        editor_guides: bool,
     ) -> gpu::CommandBuffer {
-        self.upload(device, queue, frame);
+        self.upload(device, queue, frame, editor_guides);
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("Playfield encoder"),
         });
@@ -211,8 +212,23 @@ impl PlayfieldPass {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
+            let backdrop_count = frame
+                .vertices
+                .iter()
+                .take_while(|v| {
+                    matches!(
+                        v.texture,
+                        Texture::Background(_) | Texture::BackgroundDarken
+                    )
+                })
+                .count();
+            let (backdrop, scene) = frame.vertices.split_at(backdrop_count);
+            if !backdrop.is_empty() {
+                set_viewport(&mut pass, frame.viewport.backdrop());
+                self.draw_geometry(&mut pass, backdrop, 0, false);
+            }
             set_viewport(&mut pass, frame.viewport);
-            self.draw_geometry(&mut pass, frame.vertices, false);
+            self.draw_geometry(&mut pass, scene, backdrop_count as u32, false);
         }
         if frame.vertices.iter().any(|vertex| vertex.selected) {
             self.selection.resize(device, target.texture().size());
@@ -220,7 +236,7 @@ impl PlayfieldPass {
                 let mut mask = self.selection.begin_mask(&mut encoder);
                 mask.set_pipeline(&self.mask_pipeline);
                 set_viewport(&mut mask, frame.viewport);
-                self.draw_geometry(&mut mask, frame.vertices, true);
+                self.draw_geometry(&mut mask, frame.vertices, 0, true);
             }
             self.selection.compose(&mut encoder, target, frame.viewport);
         }
@@ -231,11 +247,11 @@ impl PlayfieldPass {
         &self,
         pass: &mut gpu::RenderPass<'_>,
         vertices: &[Vertex],
+        mut start: u32,
         only_selected: bool,
     ) {
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        let mut start = 0;
         let mut mode = if only_selected {
             DrawMode::SelectionMask
         } else {
@@ -267,14 +283,42 @@ impl PlayfieldPass {
         }
     }
 
-    fn upload(&mut self, device: &gpu::Device, queue: &gpu::Queue, frame: &PlayfieldFrame<'_>) {
+    fn upload(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        frame: &PlayfieldFrame<'_>,
+        editor_guides: bool,
+    ) {
         self.staging.clear();
         self.staging.extend(frame.vertices.iter().map(|vertex| {
             let [x, y, z] = vertex.position;
             let [red, green, blue, alpha] = vertex.color;
             let [u, v] = vertex.uv;
-            let screen_space = if vertex.screen_space { 1.0 } else { 0.0 };
-            [x, y, z, red, green, blue, alpha, u, v, screen_space]
+            let kind = if vertex.screen_space {
+                1.
+            } else if editor_guides && vertex.guide_offset != 0. {
+                if vertex.texture == Texture::Divider {
+                    2.
+                } else {
+                    3.
+                }
+            } else {
+                0.
+            };
+            [
+                x,
+                y,
+                z,
+                red,
+                green,
+                blue,
+                alpha,
+                u,
+                v,
+                kind,
+                vertex.guide_offset,
+            ]
         }));
         let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
         if vertices.len() as u64 > self.vertex_buffer.size() {
@@ -282,11 +326,10 @@ impl PlayfieldPass {
                 create_vertex_buffer(device, vertices.len().next_power_of_two() as u64);
         }
         queue.write_buffer(&self.vertex_buffer, 0, vertices);
-        queue.write_buffer(
-            &self.camera_buffer,
-            0,
-            bytemuck::bytes_of(&frame.view_projection),
-        );
+        let [width, height] = frame.viewport.size();
+        let [x, y, z, w] = frame.view_projection;
+        let camera = [x, y, z, w, [width as f32, height as f32, 0., 0.]];
+        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
     }
 }
 

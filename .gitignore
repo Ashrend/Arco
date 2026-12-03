@@ -4,10 +4,17 @@
 !/Cargo.toml
 !/Cargo.lock
 !/LICENSE
+!/packaging/
+!/packaging/windows.ps1
 
 !/apps/
 !/apps/desktop/
 !/apps/desktop/Cargo.toml
+!/apps/desktop/build.rs
+!/apps/desktop/icons/
+!/apps/desktop/icons/arcade-go.png
+!/apps/desktop/icons/arcade-go.ico
+!/apps/desktop/icons/arcade-go.icns
 !/apps/desktop/src/
 !/apps/desktop/src/**/
 !/apps/desktop/src/**/*.rs
@@ -40,3 +47,11 @@
 tests/
 tests.rs
 *_test.rs
+
+!/apps/desktop/icons/commands.png
+!/apps/desktop/icons/draw.py
+
+!/assets/fonts/
+!/assets/fonts/NotoSansCJK-Regular.ttc
+!/assets/fonts/OFL-NotoSansCJK.txt
+!/assets/fonts/README.md

@@ -1,11 +1,43 @@
 use arcade_chart::{EventId, TimingGroupId};
 use arcade_editor::{NoteAction, PropertyField, ReselectField, Tool};
 
-use super::Rect;
+use super::{Palette, Rect};
 
 pub type Color = [u8; 4];
 pub const WHITE: Color = [242, 241, 245, 255];
-pub const DARK: Color = [50, 50, 50, 255];
+
+/// Fluent 2 corner radii in design units: 4 px for controls and 8 px for cards at 100% scaling.
+pub const RADIUS_CONTROL: f32 = 6.;
+pub const RADIUS_CARD: f32 = 12.;
+/// Focus indicator: a 1 px inner gap and a 2 px outer ring around the control.
+const FOCUS_GAP: f32 = 1.5;
+const FOCUS_RING: f32 = 3.;
+
+/// Fluent 2 elevation levels, expressed in design units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elevation {
+    Card,
+    Flyout,
+    Dialog,
+}
+
+impl Elevation {
+    /// Distance over which the shadow fades out.
+    fn blur(self) -> f32 {
+        match self {
+            Self::Card => 12.,
+            Self::Flyout => 24.,
+            Self::Dialog => 48.,
+        }
+    }
+    fn offset(self) -> f32 {
+        match self {
+            Self::Card => 3.,
+            Self::Flyout => 6.,
+            Self::Dialog => 12.,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sprite {
@@ -39,6 +71,7 @@ pub enum Sprite {
     DialogRightDisabled,
     ShutterLeft,
     ShutterRight,
+    Tutorial,
     Save,
     Undo,
     Redo,
@@ -55,15 +88,36 @@ pub enum Sprite {
     Power,
     Refresh,
     Swap,
-    Tutorial,
     Control,
     Knob,
+    Card,
+    MicaLight,
+    MicaDark,
+    Thumb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Font {
     Regular,
+    Caption,
+    Skin,
     Score,
+}
+
+impl Font {
+    pub fn is_desktop(self) -> bool {
+        matches!(self, Self::Regular | Self::Caption)
+    }
+    pub fn physical_size(self, size: f32, scale: f32, height: f32) -> u16 {
+        let floor: f32 = match self {
+            Self::Regular => 12.,
+            Self::Caption => 10.,
+            Self::Score | Self::Skin => 1.,
+        };
+        (size * scale)
+            .round()
+            .clamp(floor.min(height * scale).max(1.), 160.) as u16
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +136,30 @@ pub struct EditMark {
 
 #[derive(Clone, Debug)]
 pub enum Paint {
+    SkinFill {
+        rect: Rect,
+        color: Color,
+    },
+    Surface {
+        rect: Rect,
+        sprite: Sprite,
+        fill: Color,
+        stroke: Color,
+    },
+    /// Soft elevation shadow under a rounded surface. `blur` is the falloff distance.
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        color: Color,
+    },
+    /// Rounded outline drawn inside `rect`, used by the focus indicator and knob borders.
+    Ring {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        color: Color,
+    },
     Fill {
         rect: Rect,
         color: Color,
@@ -96,6 +174,7 @@ pub enum Paint {
         slot: u8,
         source: Thumbnail,
         selected: bool,
+        opacity: u8,
     },
     Label {
         rect: Rect,
@@ -139,6 +218,31 @@ pub enum Panel {
     Recovery,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    Appearance,
+    Video,
+    Editing,
+    Skin,
+    Volume,
+    Hotkeys,
+    Grid,
+    About,
+}
+
+impl SettingsPage {
+    pub fn panel(self) -> Panel {
+        match self {
+            Self::Skin => Panel::Skin,
+            Self::Volume => Panel::Volume,
+            Self::Hotkeys => Panel::Hotkeys,
+            Self::Grid => Panel::Grid,
+            _ => Panel::Settings,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Velocity,
@@ -178,6 +282,17 @@ pub enum Action {
     Auto,
     Camera,
     Exit,
+    SettingsPage(SettingsPage),
+    SystemAppearance,
+    LightAppearance,
+    DarkAppearance,
+    ToggleVsync,
+    ToggleAntialiasing,
+    ToggleSharpen,
+    ToggleMica,
+    ToggleMotion,
+    PinProperties,
+    PinTiming,
     ToggleTime,
     Seek,
     Flow,
@@ -207,6 +322,7 @@ pub enum Action {
     CloneTiming(EventId),
     RemoveTiming(EventId),
     OpenLog,
+    FontLicense,
     MessageConfirm,
     MessageReject,
     MessageScroll,
@@ -258,10 +374,14 @@ pub struct Hit {
 
 #[derive(Default)]
 pub struct Frame {
+    pub colors: Palette,
+    pub font_locale: super::FontLocale,
+    pub material: Option<Sprite>,
     pub paint: Vec<Paint>,
     hits: Vec<Hit>,
     pointer: Option<[f32; 2]>,
     down: Option<Action>,
+    pub feedback: Option<(Action, f32, bool)>,
 }
 
 impl Frame {
@@ -270,6 +390,60 @@ impl Frame {
             pointer,
             down,
             ..Self::default()
+        }
+    }
+
+    /// Append a skin-authored layer using the same transform for paint and pointer regions.
+    pub(super) fn skin_layer(&mut self, scale: f32, draw: impl FnOnce(&mut Self)) {
+        let first_paint = self.paint.len();
+        let first_hit = self.hits.len();
+        let pointer = self.pointer;
+        self.pointer = pointer.map(|p| p.map(|v| v / scale));
+        draw(self);
+        self.pointer = pointer;
+        let transform = |rect: &mut Rect| {
+            *rect = Rect::new(
+                rect.x * scale,
+                rect.y * scale,
+                rect.width * scale,
+                rect.height * scale,
+            );
+        };
+        for paint in &mut self.paint[first_paint..] {
+            match paint {
+                Paint::Label {
+                    rect, size, font, ..
+                } => {
+                    transform(rect);
+                    *size *= scale;
+                    if *font == Font::Regular {
+                        *font = Font::Skin;
+                    }
+                }
+                Paint::Fill { rect, color } => {
+                    transform(rect);
+                    *paint = Paint::SkinFill {
+                        rect: *rect,
+                        color: *color,
+                    };
+                }
+                Paint::Surface { rect, .. }
+                | Paint::SkinFill { rect, .. }
+                | Paint::Image { rect, .. }
+                | Paint::Thumbnail { rect, .. }
+                | Paint::Shadow { rect, .. }
+                | Paint::Ring { rect, .. } => transform(rect),
+                Paint::Line {
+                    from, to, width, ..
+                } => {
+                    *from = from.map(|v| v * scale);
+                    *to = to.map(|v| v * scale);
+                    *width *= scale;
+                }
+            }
+        }
+        for hit in &mut self.hits[first_hit..] {
+            transform(&mut hit.rect);
         }
     }
 
@@ -287,6 +461,66 @@ impl Frame {
             .rev()
             .find(|hit| hit.action == Some(action))
             .map(|hit| hit.rect)
+    }
+
+    pub fn next_focus(&self, current: Option<Action>, backwards: bool) -> Option<Action> {
+        let mut items = Vec::new();
+        for hit in &self.hits {
+            if let Some(action) = hit.action
+                && self.hit(hit.rect.center()) == Some(*hit)
+                && !items.contains(&action)
+            {
+                items.push(action);
+            }
+        }
+        if backwards {
+            items.reverse();
+        }
+        let index = items
+            .iter()
+            .position(|a| Some(*a) == current)
+            .map_or(0, |i| i + 1);
+        items.get(index).or(items.first()).copied()
+    }
+
+    pub fn focus_ring(&mut self, action: Action) {
+        if let Some(rect) = self.control_rect(action)
+            && self.hit(rect.center()).and_then(|hit| hit.action) == Some(action)
+        {
+            self.paint.push(Paint::Ring {
+                rect: rect.outset(FOCUS_GAP + FOCUS_RING),
+                radius: RADIUS_CONTROL + FOCUS_GAP + FOCUS_RING,
+                width: FOCUS_RING,
+                color: self.colors.accent,
+            });
+            self.paint.push(Paint::Ring {
+                rect: rect.outset(FOCUS_GAP),
+                radius: RADIUS_CONTROL + FOCUS_GAP,
+                width: FOCUS_GAP,
+                color: self.colors.focus_inner,
+            });
+        }
+    }
+
+    /// Elevation shadow for a rounded surface. Draw it before the surface itself.
+    pub fn shadow(&mut self, rect: Rect, elevation: Elevation) {
+        self.paint.push(Paint::Shadow {
+            rect: Rect::new(rect.x, rect.y + elevation.offset(), rect.width, rect.height),
+            radius: RADIUS_CARD,
+            blur: elevation.blur(),
+            color: match elevation {
+                Elevation::Card => self.colors.shadow_card,
+                Elevation::Flyout => self.colors.shadow_flyout,
+                Elevation::Dialog => self.colors.shadow_dialog,
+            },
+        });
+    }
+
+    /// Elevated surface for menus, dropdown lists and pop-up panels.
+    pub fn flyout(&mut self, rect: Rect) {
+        self.shadow(rect, Elevation::Flyout);
+        self.surface_fill(rect, self.colors.layer);
+        self.block(rect);
     }
 
     pub fn block(&mut self, rect: Rect) {
@@ -338,6 +572,61 @@ impl Frame {
         });
     }
 
+    pub fn pressure(&self, action: Action) -> f32 {
+        self.feedback
+            .filter(|(id, _, _)| *id == action)
+            .map_or(0., |(_, amount, _)| amount)
+    }
+    pub fn release_amount(&self, action: Action) -> f32 {
+        self.feedback
+            .filter(|(id, _, released)| *id == action && *released)
+            .map_or(0., |(_, amount, _)| amount)
+    }
+    fn pressed_rect(&self, rect: Rect, action: Action) -> Rect {
+        rect.inset(self.pressure(action) * 2.5)
+    }
+
+    pub fn entrance_layer(&mut self, bounds: Rect, remaining: f32, draw: impl FnOnce(&mut Self)) {
+        if remaining <= 0. {
+            draw(self);
+            return;
+        }
+        let first = self.paint.len();
+        let hit_start = self.hits.len();
+        let ease = remaining * remaining;
+        let shift = 12. * ease;
+        let pointer = self.pointer;
+        self.pointer = pointer.map(|[x, y]| [x, y - shift]);
+        draw(self);
+        self.pointer = pointer;
+        self.fade_from(first, 1. - 0.36 * ease);
+        for paint in &mut self.paint[first..] {
+            match paint {
+                Paint::Surface { rect, .. }
+                | Paint::Fill { rect, .. }
+                | Paint::Image { rect, .. }
+                | Paint::Label { rect, .. }
+                | Paint::Thumbnail { rect, .. }
+                | Paint::SkinFill { rect, .. }
+                | Paint::Shadow { rect, .. }
+                | Paint::Ring { rect, .. } => {
+                    if *rect != bounds {
+                        rect.y += shift;
+                    }
+                }
+                Paint::Line { from, to, .. } => {
+                    from[1] += shift;
+                    to[1] += shift;
+                }
+            }
+        }
+        for hit in &mut self.hits[hit_start..] {
+            if hit.rect != bounds {
+                hit.rect.y += shift;
+            }
+        }
+    }
+
     pub fn button(
         &mut self,
         rect: Rect,
@@ -347,13 +636,26 @@ impl Frame {
         enabled: bool,
         active: bool,
     ) {
-        self.tint(
+        let hit = rect;
+        let rect = self.pressed_rect(rect, action);
+        self.paint.push(Paint::Surface {
             rect,
-            Sprite::Control,
-            self.control_tint(rect, action, enabled, active),
+            sprite: Sprite::Control,
+            fill: self.control_tint(rect, action, enabled, active),
+            stroke: if active && enabled {
+                self.colors.accent
+            } else {
+                self.colors.stroke
+            },
+        });
+        self.text(
+            rect.inset(3.),
+            text,
+            size,
+            self.control_text(enabled, active),
+            Align::Center,
         );
-        self.text(rect.inset(3.), text, size, DARK, Align::Center);
-        self.control(rect, action, enabled);
+        self.control(hit, action, enabled);
     }
 
     pub fn field(&mut self, rect: Rect, field: TextField, text: &str, enabled: bool) {
@@ -374,16 +676,23 @@ impl Frame {
         left_aligned: bool,
     ) {
         let action = Action::Edit(field);
-        self.tint(
+        self.paint.push(Paint::Surface {
             rect,
-            Sprite::Control,
-            self.control_tint(rect, action, enabled, false),
-        );
+            sprite: Sprite::Control,
+            fill: self.control_tint(rect, action, enabled, false),
+            stroke: self.colors.stroke,
+        });
+        if edit.is_some() {
+            self.fill(
+                Rect::new(rect.x + 3., rect.bottom() - 3., rect.width - 6., 3.),
+                self.colors.accent,
+            );
+        }
         self.paint.push(Paint::Label {
             rect: rect.inset(6.),
             value: text.into(),
             size: 23.,
-            color: DARK,
+            color: self.control_text(enabled, false),
             align: if left_aligned {
                 Align::Left
             } else {
@@ -396,132 +705,269 @@ impl Frame {
     }
 
     pub fn dropdown(&mut self, rect: Rect, action: Action, value: &str, enabled: bool) {
-        self.tint(
+        let hit = rect;
+        let rect = self.pressed_rect(rect, action);
+        self.paint.push(Paint::Surface {
             rect,
-            Sprite::Control,
-            self.control_tint(rect, action, enabled, false),
-        );
+            sprite: Sprite::Control,
+            fill: self.control_tint(rect, action, enabled, false),
+            stroke: self.colors.stroke,
+        });
         let text = Rect::new(rect.x + 8., rect.y, rect.width - 33., rect.height);
-        self.text(text, value, 22., DARK, Align::Left);
+        self.text(
+            text,
+            value,
+            22.,
+            self.control_text(enabled, false),
+            Align::Left,
+        );
         let x = rect.right() - 14.;
         let y = rect.center()[1];
-        self.line([x - 4., y - 2.], [x, y + 2.], 1., [100, 100, 100, 255]);
-        self.line([x, y + 2.], [x + 4., y - 2.], 1., [100, 100, 100, 255]);
-        self.control(rect, action, enabled);
+        self.line([x - 4., y - 2.], [x, y + 2.], 1., self.colors.secondary);
+        self.line([x, y + 2.], [x + 4., y - 2.], 1., self.colors.secondary);
+        self.control(hit, action, enabled);
     }
 
     pub fn checkbox(&mut self, rect: Rect, action: Action, checked: bool) {
-        self.tint(
+        let fill = if checked {
+            self.colors.accent
+        } else {
+            self.control_tint(rect, action, true, false)
+        };
+        self.paint.push(Paint::Surface {
             rect,
-            Sprite::Control,
-            self.control_tint(rect, action, true, false),
-        );
+            sprite: Sprite::Control,
+            fill,
+            stroke: if checked {
+                self.colors.accent
+            } else {
+                self.colors.stroke
+            },
+        });
         if checked {
             let [x, y] = rect.center();
-            self.line([x - 8., y], [x - 2., y + 6.], 2.5, DARK);
-            self.line([x - 2., y + 6.], [x + 9., y - 7.], 2.5, DARK);
+            let ink = self.colors.on_accent;
+            self.line([x - 8., y], [x - 2., y + 6.], 2.5, ink);
+            self.line([x - 2., y + 6.], [x + 9., y - 7.], 2.5, ink);
         }
         self.region(rect, action);
     }
 
+    /// Fluent 2 scrollbar: a thin thumb that widens with a track while the pointer is over it.
     pub fn scrollbar(&mut self, rect: Rect, action: Action, position: f32, visible: f32) {
-        self.tint(rect, Sprite::Control, [207, 207, 207, 255]);
-        let height = (rect.height * visible).clamp(18., rect.height);
+        let engaged =
+            self.down == Some(action) || self.pointer.is_some_and(|point| rect.contains(point));
+        let center = rect.center()[0];
+        if engaged {
+            self.tint(
+                Rect::new(center - 4.5, rect.y, 9., rect.height),
+                Sprite::Control,
+                self.colors.surface,
+            );
+        }
+        let width = if engaged { 6. } else { 3. };
+        let height = (rect.height * visible).clamp(24., rect.height);
         let handle = Rect::new(
-            rect.x + 1.,
+            center - width * 0.5,
             rect.y + (rect.height - height) * position,
-            rect.width - 2.,
+            width,
             height,
         );
-        self.tint(handle, Sprite::Control, [249, 249, 249, 255]);
+        self.tint(handle, Sprite::Thumb, self.colors.strong);
         self.region(rect, action);
     }
 
-    pub fn dropdown_option(&mut self, rect: Rect, action: Action, value: &str, selected: bool) {
-        if self.pointer.is_some_and(|pointer| rect.contains(pointer)) {
-            self.fill(rect, [230, 230, 230, 255]);
+    /// A row inside a flyout: no border, a rounded highlight under the pointer and a check when selected.
+    pub fn menu_item(&mut self, rect: Rect, action: Action, value: &str, selected: bool) {
+        let hovered = self.pointer.is_some_and(|pointer| rect.contains(pointer));
+        let held = self.down == Some(action);
+        if hovered || held || self.pressure(action) > 0. {
+            self.tint(
+                rect,
+                Sprite::Control,
+                self.state_tint(
+                    rect,
+                    action,
+                    true,
+                    self.colors.hover,
+                    self.colors.hover,
+                    self.colors.pressed,
+                ),
+            );
         }
         if selected {
-            let [x, y] = [rect.x + 10., rect.center()[1]];
-            self.line([x - 4., y], [x - 1., y + 3.], 1.5, DARK);
-            self.line([x - 1., y + 3.], [x + 5., y - 4.], 1.5, DARK);
+            let [x, y] = [rect.x + 16., rect.center()[1]];
+            self.line([x - 5., y], [x - 1.5, y + 3.5], 2., self.colors.text);
+            self.line([x - 1.5, y + 3.5], [x + 5.5, y - 4.5], 2., self.colors.text);
         }
         self.text(
-            Rect::new(rect.x + 18., rect.y, rect.width - 20., rect.height),
+            Rect::new(rect.x + 30., rect.y, rect.width - 36., rect.height),
             value,
-            21.,
-            DARK,
+            22.,
+            self.colors.text,
             Align::Left,
         );
         self.region(rect, action);
     }
 
+    /// Rest, hover and pressed fills for filled controls. An active control uses the accent ramp.
     fn control_tint(&self, rect: Rect, action: Action, enabled: bool, active: bool) -> Color {
-        if !enabled {
-            [221, 221, 221, 255]
-        } else if self.down == Some(action) {
-            [200, 200, 200, 255]
-        } else if self.pointer.is_some_and(|point| rect.contains(point)) {
-            [245, 245, 245, 255]
-        } else if active {
-            [151, 140, 166, 255]
+        let (rest, hover, pressed) = if active {
+            (
+                self.colors.accent,
+                self.colors.accent_hover,
+                self.colors.accent_pressed,
+            )
         } else {
-            [255; 4]
+            (self.colors.control, self.colors.hover, self.colors.pressed)
+        };
+        self.state_tint(rect, action, enabled, rest, hover, pressed)
+    }
+
+    /// Subtle controls fill only for hover, press and selection; the caller skips disabled ones.
+    fn subtle_tint(&self, rect: Rect, action: Action, enabled: bool, active: bool) -> Color {
+        let (fill, pressed) = if active {
+            // A selected row keeps its own tint while pressed instead of flashing the neutral grey.
+            (
+                self.colors.selected,
+                mix(self.colors.selected, self.colors.pressed, 0.5),
+            )
+        } else {
+            (self.colors.hover, self.colors.pressed)
+        };
+        self.state_tint(rect, action, enabled, fill, fill, pressed)
+    }
+
+    fn state_tint(
+        &self,
+        rect: Rect,
+        action: Action,
+        enabled: bool,
+        rest: Color,
+        hover: Color,
+        pressed: Color,
+    ) -> Color {
+        if !enabled {
+            return self.colors.surface;
+        }
+        let hovered = self.pointer.is_some_and(|point| rect.contains(point));
+        let base = if self.down == Some(action) && self.feedback.is_none() {
+            pressed
+        } else if hovered {
+            hover
+        } else {
+            rest
+        };
+        mix(base, pressed, self.pressure(action))
+    }
+
+    fn control_text(&self, enabled: bool, active: bool) -> Color {
+        if !enabled {
+            self.colors.disabled
+        } else if active {
+            self.colors.on_accent
+        } else {
+            self.colors.text
         }
     }
 
+    pub fn surface(&mut self, rect: Rect) {
+        self.surface_fill(rect, self.colors.layer);
+        if let Some(material) = self.material {
+            self.image(rect.inset(2.), material);
+        }
+    }
+    pub fn surface_fill(&mut self, rect: Rect, fill: Color) {
+        self.paint.push(Paint::Surface {
+            rect,
+            sprite: Sprite::Card,
+            fill,
+            stroke: self.colors.stroke,
+        });
+    }
+    pub fn fade_from(&mut self, first: usize, opacity: f32) {
+        let fade = |color: &mut Color| color[3] = (color[3] as f32 * opacity).round() as u8;
+        for paint in &mut self.paint[first..] {
+            match paint {
+                Paint::SkinFill { color, .. }
+                | Paint::Fill { color, .. }
+                | Paint::Line { color, .. }
+                | Paint::Label { color, .. }
+                | Paint::Image { color, .. }
+                | Paint::Shadow { color, .. }
+                | Paint::Ring { color, .. } => fade(color),
+                Paint::Surface { stroke, fill, .. } => {
+                    fade(stroke);
+                    fade(fill);
+                }
+                Paint::Thumbnail { opacity: alpha, .. } => {
+                    *alpha = (*alpha as f32 * opacity).round() as u8
+                }
+            }
+        }
+    }
+
+    /// Dialog footer button. The primary action uses the accent ramp, like a Fluent 2 accent button.
     pub fn dialog_button(
         &mut self,
         rect: Rect,
         action: Action,
         label: &str,
-        states: [Sprite; 3],
+        primary: bool,
         enabled: bool,
     ) {
-        let state = if !enabled {
-            2
-        } else {
-            usize::from(self.down == Some(action))
-        };
-        self.image(rect, states[state]);
-        self.text(rect.inset(3.), label, 24., WHITE, Align::Center);
-        self.control(rect, action, enabled);
+        let hit = rect;
+        let rect = self.pressed_rect(rect, action);
+        self.paint.push(Paint::Surface {
+            rect,
+            sprite: Sprite::Control,
+            fill: self.control_tint(rect, action, enabled, primary),
+            stroke: if primary && enabled {
+                self.colors.accent
+            } else {
+                self.colors.stroke
+            },
+        });
+        self.text(
+            rect.inset(3.),
+            label,
+            23.,
+            self.control_text(enabled, primary),
+            Align::Center,
+        );
+        self.control(hit, action, enabled);
     }
 
     pub fn icon(&mut self, rect: Rect, action: Action, sprite: Sprite, active: bool) {
         self.tool_button(rect, action, active, true);
         self.tint(
-            rect.inset(if rect.width == 48. { 8. } else { 6. }),
+            self.pressed_rect(rect, action).inset(rect.width * 0.19),
             sprite,
-            [127, 127, 127, 255],
+            if active {
+                self.colors.accent
+            } else {
+                self.colors.text
+            },
         );
     }
 
     pub fn tool_button(&mut self, rect: Rect, action: Action, active: bool, enabled: bool) {
-        let base = if active && action == Action::Watch {
-            [146, 255, 170, 255]
-        } else if active {
-            [151, 140, 166, 255]
-        } else {
-            [230, 230, 230, 255]
-        };
-        let tint = if !enabled || self.down == Some(action) {
-            base.map(|channel| (f32::from(channel) * 0.784).round() as u8)
-        } else if self.pointer.is_some_and(|point| rect.contains(point)) {
-            base.map(|channel| (f32::from(channel) * 0.961).round() as u8)
-        } else {
-            base
-        };
-        self.tint(
-            Rect::new(
-                rect.x - 8.,
-                rect.y - 8.,
-                rect.width + 16.,
-                rect.height + 16.,
-            ),
-            Sprite::Tool,
-            [tint[0], tint[1], tint[2], 255],
-        );
+        let hovered = self.pointer.is_some_and(|point| rect.contains(point));
+        if enabled && (active || hovered || self.pressure(action) > 0. || self.down == Some(action))
+        {
+            self.tint(
+                self.pressed_rect(rect, action),
+                Sprite::Control,
+                self.subtle_tint(rect, action, enabled, active),
+            );
+        }
+        if active {
+            self.tint(
+                Rect::new(rect.x, rect.center()[1] - 12., 4.5, 24.),
+                Sprite::Thumb,
+                self.colors.accent,
+            );
+        }
         self.control(rect, action, enabled);
     }
 
@@ -554,15 +1000,74 @@ impl Frame {
             self.control(Rect::new(rect.x, y - 9., rect.width, 18.), action, enabled);
             return;
         }
-        let track = Rect::new(rect.x + 10., y - 4., rect.width - 20., 8.);
-        self.tint(track, Sprite::Control, [218, 218, 218, 255]);
+        let track = Rect::new(rect.x + 12., y - 3., rect.width - 24., 6.);
         let x = track.x + track.width * position;
-        self.image(Rect::new(x - 9., y - 9., 18., 18.), Sprite::Knob);
+        self.tint(track, Sprite::Control, self.colors.strong);
+        self.tint(
+            Rect::new(track.x, track.y, x - track.x, track.height),
+            Sprite::Control,
+            if enabled {
+                self.colors.accent
+            } else {
+                self.colors.strong
+            },
+        );
+        let hovered = self.pointer.is_some_and(|point| rect.contains(point));
+        let dot = 6. + if hovered { 1. } else { 0. } + self.pressure(action) * 2.;
+        let knob = Rect::new(x - 12., y - 12., 24., 24.);
+        self.tint(knob, Sprite::Thumb, self.colors.control);
+        self.paint.push(Paint::Ring {
+            rect: knob,
+            radius: 12.,
+            width: 1.5,
+            color: self.colors.stroke,
+        });
+        self.tint(
+            Rect::new(x - dot, y - dot, dot * 2., dot * 2.),
+            Sprite::Thumb,
+            if enabled {
+                self.colors.accent
+            } else {
+                self.colors.disabled
+            },
+        );
         self.control(
             Rect::new(track.x, rect.y, track.width, rect.height),
             action,
             enabled,
         );
+    }
+
+    /// Fluent 2 ToggleSwitch: a pill track whose knob stretches while pressed.
+    pub fn toggle(&mut self, rect: Rect, action: Action, on: bool) {
+        let tail = self.release_amount(action);
+        let position = if on { 1. - tail } else { tail };
+        self.paint.push(Paint::Surface {
+            rect,
+            sprite: Sprite::Thumb,
+            fill: if on {
+                self.colors.accent
+            } else {
+                self.colors.control
+            },
+            stroke: if on {
+                self.colors.accent
+            } else {
+                self.colors.stroke
+            },
+        });
+        let knob = 18. + self.pressure(action) * 6.;
+        let x = rect.x + 6. + position * (rect.width - 12. - knob);
+        self.tint(
+            Rect::new(x, rect.center()[1] - knob * 0.5, knob, knob),
+            Sprite::Thumb,
+            if on {
+                self.colors.on_accent
+            } else {
+                self.colors.secondary
+            },
+        );
+        self.region(rect, action);
     }
 
     pub fn control(&mut self, rect: Rect, action: Action, enabled: bool) {
@@ -572,4 +1077,12 @@ impl Frame {
             self.block(rect);
         }
     }
+}
+
+fn mix(from: Color, to: Color, amount: f32) -> Color {
+    std::array::from_fn(|i| {
+        (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * amount)
+            .round()
+            .clamp(0., 255.) as u8
+    })
 }

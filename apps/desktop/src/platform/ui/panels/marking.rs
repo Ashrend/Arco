@@ -17,7 +17,7 @@ impl ViewportWindow {
             .flatten()
             .chain([menu.origin])
             .collect();
-        let trace = [255, 214, 153, 255];
+        let trace = frame.colors.accent;
         for (from, to) in joints
             .iter()
             .copied()
@@ -36,22 +36,16 @@ impl ViewportWindow {
         let elapsed = menu.entered.elapsed().as_secs_f32() / MENU_FADE.as_secs_f32();
         let alpha = (255. * (1. - (1. - elapsed.clamp(0., 1.)).powi(2))).round() as u8;
         for (rect, action, label) in self.menu_choices(menu) {
-            let color = if pointer.is_some_and(|point| rect.contains(point)) {
-                [120, 200, 220, alpha]
+            let mut color = if pointer.is_some_and(|p| rect.contains(p)) {
+                frame.colors.selected
             } else {
-                [230, 230, 230, alpha]
+                frame.colors.layer
             };
-            frame.tint(
-                Rect::new(
-                    rect.x - 8.,
-                    rect.y - 8.,
-                    rect.width + 16.,
-                    rect.height + 16.,
-                ),
-                Sprite::Tool,
-                color,
-            );
-            frame.text(rect, label, 30., [50, 50, 50, alpha], Align::Center);
+            color[3] = alpha;
+            frame.tint(rect, Sprite::Control, color);
+            let mut ink = frame.colors.text;
+            ink[3] = alpha;
+            frame.text(rect, label, 26., ink, Align::Center);
             frame.region(rect, action);
         }
     }

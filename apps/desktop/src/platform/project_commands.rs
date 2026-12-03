@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf, str::FromStr};
 
 use crate::project::{
-    Preferences, ProjectResult, SnapshotKind, executable_folder, parse_resolution,
+    Preferences, ProjectResult, SnapshotKind, parse_resolution, resolve_background,
 };
 
 use super::{ViewportWindow, system::open_path};
@@ -178,7 +178,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             }
         }
         "skin" => {
-            settings.skin_folder = optional(value).map(PathBuf::from);
+            settings.skin_folder = optional(value).map(std::fs::canonicalize).transpose()?;
             if let Some(path) = &settings.skin_folder
                 && !path.is_dir()
             {
@@ -203,16 +203,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             settings.selected_theme = None;
         }
         "background" => {
-            settings.external_background = optional(value).map(|value| {
-                let path = PathBuf::from(value);
-                if path.is_file() {
-                    path
-                } else {
-                    executable_folder()
-                        .join("Background")
-                        .join(format!("{value}.jpg"))
-                }
-            });
+            settings.external_background = optional(value).map(resolve_background).transpose()?;
             if let Some(path) = &settings.external_background {
                 crate::project::load_image(path)?;
             }

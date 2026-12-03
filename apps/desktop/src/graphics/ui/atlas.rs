@@ -5,6 +5,7 @@ use fontdue::{FontSettings, Metrics};
 use image::{RgbaImage, imageops::FilterType};
 use wgpu as gpu;
 
+const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
 const GLYPH_ROW: u32 = 1600;
 const THUMBNAIL_ROW: u32 = SIZE - 112;
@@ -42,6 +43,9 @@ impl Tile {
         ]
     }
 
+    pub fn edges(self) -> [f32; 4] {
+        [self.x, self.y, self.x + self.width, self.y + self.height].map(|v| v as f32 / SIZE as f32)
+    }
     pub fn segment(self, x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
             x: self.x + x,
@@ -64,6 +68,10 @@ pub struct Atlas {
     glyphs: HashMap<(usize, u16, u16), Glyph>,
     shelf: Shelf,
     fonts: Vec<fontdue::Font>,
+    desktop_fonts: super::text::DesktopFonts,
+    locale: arcade_presentation::ui::FontLocale,
+    desktop_glyphs: HashMap<(char, u16), Glyph>,
+    small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; 4],
 }
 
@@ -94,27 +102,63 @@ impl Atlas {
             debug_assert_eq!(images.len(), *sprite as usize);
             images.push(tile);
         }
-        for (sprite, radius) in [(Sprite::Control, 4.), (Sprite::Knob, 10.)] {
-            let size = 20;
+        let commands = decode(include_bytes!("../../../icons/commands.png"))?;
+        debug_assert_eq!(images.len(), Sprite::Save as usize);
+        for cell in 0..=(Sprite::Swap as u32 - Sprite::Save as u32) {
+            let tile = shelf
+                .alloc(96, 96)
+                .ok_or_else(|| io::Error::other("Command icon atlas full"))?;
+            let image = image::imageops::crop_imm(&commands, cell * 96, 0, 96, 96).to_image();
+            upload(queue, &texture, tile, image.as_raw());
+            images.push(tile);
+        }
+        let mut small_commands = Vec::new();
+        for cell in 0..=(Sprite::Swap as u32 - Sprite::Save as u32) {
+            let original = image::imageops::crop_imm(&commands, cell * 96, 0, 96, 96).to_image();
+            let mut variants = [WHITE; 5];
+            for (slot, size) in variants.iter_mut().zip(COMMAND_SIZES) {
+                *slot = shelf
+                    .alloc(size, size)
+                    .ok_or_else(|| io::Error::other("Command icon atlas full"))?;
+                let mask = image::imageops::resize(&original, size, size, FilterType::Lanczos3);
+                let rgba: Vec<_> = mask.pixels().flat_map(|p| [255, 255, 255, p[3]]).collect();
+                upload(queue, &texture, *slot, &rgba);
+            }
+            small_commands.push(variants);
+        }
+        for (sprite, size, radius) in [
+            (Sprite::Control, 24, 7.),
+            (Sprite::Knob, 20, 10.),
+            (Sprite::Card, 40, 16.),
+        ] {
             let tile = shelf
                 .alloc(size, size)
                 .ok_or_else(|| io::Error::other("Not enough room for UI controls"))?;
-            let pixels = control_sprite(size, radius);
+            let pixels = control_sprite(size, radius, sprite == Sprite::Knob);
             upload(queue, &texture, tile, &pixels);
             debug_assert_eq!(images.len(), sprite as usize);
             images.push(tile);
         }
+        for (sprite, dark) in [(Sprite::MicaLight, false), (Sprite::MicaDark, true)] {
+            let tile = shelf
+                .alloc(160, 160)
+                .ok_or_else(|| io::Error::other("Material atlas full"))?;
+            upload(queue, &texture, tile, &mica_pixels(dark));
+            debug_assert_eq!(images.len(), sprite as usize);
+            images.push(tile);
+        }
         upload(queue, &texture, WHITE, &[255; 4]);
-        let mut fonts = vec![
+        let fonts = vec![
             font(assets!("Fonts/NotoSans-Regular.ttf"))?,
             font(assets!("Fonts/Exo-Regular.ttf"))?,
         ];
-        if let Some(fallback) = cjk_font() {
-            fonts.push(fallback);
-        }
         let atlas = Self {
             texture,
             images,
+            small_commands,
+            desktop_fonts: super::text::DesktopFonts::load()?,
+            locale: Default::default(),
+            desktop_glyphs: HashMap::new(),
             fonts,
             glyphs: HashMap::new(),
             shelf: Shelf::new(GLYPH_ROW, THUMBNAIL_ROW),
@@ -155,9 +199,17 @@ impl Atlas {
         self.images[sprite as usize]
     }
 
-    pub fn begin_frame(&mut self) {
-        if self.shelf.y >= THUMBNAIL_ROW - 145 {
+    pub fn command(&self, sprite: Sprite, size: f32) -> Option<Tile> {
+        let index = (sprite as usize).checked_sub(Sprite::Save as usize)?;
+        let tiles = self.small_commands.get(index)?;
+        let available = COMMAND_SIZES.into_iter().position(|s| s as f32 >= size);
+        Some(available.map_or(self.images[sprite as usize], |i| tiles[i]))
+    }
+    pub fn begin_frame(&mut self, locale: arcade_presentation::ui::FontLocale) {
+        if self.locale != locale || self.shelf.y >= THUMBNAIL_ROW - 145 {
+            self.locale = locale;
             self.glyphs.clear();
+            self.desktop_glyphs.clear();
             self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
         }
     }
@@ -195,23 +247,26 @@ impl Atlas {
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
         let preferred = usize::from(face == Font::Score);
         let index = self.fonts[preferred].lookup_glyph_index(character);
-        let (face, index) = if index != 0 {
-            (preferred, index)
-        } else {
-            self.fonts
-                .iter()
-                .enumerate()
-                .find_map(|(face, font)| {
-                    let index = font.lookup_glyph_index(character);
-                    (index != 0).then_some((face, index))
-                })
-                .unwrap_or((preferred, 0))
-        };
+        if face.is_desktop() || index == 0 {
+            if let Some(glyph) = self.desktop_glyphs.get(&(character, size)) {
+                return *glyph;
+            }
+            let (metrics, coverage) = self.desktop_fonts.rasterize(self.locale, character, size);
+            let glyph = self.upload_glyph(queue, metrics, coverage);
+            self.desktop_glyphs.insert((character, size), glyph);
+            return glyph;
+        }
+        let face = preferred;
         let key = (face, index, size);
         if let Some(glyph) = self.glyphs.get(&key) {
             return *glyph;
         }
         let (metrics, coverage) = self.fonts[face].rasterize_indexed(index, f32::from(size));
+        let glyph = self.upload_glyph(queue, metrics, coverage);
+        self.glyphs.insert(key, glyph);
+        glyph
+    }
+    fn upload_glyph(&mut self, queue: &gpu::Queue, metrics: Metrics, coverage: Vec<u8>) -> Glyph {
         let tile = if coverage.is_empty() {
             None
         } else {
@@ -225,9 +280,7 @@ impl Atlas {
                 .collect();
             upload(queue, &self.texture, tile, &rgba);
         }
-        let glyph = Glyph { metrics, tile };
-        self.glyphs.insert(key, glyph);
-        glyph
+        Glyph { metrics, tile }
     }
 }
 
@@ -314,7 +367,7 @@ fn fit(image: RgbaImage, limit: u32) -> RgbaImage {
     )
 }
 
-fn control_sprite(size: u32, radius: f32) -> Vec<u8> {
+fn control_sprite(size: u32, radius: f32, shaded: bool) -> Vec<u8> {
     let half = size as f32 / 2.;
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -323,7 +376,11 @@ fn control_sprite(size: u32, radius: f32) -> Vec<u8> {
             let [dx, dy] = [along(x), along(y)];
             let distance = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - radius;
             let inset = (-distance - 1.).clamp(0., 1.);
-            let gray = (153. + 102. * inset).round() as u8;
+            let gray = if shaded {
+                (153. + 102. * inset).round() as u8
+            } else {
+                255
+            };
             let alpha = ((0.5 - distance).clamp(0., 1.) * 255.).round() as u8;
             pixels.extend([gray, gray, gray, alpha]);
         }
@@ -331,40 +388,28 @@ fn control_sprite(size: u32, radius: f32) -> Vec<u8> {
     pixels
 }
 
-fn font(bytes: impl AsRef<[u8]>) -> io::Result<fontdue::Font> {
-    fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default()).map_err(io::Error::other)
+/// A static, opaque material sample shared by all windows and desktop backends.
+fn mica_pixels(dark: bool) -> Vec<u8> {
+    let mut rgba = control_sprite(160, 16., false);
+    let (warm, cool): ([f32; 3], [f32; 3]) = if dark {
+        ([57., 50., 66.], [41., 49., 57.])
+    } else {
+        ([248., 242., 251.], [229., 237., 246.])
+    };
+    let mut noise = 197u32;
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+        let t = ((i % 160) as f32 * 0.65 + (i / 160) as f32 * 0.35) / 159.;
+        let grain = ((noise >> 28) as f32 - 7.5) * 0.22;
+        for c in 0..3 {
+            pixel[c] = (warm[c] + (cool[c] - warm[c]) * t + grain).round() as u8;
+        }
+    }
+    rgba
 }
 
-fn cjk_font() -> Option<fontdue::Font> {
-    use font_kit::{
-        family_name::FamilyName, handle::Handle, properties::Properties, source::SystemSource,
-    };
-
-    let source = SystemSource::new();
-    let families = [
-        "Microsoft YaHei",
-        "PingFang SC",
-        "Noto Sans CJK SC",
-        "WenQuanYi Micro Hei",
-        "SimSun",
-        "Heiti SC",
-        "Songti SC",
-    ];
-    families.into_iter().find_map(|name| {
-        let handle = source
-            .select_best_match(&[FamilyName::Title(name.into())], &Properties::new())
-            .ok()?;
-        let (data, collection_index) = match handle {
-            Handle::Path { path, font_index } => (std::fs::read(path).ok()?.into(), font_index),
-            Handle::Memory { bytes, font_index } => (bytes, font_index),
-        };
-        let settings = FontSettings {
-            collection_index,
-            ..Default::default()
-        };
-        let face = fontdue::Font::from_bytes(data.as_slice(), settings).ok()?;
-        face.has_glyph('谱').then_some(face)
-    })
+fn font(bytes: impl AsRef<[u8]>) -> io::Result<fontdue::Font> {
+    fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default()).map_err(io::Error::other)
 }
 
 macro_rules! assets {
@@ -399,12 +444,6 @@ sprites!(
     DialogRight "UI/Dialog/ButtonDualRight.png" 196, DialogRightDown "UI/Dialog/ButtonDualRightPressed.png" 196,
     DialogRightDisabled "UI/Dialog/ButtonDualRightDisabled.png" 196,
     ShutterLeft "UI/Shutter/ShutterLeft.png" 540, ShutterRight "UI/Shutter/ShutterRight.png" 438,
-    Save "Icon/MDI/Save.png" 96, Undo "Icon/MDI/Undo.png" 96, Redo "Icon/MDI/Redo.png" 96,
-    Watch "Icon/MDI/FileSync.png" 96, Folder "Icon/MDI/Folder.png" 96, Camera "Icon/MDI/Camera.png" 96,
-    Settings "Icon/MDI/Setting.png" 96, Timeline "Icon/MDI/Timeline.png" 96, Skin "Icon/MDI/Skin.png" 96,
-    Grid "Icon/MDI/Grid.png" 96, Volume "Icon/MDI/Volumn.png" 96, Hotkeys "Icon/MDI/Hotkey.png" 96,
-    Check "Icon/MDI/Check.png" 96, Power "Icon/MDI/Power.png" 96,
-    Refresh "Icon/MDI/Refresh.png" 96, Swap "Icon/MDI/Swap.png" 96,
     Tutorial "Playfield/Tutorial.png" 768,
 );
 

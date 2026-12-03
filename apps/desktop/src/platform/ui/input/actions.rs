@@ -10,7 +10,7 @@ use crate::{
         ChartView, edit_panel::parse_property, project_commands::invalid, system::open_path,
         ui::panels,
     },
-    project::{Difficulty, ProjectResult, SkinAssets, executable_folder},
+    project::{Difficulty, ProjectResult, SkinAssets, background_folder},
 };
 
 impl ViewportWindow {
@@ -40,6 +40,43 @@ impl ViewportWindow {
         action: Action,
     ) -> ProjectResult<()> {
         match action {
+            Action::SettingsPage(page) => {
+                self.show_ui_panel(page.panel());
+                self.ui.panel_opened = None;
+                self.ui.settings_page = page;
+            }
+            Action::SystemAppearance
+            | Action::LightAppearance
+            | Action::DarkAppearance
+            | Action::ToggleVsync
+            | Action::ToggleAntialiasing
+            | Action::ToggleSharpen
+            | Action::ToggleMotion
+            | Action::ToggleMica
+            | Action::PinProperties
+            | Action::PinTiming => {
+                let mut prefs = self.preferences.clone();
+                match action {
+                    Action::SystemAppearance => {
+                        prefs.appearance = crate::project::Appearance::System
+                    }
+                    Action::LightAppearance => prefs.appearance = crate::project::Appearance::Light,
+                    Action::DarkAppearance => prefs.appearance = crate::project::Appearance::Dark,
+                    Action::ToggleMotion => prefs.ui_motion = !prefs.ui_motion,
+                    Action::ToggleMica => prefs.mica = !prefs.mica,
+                    Action::ToggleVsync => prefs.vsync = !prefs.vsync,
+                    Action::ToggleAntialiasing => prefs.antialiasing = !prefs.antialiasing,
+                    Action::ToggleSharpen => prefs.sharpen = !prefs.sharpen,
+                    Action::PinProperties => prefs.pin_properties = !prefs.pin_properties,
+                    _ => prefs.pin_timing = !prefs.pin_timing,
+                }
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                if matches!(action, Action::PinProperties | Action::PinTiming) {
+                    self.close_ui_panel();
+                }
+                self.window.request_redraw();
+            }
             Action::MessageConfirm => self.confirm_message()?,
             Action::MessageReject => {
                 self.confirm_close = true;
@@ -185,6 +222,9 @@ impl ViewportWindow {
                 self.chart.editor.clone_timing(id)?;
             }
             Action::RemoveTiming(id) => self.chart.editor.remove_timing(id)?,
+            Action::FontLicense => self
+                .messages
+                .push_back(crate::platform::ui::Message::font_license()),
             Action::OpenLog => open_path(&self.runtime_log_path())?,
             Action::ToggleFullscreen => self.run_ui_command(if self.preferences.fullscreen {
                 "fullscreen off"
@@ -236,7 +276,7 @@ impl ViewportWindow {
             }
             Action::SkinBackground(index) => self.choose_background(index)?,
             Action::BackgroundFolder => {
-                let path = executable_folder().join("Background");
+                let path = background_folder();
                 std::fs::create_dir_all(&path)?;
                 open_path(&path)?;
             }

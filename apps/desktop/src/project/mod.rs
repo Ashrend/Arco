@@ -22,8 +22,8 @@ pub use media::{AudioFile, ProjectMedia};
 pub use metadata::{Difficulty, ProjectMetadata};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
-pub use settings::{Preferences, config_directory, parse_resolution};
-pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, executable_folder};
+pub use settings::{Appearance, Preferences, config_directory, parse_resolution};
+pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, background_folder, resolve_background};
 
 pub type ProjectResult<T> = Result<T, Box<dyn Error>>;
 

@@ -251,7 +251,7 @@ enum HotkeyRow<'a> {
 
 impl ViewportWindow {
     pub(super) fn hotkey_panel(&self, frame: &mut Frame, rect: Rect) {
-        let ink = [50, 50, 50, 255];
+        let ink = frame.colors.text;
         let start = self.ui.scroll.min(Self::hotkey_last_row());
         let groups = HOTKEY_GROUPS.iter().flat_map(|(title, ids)| {
             std::iter::once(HotkeyRow::Heading(title))

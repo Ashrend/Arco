@@ -1,9 +1,11 @@
 mod chart_view;
 mod edit_panel;
+mod icon;
 mod input;
 mod obs_session;
 mod project_commands;
 mod system;
+mod touch;
 mod ui;
 
 use std::{
@@ -54,6 +56,7 @@ struct ViewportWindow {
     messages: std::collections::VecDeque<ui::Message>,
     playfield: Playfield,
     pointer: Option<[f64; 2]>,
+    contact: Option<touch::Contact>,
     chart: ChartView,
     modifiers: ModifiersState,
     show_wall: bool,
@@ -96,7 +99,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 viewport.close(event_loop);
             }
-            WindowEvent::Resized(_) => viewport.window.request_redraw(),
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::ThemeChanged(_) => viewport.window.request_redraw(),
             WindowEvent::DroppedFile(path) => {
                 if viewport.ui_switching_document() || !viewport.messages.is_empty() {
                     return;
@@ -139,6 +144,16 @@ impl ApplicationHandler for App {
                     viewport.chart.editor.end_range_selection();
                 }
             }
+            WindowEvent::Touch(touch) => {
+                viewport.touch_input(touch);
+                if viewport.take_ui_exit() {
+                    viewport.close(event_loop);
+                }
+            }
+            WindowEvent::MouseInput { .. }
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+                if viewport.contact.is_some() => {}
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Right,
@@ -174,14 +189,14 @@ impl ApplicationHandler for App {
                 viewport.window.request_redraw();
             }
             WindowEvent::Focused(false) => {
-                viewport.pointer = None;
-                viewport.ui_cancel_pointer();
+                viewport.cancel_touch();
                 viewport.clear_key_state();
                 viewport.update_held_input(Instant::now());
                 viewport.chart.editor.end_range_selection();
                 viewport.update_pointer_draft();
                 viewport.window.request_redraw();
             }
+            WindowEvent::Occluded(true) if viewport.contact.is_some() => viewport.cancel_touch(),
             WindowEvent::Occluded(false) => viewport.window.request_redraw(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
@@ -212,6 +227,7 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         viewport.collect_import_warnings();
         viewport.update_held_input(now);
+        viewport.update_touch_hold(now);
         viewport.update_menu_hover(now);
         if viewport.notice_until.is_some_and(|end| end <= now) {
             viewport.notice = None;
@@ -257,6 +273,7 @@ impl ApplicationHandler for App {
             .chain(viewport.obs.needs_poll().then_some(viewport.next_obs))
             .chain(viewport.notice_until)
             .chain(viewport.menu_deadline())
+            .chain(viewport.touch_deadline())
             .chain(viewport.scroll_deadline())
             .min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -290,7 +307,7 @@ impl ViewportWindow {
         chart.configure(&preferences);
         let window = Arc::new(
             event_loop.create_window(
-                Window::default_attributes()
+                icon::window_attributes()?
                     .with_title(chart.title())
                     .with_inner_size(LogicalSize::new(width, height))
                     .with_fullscreen(
@@ -302,8 +319,7 @@ impl ViewportWindow {
             )?,
         );
         let graphics = pollster::block_on(Graphics::new(Arc::clone(&window)))?;
-        window.set_visible(true);
-        window.request_redraw();
+
         let mut viewport = Self {
             window,
             messages,
@@ -311,6 +327,7 @@ impl ViewportWindow {
             combo_color: [120, 60, 120, 191],
             playfield: Playfield::default(),
             pointer: None,
+            contact: None,
             chart,
             modifiers: ModifiersState::empty(),
             show_wall: false,
@@ -332,6 +349,10 @@ impl ViewportWindow {
         viewport.playfield.grid_y =
             arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_y);
         viewport.collect_import_warnings();
+        viewport.start_window_motion();
+        viewport.window.set_visible(true);
+        viewport.draw()?;
+        viewport.window.request_redraw();
         viewport.write_runtime_log("Arcade-Go 已启动");
         Ok(viewport)
     }
@@ -500,6 +521,11 @@ impl ViewportWindow {
         }
         let size = self.window.inner_size();
         self.graphics.resize(size);
+        self.graphics.configure_video(
+            self.preferences.vsync,
+            self.preferences.antialiasing,
+            self.preferences.sharpen,
+        );
         let was_playing = self.chart.is_playing();
         let now = Instant::now();
         self.chart.advance(now);
@@ -522,8 +548,8 @@ impl ViewportWindow {
         } else {
             self.playfield.prepare_frame(viewport, None)
         };
-        if self.chart.document.is_some() && !playing && pointer.is_some() {
-            ui::cursor_information(&mut ui, &frame, &self.chart.editor);
+        if self.chart.document.is_some() && layout.player == 0. && !playing && pointer.is_some() {
+            ui::cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
         }
         match self.graphics.draw(&self.window, &frame, &layout, &ui)? {
             DrawStatus::Presented => {
@@ -532,13 +558,17 @@ impl ViewportWindow {
                     || self.playfield.camera_is_settling()
                     || self.ui_needs_frame(now)
                 {
-                    if self.preferences.target_frame_rate > 0 {
-                        self.next_play_frame = Some(
-                            Instant::now()
-                                + Duration::from_secs_f64(
-                                    1.0 / f64::from(self.preferences.target_frame_rate),
-                                ),
-                        );
+                    let fps = if !playing && self.desktop_animates(now) {
+                        match self.preferences.target_frame_rate {
+                            1..=60 => self.preferences.target_frame_rate,
+                            _ => 60,
+                        }
+                    } else {
+                        self.preferences.target_frame_rate
+                    };
+                    if fps > 0 {
+                        self.next_play_frame =
+                            Some(Instant::now() + Duration::from_secs_f64(1.0 / f64::from(fps)));
                     } else {
                         self.window.request_redraw();
                     }

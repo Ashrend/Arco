@@ -1,5 +1,5 @@
 use arcade_chart::TimingGroupId;
-use arcade_editor::{PropertyField, PropertyState, ReselectField};
+use arcade_editor::{Property, PropertyField, PropertyState, ReselectField};
 use arcade_presentation::ui::{Action, Align, Frame, Layout, Panel, Rect, Sprite, TextField};
 
 use super::ViewportWindow;
@@ -8,10 +8,9 @@ use crate::platform::edit_panel::property_value;
 
 pub(super) mod dialogs;
 mod marking;
+mod settings;
 mod skin;
 
-const INK: [u8; 4] = [50, 50, 50, 255];
-const PANEL_COLOR: [u8; 4] = [226, 216, 233, 250];
 const RESOLUTIONS: [&str; 10] = [
     "800x450",
     "800x600",
@@ -33,18 +32,31 @@ impl ViewportWindow {
     pub(super) fn draw_ui_panels(&self, frame: &mut Frame, layout: &Layout) {
         let props = self.chart.document.is_some()
             && self.ui.menu.is_none()
-            && (!self.chart.editor.selection().is_empty()
+            && (layout.properties_docked
+                || !self.chart.editor.selection().is_empty()
                 || self.ui.panel == Some(Panel::Properties));
+        let opening = self.entrance(self.ui.panel_opened);
         if props {
-            self.draw_properties(frame, layout);
+            frame.entrance_layer(
+                layout.bounds,
+                if self.ui.panel == Some(Panel::Properties) {
+                    opening
+                } else {
+                    0.
+                },
+                |f| self.draw_properties(f, layout),
+            );
+        }
+        if layout.timing_docked && !matches!(self.ui.panel, Some(Panel::Timing | Panel::Groups)) {
+            self.draw_timing(frame, layout);
         }
         if let Some(panel) = self.ui.panel {
-            match panel {
+            frame.entrance_layer(layout.bounds, opening, |frame| match panel {
                 Panel::Properties => {}
                 Panel::Timing => self.draw_timing(frame, layout),
                 Panel::Groups => self.draw_groups(frame, layout),
                 panel => self.draw_dialog(frame, layout, panel),
-            }
+            });
         }
         if let Some(menu) = self.ui.menu {
             self.draw_marking_menu(frame, layout, menu);
@@ -101,13 +113,44 @@ impl ViewportWindow {
             actions.push((Action::SeparateArcTaps, "分离其上的 Arctap"));
         }
         let rows = visible.len() + actions.len();
+        let top = (120. * layout.bounds.width / 1920. + 6.).max(64.);
+        let available = layout.bounds.height - 64. - top;
+        let height = if layout.properties_docked {
+            available
+        } else {
+            (80. + 44. * rows.max(1) as f32).min(available)
+        };
+        let panel = Rect::new(layout.left_rail, top, Layout::PROPERTIES, height);
+        float_panel(frame, panel, !layout.properties_docked);
+        frame.text(
+            Rect::new(panel.x + 16., panel.y + 12., 180., 40.),
+            "音符属性",
+            26.,
+            frame.colors.text,
+            Align::Left,
+        );
+        frame.button(
+            Rect::new(panel.right() - 108., panel.y + 12., 92., 36.),
+            Action::PinProperties,
+            if self.preferences.pin_properties {
+                "取消固定"
+            } else {
+                "固定"
+            },
+            18.,
+            true,
+            self.preferences.pin_properties,
+        );
+        let rect = Rect::new(panel.x, panel.y + 52., panel.width, panel.height - 52.);
         if rows == 0 {
-            return;
+            frame.text(
+                rect.inset(16.),
+                "选择音符以查看属性",
+                22.,
+                frame.colors.secondary,
+                Align::Left,
+            );
         }
-
-        let height = (24. + 44. * rows as f32).min((layout.bounds.height - 80.).max(16.));
-        let rect = Rect::new(160., 80., 340., height);
-        float_panel(frame, rect);
         for (index, (field, label, reselect, value)) in visible.iter().enumerate() {
             let y = rect.y + 16. + index as f32 * 44.;
             if y + 36. > rect.bottom() {
@@ -118,7 +161,7 @@ impl ViewportWindow {
                 Rect::new(rect.x + 16., y, 96., 36.),
                 *label,
                 25.,
-                INK,
+                frame.colors.text,
                 Align::Right,
             );
             let entry = Rect::new(
@@ -173,6 +216,7 @@ impl ViewportWindow {
                 .position(|(candidate, ..)| candidate == &field)
         {
             let anchor = Rect::new(rect.x + 120., rect.y + 52. + row as f32 * 44., 204., 35.);
+            let value = visible[row].3.as_str();
             match field {
                 Group => self.group_dropdown(frame, layout, anchor, true),
                 Curve => draw_choices(
@@ -182,6 +226,7 @@ impl ViewportWindow {
                     &CURVES,
                     |i| Action::PropertyChoice(field, i),
                     0,
+                    CURVES.iter().position(|choice| *choice == value),
                 ),
                 Color => draw_choices(
                     frame,
@@ -190,6 +235,7 @@ impl ViewportWindow {
                     &COLORS,
                     |i| Action::PropertyChoice(field, i),
                     0,
+                    COLORS.iter().position(|choice| *choice == value),
                 ),
                 Void => draw_choices(
                     frame,
@@ -198,6 +244,7 @@ impl ViewportWindow {
                     &["实", "虚"],
                     |i| Action::PropertyChoice(field, i),
                     0,
+                    ["实", "虚"].iter().position(|choice| *choice == value),
                 ),
                 _ => {}
             }
@@ -205,8 +252,15 @@ impl ViewportWindow {
     }
 
     fn draw_timing(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = timing_panel(layout, 402.);
-        float_panel(frame, rect);
+        let rect = timing_panel(
+            layout,
+            if layout.timing_docked {
+                layout.bounds.height
+            } else {
+                402.
+            },
+        );
+        float_panel(frame, rect, !layout.timing_docked);
         let x = rect.x + 16.;
         let group = self.chart.editor.group();
         let enabled = self.chart.document.is_some()
@@ -216,14 +270,32 @@ impl ViewportWindow {
             Rect::new(x, rect.y + 16., 280., 40.),
             "Timing 编辑",
             30.,
-            INK,
+            frame.colors.text,
             Align::Left,
+        );
+        frame.button(
+            Rect::new(x + 210., rect.y + 18., 98., 36.),
+            Action::PinTiming,
+            if self.preferences.pin_timing {
+                "取消固定"
+            } else {
+                "固定"
+            },
+            18.,
+            true,
+            self.preferences.pin_timing,
         );
         let refresh = Rect::new(x + 324., rect.y + 18., 36., 36.);
         frame.button(refresh, Action::RefreshTiming, "", 22., true, false);
-        frame.tint(refresh.inset(3.), Sprite::Refresh, [0, 0, 0, 255]);
+        frame.tint(refresh.inset(3.), Sprite::Refresh, frame.colors.text);
         let y = rect.y + 64.;
-        frame.text(Rect::new(x, y, 72., 34.), "时间组", 25., INK, Align::Left);
+        frame.text(
+            Rect::new(x, y, 72., 34.),
+            "时间组",
+            25.,
+            frame.colors.text,
+            Align::Left,
+        );
         let dropdown = Rect::new(x + 80., y + 1., 200., 32.);
         frame.dropdown(
             dropdown,
@@ -250,7 +322,7 @@ impl ViewportWindow {
         let list_top = rect.y + 106.;
         let list_height = (rect.bottom() - list_top - 16.).max(0.);
         let list = Rect::new(x, list_top, 360., list_height);
-        frame.tint(list, Sprite::Control, [238, 238, 238, 255]);
+        frame.tint(list, Sprite::Control, frame.colors.surface);
         let row_top = list_top + 8.;
         let limit = ((list_height - 16. + 8.) / 43.).max(0.) as usize;
         if let Ok(rows) = self.chart.editor.timings(group) {
@@ -304,7 +376,7 @@ impl ViewportWindow {
 
     fn draw_groups(&self, frame: &mut Frame, layout: &Layout) {
         let rect = timing_panel(layout, 340.);
-        float_panel(frame, rect);
+        float_panel(frame, rect, true);
         let x = rect.x + 16.;
         let enabled = self.chart.document.is_some()
             && !self.chart.is_playing()
@@ -313,7 +385,7 @@ impl ViewportWindow {
             Rect::new(x, rect.y + 14., 280., 40.),
             "当前时间组",
             30.,
-            INK,
+            frame.colors.text,
             Align::Left,
         );
         frame.button(
@@ -396,14 +468,20 @@ impl ViewportWindow {
         let start = self.ui.scroll.min(groups.len().saturating_sub(7));
         let choices: Vec<_> = groups.iter().skip(start).take(7).collect();
         let rect = fit_dropdown(layout, rect, choices.len());
-        frame.fill(rect, PANEL_COLOR);
+        frame.flyout(rect);
+        let property_group = property.then(|| self.chart.editor.property(PropertyField::Group));
         for (i, (id, label)) in choices.iter().enumerate() {
             let action = if property {
                 Action::PropertyGroup(*id)
             } else {
                 Action::Group(*id)
             };
-            frame.button(dropdown_row(rect, i), action, label, 22., true, false);
+            let selected = match property_group {
+                Some(PropertyState::Uniform(Property::Group(group))) => group == *id,
+                Some(_) => false,
+                None => self.chart.editor.group() == *id,
+            };
+            frame.menu_item(dropdown_row(rect, i), action, label, selected);
         }
     }
 
@@ -451,40 +529,45 @@ impl ViewportWindow {
     }
 }
 
-fn float_panel(frame: &mut Frame, rect: Rect) {
-    frame.image(
-        Rect::new(
-            rect.x - 8.,
-            rect.y - 8.,
-            rect.width + 16.,
-            rect.height + 16.,
-        ),
-        Sprite::Tool,
-    );
-    frame.block(rect);
+/// Pop-up panels are elevated; docked panes sit in the layout and keep only their stroke.
+fn float_panel(frame: &mut Frame, rect: Rect, elevated: bool) {
+    if elevated {
+        frame.flyout(rect);
+    } else {
+        frame.surface(rect);
+        frame.block(rect);
+    }
 }
 
 fn draw_reselect_icon(frame: &mut Frame, [x, y]: [f32; 2]) {
     for [dx, dy] in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
         let tip = [x + 8. * dx, y + 8. * dy];
-        frame.line([x + 2. * dx, y + 2. * dy], tip, 2., INK);
+        frame.line([x + 2. * dx, y + 2. * dy], tip, 2., frame.colors.text);
         for side in [-3., 3.] {
             frame.line(
                 tip,
                 [x + 4. * dx - side * dy, y + 4. * dy + side * dx],
                 2.,
-                INK,
+                frame.colors.text,
             );
         }
     }
 }
 
+/// Flyout rows keep the 35-unit pitch; the list adds 4 px of padding above and below.
+pub(super) const FLYOUT_ROW: f32 = 35.;
+pub(super) const FLYOUT_PADDING: f32 = 6.;
+
+pub(super) fn timing_top(layout: &Layout) -> f32 {
+    layout.bounds.width * (230. / 1920.) + 6.
+}
+
 fn timing_panel(layout: &Layout, height: f32) -> Rect {
     Rect::new(
-        1408.,
-        240.,
-        392.,
-        height.min((layout.bounds.height - 250.).max(16.)),
+        layout.bounds.width - Layout::RAIL - Layout::TIMING,
+        timing_top(layout),
+        Layout::TIMING,
+        height.min(layout.bounds.height - timing_top(layout) - 64.),
     )
 }
 
@@ -494,7 +577,7 @@ fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
         Rect::new(row.x, row.y, width, row.height),
         label,
         25.,
-        INK,
+        frame.colors.text,
         Align::Left,
     );
     Rect::new(row.x + width, row.y, row.width - width, row.height)
@@ -505,7 +588,7 @@ fn below(rect: Rect) -> Rect {
 }
 
 fn fit_dropdown(layout: &Layout, anchor: Rect, count: usize) -> Rect {
-    let height = count as f32 * 35.;
+    let height = count as f32 * FLYOUT_ROW + FLYOUT_PADDING;
     let y = if anchor.y + height > layout.bounds.height {
         (anchor.y - height - anchor.height).max(0.)
     } else {
@@ -515,7 +598,12 @@ fn fit_dropdown(layout: &Layout, anchor: Rect, count: usize) -> Rect {
 }
 
 fn dropdown_row(rect: Rect, index: usize) -> Rect {
-    Rect::new(rect.x, rect.y + index as f32 * 35., rect.width, 34.)
+    Rect::new(
+        rect.x + 3.,
+        rect.y + FLYOUT_PADDING * 0.5 + index as f32 * FLYOUT_ROW,
+        rect.width - 6.,
+        FLYOUT_ROW - 1.,
+    )
 }
 
 fn draw_choices(
@@ -525,18 +613,19 @@ fn draw_choices(
     labels: &[&str],
     choice: impl Fn(u8) -> Action,
     first: u8,
+    selected: Option<usize>,
 ) {
+    if labels.is_empty() {
+        return;
+    }
     let rect = fit_dropdown(layout, anchor, labels.len());
-    frame.fill(rect, PANEL_COLOR);
-    frame.block(rect);
+    frame.flyout(rect);
     for (index, label) in labels.iter().enumerate() {
-        frame.button(
+        frame.menu_item(
             dropdown_row(rect, index),
             choice(first + index as u8),
             label,
-            22.,
-            true,
-            false,
+            selected == Some(index),
         );
     }
 }

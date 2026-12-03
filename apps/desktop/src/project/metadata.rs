@@ -68,11 +68,9 @@ impl Default for ProjectMetadata {
 impl ProjectMetadata {
     pub fn load(root: &Path) -> ProjectResult<Self> {
         let arcade = root.join("Arcade");
-        for folder in ["Autosave", "Backup"] {
-            fs::create_dir_all(arcade.join(folder))?;
-        }
         let path = arcade.join("Project.arcade");
         if !path.exists() {
+            fs::create_dir_all(&arcade)?;
             write_if_missing(&path, &serde_json::to_vec(&Self::default())?)?;
         }
         let data = fs::read(&path)?;

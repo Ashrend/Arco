@@ -94,7 +94,7 @@ pub(super) fn draw(
     style: TrackStyle,
     beat_distances: &[f32],
 ) {
-    draw_background(vertices, viewport, side, style);
+    draw_background(vertices, viewport.backdrop(), side, style);
     let length = [TRACK_END, TRACK_TAIL];
     track_material(side, [36.0, 988.0], style.opacity, style.phase).floor(
         vertices,
@@ -111,7 +111,7 @@ pub(super) fn draw(
     for &distance in beat_distances {
         // Beatline.prefab is a 1 px sprite at 100 px per world unit. The
         // manager scales its depth by 20 + distance and widens it with the track.
-        line.floor(
+        line.floor_guide(
             vertices,
             [-style.edge(), style.edge()],
             strip(-distance, (20.0 + distance).abs() * 0.005),
@@ -244,12 +244,12 @@ fn draw_divider(vertices: &mut Vec<Vertex>, boundary: f32, alpha: f32) {
     // The scene places two bottom-pivot sprites back to back at Unity Z = 3.
     let width = strip(boundary, 0.06);
     let material = tint(Texture::Divider, alpha);
-    material.floor(vertices, width, [-96., 3.], 0.015);
+    material.floor_guide(vertices, width, [-96., 3.], 0.015);
     Material {
         uv: [[0., 0.], [1., 1.]],
         ..material
     }
-    .floor(vertices, width, [3., 102.], 0.015);
+    .floor_guide(vertices, width, [3., 102.], 0.015);
 }
 
 fn tint(texture: Texture, alpha: f32) -> Material {

@@ -1,3 +1,4 @@
+mod filter;
 mod playfield;
 mod selection;
 mod skin;
@@ -20,6 +21,8 @@ pub struct Graphics {
     queue: gpu::Queue,
     config: gpu::SurfaceConfiguration,
     depth: Option<gpu::TextureView>,
+    filter: Option<filter::SceneFilter>,
+    filter_settings: (bool, bool),
     playfield: PlayfieldPass,
     ui: ui::UiPass,
 }
@@ -89,6 +92,8 @@ impl Graphics {
             queue,
             config,
             depth: None,
+            filter: None,
+            filter_settings: (false, false),
             playfield,
             ui,
         };
@@ -111,8 +116,53 @@ impl Graphics {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
         self.depth = Some(self.create_depth_view());
+        self.refresh_filter();
     }
 
+    pub fn configure_video(&mut self, vsync: bool, aa: bool, sharpen: bool) {
+        let mode = if vsync {
+            gpu::PresentMode::AutoVsync
+        } else {
+            gpu::PresentMode::AutoNoVsync
+        };
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            if self.depth.is_some() {
+                self.surface.configure(&self.device, &self.config);
+            }
+        }
+        if self.filter_settings != (aa, sharpen) {
+            self.filter_settings = (aa, sharpen);
+            self.refresh_filter();
+        }
+    }
+    fn refresh_filter(&mut self) {
+        let (aa, sharpen) = self.filter_settings;
+        self.filter = (self.depth.is_some() && (aa || sharpen))
+            .then(|| filter::SceneFilter::new(&self.device, &self.config, aa, sharpen));
+    }
+    fn render_layers(
+        &mut self,
+        target: &gpu::TextureView,
+        frame: &PlayfieldFrame<'_>,
+        layout: &Layout,
+        ui: &Frame,
+    ) -> impl Iterator<Item = gpu::CommandBuffer> + use<> {
+        let input = self.filter.as_ref().map_or(target, |f| &f.input);
+        let scene = self.playfield.render(
+            &self.device,
+            &self.queue,
+            input,
+            self.depth.as_ref().expect("drawable depth"),
+            frame,
+            layout.player < 1.,
+        );
+        let filtered = self.filter.as_ref().map(|f| f.render(&self.device, target));
+        let chrome = self
+            .ui
+            .render(&self.device, &self.queue, target, layout, ui);
+        [Some(scene), filtered, Some(chrome)].into_iter().flatten()
+    }
     pub fn draw(
         &mut self,
         window: &Window,
@@ -122,9 +172,9 @@ impl Graphics {
     ) -> Result<DrawStatus, io::Error> {
         use gpu::CurrentSurfaceTexture;
 
-        let Some(depth) = &self.depth else {
+        if self.depth.is_none() {
             return Ok(DrawStatus::Occluded);
-        };
+        }
         let (surface_texture, should_reconfigure) = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(texture) => (texture, false),
             CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
@@ -140,13 +190,8 @@ impl Graphics {
             }
         };
         let target = surface_texture.texture.create_view(&Default::default());
-        let commands = self
-            .playfield
-            .render(&self.device, &self.queue, &target, depth, frame);
-        let overlay = self
-            .ui
-            .render(&self.device, &self.queue, &target, layout, ui);
-        self.queue.submit([commands, overlay]);
+        let commands = self.render_layers(&target, frame, layout, ui);
+        self.queue.submit(commands);
         window.pre_present_notify();
         surface_texture.present();
         if should_reconfigure {

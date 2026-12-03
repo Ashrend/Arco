@@ -95,29 +95,17 @@ impl SkinAssets {
                 });
             }
         }
-        let mut external: Vec<_> = fs::read_dir(executable_folder().join("Background"))
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("jpg"))
-            })
-            .collect();
-        external.sort();
-        choices.extend(external.into_iter().filter_map(|path| {
-            let name = path.file_stem()?.to_str()?.to_owned();
-            Some(BackgroundChoice {
-                name,
-                image: Some(path),
-                side: None,
-                theme: None,
-                external: true,
-            })
-        }));
+        choices.extend(
+            external_backgrounds()
+                .into_iter()
+                .map(|(name, path)| BackgroundChoice {
+                    name,
+                    image: Some(path),
+                    side: None,
+                    theme: None,
+                    external: true,
+                }),
+        );
         choices
     }
 
@@ -411,7 +399,36 @@ fn asset(folder: &Path, name: &str, extension: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn executable_folder() -> PathBuf {
+pub fn background_folder() -> PathBuf {
+    executable_folder().join("Background")
+}
+
+fn external_backgrounds() -> std::collections::BTreeMap<String, PathBuf> {
+    fs::read_dir(background_folder())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+                && path.is_file()
+        })
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .collect()
+}
+
+pub fn resolve_background(value: &str) -> std::io::Result<PathBuf> {
+    let path = Path::new(value);
+    if path.is_file() {
+        return fs::canonicalize(path);
+    }
+    external_backgrounds().remove(value).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, format!("找不到背景 {value}"))
+    })
+}
+
+fn executable_folder() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_owned))

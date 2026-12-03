@@ -198,7 +198,8 @@ impl ViewportWindow {
     ) -> Option<[f64; 2]> {
         let pointer = self.pointer?;
         let point = layout.logical_point(pointer);
-        (self.chart.document.is_some()
+        (layout.player == 0.
+            && self.chart.document.is_some()
             && !self.chart.is_playing()
             && frame.hit(point).is_none()
             && layout.permits_playfield(point))
@@ -206,7 +207,17 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_left(&mut self, pressed: bool) -> bool {
+        if pressed {
+            self.ui.keyboard_focus = None;
+        }
         let hit = self.ui_hit();
+        let action = hit.and_then(|h| h.action);
+        self.ui.button_motion = if pressed || action == self.ui.pressed {
+            action.map(|a| super::motion::ButtonMotion::new(a, !pressed, Instant::now()))
+        } else {
+            None
+        };
+        self.window.request_redraw();
         if !self.messages.is_empty() {
             let action = hit.and_then(|hit| hit.action);
             if pressed {
@@ -346,6 +357,7 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn ui_cancel_pointer(&mut self) {
         self.ui_pointer_released();
+        self.ui.button_motion = None;
         self.ui.pressed = None;
         self.ui.menu = None;
         self.ui.menu_hover = None;
@@ -392,6 +404,38 @@ impl ViewportWindow {
         self.window.request_redraw();
     }
 
+    pub(in crate::platform) fn touch_has_slider(&self) -> bool {
+        self.ui.slider.is_some()
+    }
+
+    fn over_docked_timing(&self) -> bool {
+        self.ui.panel.is_none()
+            && self
+                .ui_layout(Instant::now())
+                .zip(self.pointer)
+                .is_some_and(|(layout, p)| {
+                    let [x, y] = layout.logical_point(p);
+                    layout.timing_docked
+                        && (layout.bounds.width
+                            - arcade_presentation::ui::Layout::RAIL
+                            - arcade_presentation::ui::Layout::TIMING
+                            ..layout.bounds.width - arcade_presentation::ui::Layout::RAIL)
+                            .contains(&x)
+                        && (super::panels::timing_top(&layout)..layout.bounds.height - 64.)
+                            .contains(&y)
+                })
+    }
+
+    pub(in crate::platform) fn touch_can_scroll(&self) -> bool {
+        !self.messages.is_empty()
+            || self.ui.dropdown.is_some()
+            || matches!(
+                self.ui.panel,
+                Some(Panel::Skin | Panel::Hotkeys | Panel::Timing | Panel::Groups)
+            )
+            || self.over_docked_timing()
+    }
+
     pub(in crate::platform) fn ui_wheel(&mut self, steps: i32) -> bool {
         if !self.messages.is_empty() {
             self.scroll_message(-(steps as isize));
@@ -403,10 +447,12 @@ impl ViewportWindow {
                 |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
             );
         }
-        if matches!(
-            self.ui.panel,
-            Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
-        ) || self.ui.dropdown.is_some()
+        if self.over_docked_timing()
+            || matches!(
+                self.ui.panel,
+                Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
+            )
+            || self.ui.dropdown.is_some()
         {
             self.ui.scroll = self.ui.scroll.saturating_add_signed(-(steps as isize)).min(
                 if self.ui.panel == Some(Panel::Hotkeys) {
@@ -426,6 +472,64 @@ impl ViewportWindow {
                 .min(self.last_background_page());
             self.window.request_redraw();
         }
+        true
+    }
+
+    pub(in crate::platform) fn traverse_ui(&mut self, key: KeyCode) -> bool {
+        if self.ui.rebind.is_some() || self.ui.menu.is_some() || self.ui_switching_document() {
+            return false;
+        }
+        if key == KeyCode::Tab {
+            // In the viewport Tab is the user's grid shortcut. Dialogs own their focus traversal.
+            if self.messages.is_empty()
+                && self.ui.panel.is_none()
+                && self.ui.focus.is_none()
+                && self.ui.keyboard_focus.is_none()
+            {
+                return false;
+            }
+            let Some(layout) = self.ui_layout(Instant::now()) else {
+                return false;
+            };
+            if layout.player != 0. {
+                return false;
+            }
+            let current = self
+                .ui
+                .focus
+                .as_ref()
+                .map(|f| Action::Edit(f.field))
+                .or(self.ui.keyboard_focus);
+            if self.ui.focus.is_some() {
+                self.commit_field();
+            }
+            self.ui.keyboard_focus = self
+                .ui_frame(&layout)
+                .next_focus(current, self.modifiers.shift_key());
+        } else if self.ui.focus.is_none()
+            && let Some(action) = self.ui.keyboard_focus
+        {
+            if key == KeyCode::Escape {
+                self.ui.keyboard_focus = None;
+            } else if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) {
+                self.ui.button_motion = Some(super::motion::ButtonMotion::new(
+                    action,
+                    true,
+                    Instant::now(),
+                ));
+                if let Action::Edit(field) = action {
+                    self.focus_field(field, None);
+                } else {
+                    self.apply_ui_action(action);
+                }
+                self.ui.keyboard_focus = None;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.window.request_redraw();
         true
     }
 

@@ -71,6 +71,8 @@ pub struct Vertex {
     pub uv: [f32; 2],
     pub texture: Texture,
     pub screen_space: bool,
+    /// Signed world-space distance from a lane or beat guide center, zero for ordinary geometry.
+    pub guide_offset: f32,
     pub note: Option<NoteHit>,
     pub selected: bool,
 }
