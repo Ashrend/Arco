@@ -175,31 +175,46 @@ impl ViewportWindow {
     }
 
     pub(super) fn ui_frame(&self, layout: &Layout) -> Frame {
+        self.build_ui_frame(layout, false)
+    }
+
+    /// Pointer paths only need the hit regions, so they skip the paint list and every text it formats.
+    pub(super) fn ui_hit_frame(&self, layout: &Layout) -> Frame {
+        self.build_ui_frame(layout, true)
+    }
+
+    fn build_ui_frame(&self, layout: &Layout, hits_only: bool) -> Frame {
         let pointer = self.pointer.map(|point| layout.logical_point(point));
-        let mut frame = Frame::new(pointer, self.ui.pressed);
-        if self.preferences.ui_motion {
-            frame.feedback = self
-                .ui
-                .button_motion
-                .map(|motion| motion.sample(Instant::now()));
-        }
-        frame.font_locale =
-            arcade_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
-        let dark = self
-            .preferences
-            .appearance
-            .dark(self.window.theme() == Some(winit::window::Theme::Dark));
-        frame.colors = if dark {
-            arcade_presentation::ui::Palette::DARK
+        let mut frame = if hits_only {
+            Frame::hits_only(pointer, self.ui.pressed)
         } else {
-            arcade_presentation::ui::Palette::LIGHT
+            Frame::new(pointer, self.ui.pressed)
         };
-        if self.preferences.mica {
-            frame.material = Some(if dark {
-                Sprite::MicaDark
+        if !hits_only {
+            if self.preferences.ui_motion {
+                frame.feedback = self
+                    .ui
+                    .button_motion
+                    .map(|motion| motion.sample(Instant::now()));
+            }
+            frame.font_locale =
+                arcade_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
+            let dark = self
+                .preferences
+                .appearance
+                .dark(self.window.theme() == Some(winit::window::Theme::Dark));
+            frame.colors = if dark {
+                arcade_presentation::ui::Palette::DARK
             } else {
-                Sprite::MicaLight
-            });
+                arcade_presentation::ui::Palette::LIGHT
+            };
+            if self.preferences.mica {
+                frame.material = Some(if dark {
+                    Sprite::MicaDark
+                } else {
+                    Sprite::MicaLight
+                });
+            }
         }
         let project = self
             .chart
@@ -214,12 +229,20 @@ impl ViewportWindow {
         } else {
             0.
         };
-        let focused = self
-            .ui
-            .focus
-            .as_ref()
-            .map(|input| (input.field, input.visible()));
+        let focused = if hits_only {
+            None
+        } else {
+            self.ui
+                .focus
+                .as_ref()
+                .map(|input| (input.field, input.visible()))
+        };
         let active = self.chart.editor.group();
+        let group = if hits_only {
+            String::new()
+        } else {
+            self.group_label(active)
+        };
         let score = self.chart.score();
         let startup = self.entrance(self.ui.startup);
         let state = EditorHud {
@@ -243,7 +266,7 @@ impl ViewportWindow {
             velocity: self.preferences.velocity,
             offset,
             bpm: self.chart.base_bpm(),
-            group: self.group_label(active),
+            group,
             title: meta.and_then(|meta| meta.title.as_deref()).unwrap_or(""),
             artist: meta.and_then(|meta| meta.artist.as_deref()).unwrap_or(""),
             rating: project

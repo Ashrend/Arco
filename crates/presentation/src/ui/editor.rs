@@ -52,7 +52,7 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     }
     frame.skin_layer(skin_scale, |frame| {
         song_panel(frame, state);
-        if state.combo >= 2 {
+        if state.combo >= 2 && frame.paints() {
             frame.paint.push(Paint::Label {
                 rect: Rect::new(587., skin_height * 0.5 - 164., 746., 448.),
                 value: state.combo.to_string(),
@@ -126,16 +126,17 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
     frame.block(info);
     frame.image(info, Sprite::SongInfo);
     let playing = state.playing;
-    let score = format!("{:08}", state.score);
-    frame.paint.push(Paint::Label {
-        rect: Rect::new(info.x + 82., 38., 315., 80.),
-        value: score,
-        size: 60.,
-        color: [255; 4],
-        align: Align::Left,
-        font: Font::Score,
-        edit: None,
-    });
+    if frame.paints() {
+        frame.paint.push(Paint::Label {
+            rect: Rect::new(info.x + 82., 38., 315., 80.),
+            value: format!("{:08}", state.score),
+            size: 60.,
+            color: [255; 4],
+            align: Align::Left,
+            font: Font::Score,
+            edit: None,
+        });
+    }
     let progress = Rect::new(info.x + 4., 106., 396.6666, 8.);
     frame.slider(
         progress,
@@ -190,19 +191,21 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
         } else {
             value
         };
-        frame.paint.push(Paint::Label {
-            rect: Rect::new(rect.x + 2., rect.y, rect.width - 4., rect.height),
-            value: value.into(),
-            size,
-            color: if show_placeholder {
-                [213, 205, 220, 128]
-            } else {
-                WHITE
-            },
-            align: Align::Left,
-            font: Font::Regular,
-            edit: focused.map(|(_, _, edit)| edit),
-        });
+        if frame.paints() {
+            frame.paint.push(Paint::Label {
+                rect: Rect::new(rect.x + 2., rect.y, rect.width - 4., rect.height),
+                value: value.into(),
+                size,
+                color: if show_placeholder {
+                    [213, 205, 220, 128]
+                } else {
+                    WHITE
+                },
+                align: Align::Left,
+                font: Font::Regular,
+                edit: focused.map(|(_, _, edit)| edit),
+            });
+        }
         frame.control(rect, Action::Edit(field), state.project && !playing);
     }
     let sprites = [
@@ -258,14 +261,16 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     let y = 14.;
     let compact = width < 1700.;
     let mut x = width * (189. / 1920.) + 8.;
-    for (caption, field, value) in [
-        (
-            "音符流速",
-            TextField::Velocity,
-            format!("{:.1}", state.velocity as f32 / 30.),
-        ),
-        ("基准 BPM", TextField::BaseBpm, state.bpm.to_string()),
-        ("偏移", TextField::Offset, state.offset.to_string()),
+    let values = [
+        frame.label_value(|| format!("{:.1}", state.velocity as f32 / 30.)),
+        frame.label_value(|| state.bpm.to_string()),
+        frame.label_value(|| state.offset.to_string()),
+        frame.label_value(|| state.clock.to_string()),
+    ];
+    for ((caption, field), value) in [
+        ("音符流速", TextField::Velocity),
+        ("基准 BPM", TextField::BaseBpm),
+        ("偏移", TextField::Offset),
         (
             if state.chart_clock {
                 "谱面时间"
@@ -273,9 +278,11 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 "音频时间"
             },
             TextField::Time,
-            state.clock.to_string(),
         ),
-    ] {
+    ]
+    .into_iter()
+    .zip(values)
+    {
         let label_width = if caption == "偏移" { 52. } else { 102. };
         frame.text(
             Rect::new(x, y, label_width, 36.),
@@ -337,12 +344,13 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         frame.colors.secondary,
         Align::Left,
     );
+    let density = frame.label_value(|| state.density.to_string());
     edit_field(
         frame,
         state,
         Rect::new(280., y + 6., 100., 36.),
         TextField::Density,
-        &state.density.to_string(),
+        &density,
         true,
     );
     frame.text(
@@ -367,10 +375,11 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         frame.colors.secondary,
         Align::Left,
     );
+    let rate = frame.label_value(|| format!("{}%", state.rate));
     frame.button(
         Rect::new(width - 188., y + 6., 100., 36.),
         Action::Rate,
-        &format!("{}%", state.rate),
+        &rate,
         23.,
         true,
         false,
@@ -427,19 +436,21 @@ fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
 
     let auto = text_button(top + 200., 60.);
     frame.tool_button(auto, Action::Auto, state.auto, true);
-    frame.paint.push(Paint::Label {
-        rect: auto.inset(8.),
-        value: "AUTO".into(),
-        size: 16.,
-        font: Font::Caption,
-        color: if state.auto {
-            frame.colors.accent
-        } else {
-            frame.colors.text
-        },
-        align: Align::Center,
-        edit: None,
-    });
+    if frame.paints() {
+        frame.paint.push(Paint::Label {
+            rect: auto.inset(8.),
+            value: "AUTO".into(),
+            size: 16.,
+            font: Font::Caption,
+            color: if state.auto {
+                frame.colors.accent
+            } else {
+                frame.colors.text
+            },
+            align: Align::Center,
+            edit: None,
+        });
+    }
     frame.icon(icon(top + 276.), Action::Folder, Sprite::Folder, false);
 
     let bottom_group = (layout.bounds.height - 296.).max(top + 340.);

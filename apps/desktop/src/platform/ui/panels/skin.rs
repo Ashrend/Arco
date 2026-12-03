@@ -229,18 +229,20 @@ impl ViewportWindow {
                 tile.width + 16.,
                 tile.height + 16.,
             ));
-            let source = match &choice.image {
-                Some(path) => Thumbnail::File(path.clone()),
-                None if choice.side.as_deref() == Some("conflict") => Thumbnail::Conflict,
-                None => Thumbnail::Light,
-            };
-            frame.paint.push(Paint::Thumbnail {
-                rect: tile,
-                slot: slot as u8,
-                source,
-                selected: is_selected,
-                opacity: 255,
-            });
+            if frame.paints() {
+                let source = match &choice.image {
+                    Some(path) => Thumbnail::File(path.clone()),
+                    None if choice.side.as_deref() == Some("conflict") => Thumbnail::Conflict,
+                    None => Thumbnail::Light,
+                };
+                frame.paint.push(Paint::Thumbnail {
+                    rect: tile,
+                    slot: slot as u8,
+                    source,
+                    selected: is_selected,
+                    opacity: 255,
+                });
+            }
             let label = Rect::new(tile.x - 5., tile.bottom(), 154., 36.);
             frame.text(label, &choice.name, 18., frame.colors.text, Align::Center);
             frame.region(

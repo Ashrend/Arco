@@ -101,7 +101,7 @@ impl UiPass {
     ) -> gpu::CommandBuffer {
         self.vertices.clear();
         self.atlas.begin_frame(frame.font_locale);
-        for paint in &frame.paint {
+        for (index, paint) in frame.paint.iter().enumerate() {
             match paint {
                 Paint::Surface {
                     rect,
@@ -125,17 +125,16 @@ impl UiPass {
                         rect.width * layout.scale * 0.5,
                         rect.height * layout.scale * 0.5,
                     ];
-                    self.rounded(
-                        layout,
-                        Shape {
-                            center: rect.center(),
-                            axis: [1., 0.],
-                            half,
-                            radius: radius * layout.scale,
-                            color: *color,
-                            thickness: -blur * layout.scale,
-                        },
-                    );
+                    let shape = Shape {
+                        center: rect.center(),
+                        axis: [1., 0.],
+                        half,
+                        radius: radius * layout.scale,
+                        color: *color,
+                        thickness: -blur * layout.scale,
+                    };
+                    let hole = covered_hole(frame.paint.get(index + 1), shape.center, layout.scale);
+                    self.rounded_around(layout, shape, hole);
                 }
                 Paint::Ring {
                     rect,
@@ -525,41 +524,69 @@ impl UiPass {
 
     /// Interpolate in device pixels so both the inner and outer curve retain fractional coverage.
     fn rounded(&mut self, layout: &Layout, shape: Shape) {
-        let Shape {
-            center,
-            axis,
-            half,
-            radius,
-            color,
-            thickness,
-        } = shape;
-        if half[0] <= 0. || half[1] <= 0. {
+        self.rounded_around(layout, shape, None);
+    }
+
+    /// Emit a rounded shape, or only the bands around `hole` when an opaque surface hides the rest.
+    fn rounded_around(&mut self, layout: &Layout, shape: Shape, hole: Option<[f32; 4]>) {
+        if shape.half[0] <= 0. || shape.half[1] <= 0. {
             return;
         }
-        let radius = radius.min(half[0]).min(half[1]);
-        let margin = if thickness < 0. { 1. - thickness } else { 1. };
-        let color = normalized_color(color);
-        let vertex = |sx: f32, sy: f32| {
-            let x = sx * (half[0] + margin);
-            let y = sy * (half[1] + margin);
-            Vertex {
-                position: clip_point(
-                    layout,
-                    [
-                        center[0] + (axis[0] * x - axis[1] * y) / layout.scale,
-                        center[1] + (axis[1] * x + axis[0] * y) / layout.scale,
-                    ],
-                ),
-                uv: [x, y],
-                color,
-                shape: [half[0], half[1], radius, thickness],
-            }
+        let shape = Shape {
+            radius: shape.radius.min(shape.half[0]).min(shape.half[1]),
+            ..shape
+        };
+        let margin = if shape.thickness < 0. {
+            1. - shape.thickness
+        } else {
+            1.
+        };
+        let [x, y] = [shape.half[0] + margin, shape.half[1] + margin];
+        let hole = hole.map(|hole| {
+            [
+                hole[0].max(-x),
+                hole[1].max(-y),
+                hole[2].min(x),
+                hole[3].min(y),
+            ]
+        });
+        let [hx0, hy0, hx1, hy1] = match hole {
+            Some([hx0, hy0, hx1, hy1]) if hx1 > hx0 && hy1 > hy0 => [hx0, hy0, hx1, hy1],
+            _ => return self.rounded_part(layout, &shape, [-x, -y], [x, y]),
+        };
+        for (from, to) in [
+            ([-x, -y], [x, hy0]),
+            ([-x, hy1], [x, y]),
+            ([-x, hy0], [hx0, hy1]),
+            ([hx1, hy0], [x, hy1]),
+        ] {
+            self.rounded_part(layout, &shape, from, to);
+        }
+    }
+
+    /// One quad of a rounded shape, given as a rectangle in the shape's own device-pixel space.
+    fn rounded_part(&mut self, layout: &Layout, shape: &Shape, from: [f32; 2], to: [f32; 2]) {
+        if to[0] <= from[0] || to[1] <= from[1] {
+            return;
+        }
+        let color = normalized_color(shape.color);
+        let vertex = |x: f32, y: f32| Vertex {
+            position: clip_point(
+                layout,
+                [
+                    shape.center[0] + (shape.axis[0] * x - shape.axis[1] * y) / layout.scale,
+                    shape.center[1] + (shape.axis[1] * x + shape.axis[0] * y) / layout.scale,
+                ],
+            ),
+            uv: [x, y],
+            color,
+            shape: [shape.half[0], shape.half[1], shape.radius, shape.thickness],
         };
         let [a, b, c, d] = [
-            vertex(-1., -1.),
-            vertex(1., -1.),
-            vertex(1., 1.),
-            vertex(-1., 1.),
+            vertex(from[0], from[1]),
+            vertex(to[0], from[1]),
+            vertex(to[0], to[1]),
+            vertex(from[0], to[1]),
         ];
         self.vertices.extend([a, b, c, a, c, d]);
     }
@@ -585,6 +612,35 @@ struct Label<'a> {
     align: Align,
     font: Font,
     edit: Option<EditMark>,
+}
+
+/// The part of a shadow that an opaque card drawn right after it hides, in the shadow's device-pixel
+/// space. Skipping it changes no pixel: the card covers the whole hole.
+fn covered_hole(next: Option<&Paint>, center: [f32; 2], scale: f32) -> Option<[f32; 4]> {
+    let Some(Paint::Surface {
+        rect,
+        sprite: Sprite::Card,
+        fill,
+        stroke,
+    }) = next
+    else {
+        return None;
+    };
+    let radius = RADIUS_CARD * scale;
+    if fill[3] != 255 || stroke[3] != 255 || radius < 2. {
+        return None;
+    }
+    // Stay inside the rounded corners and clear of the antialiased edge.
+    let cover = pixel_rect(*rect, scale).inset((radius + 1.) / scale);
+    if cover.width <= 0. || cover.height <= 0. {
+        return None;
+    }
+    Some([
+        (cover.x - center[0]) * scale,
+        (cover.y - center[1]) * scale,
+        (cover.right() - center[0]) * scale,
+        (cover.bottom() - center[1]) * scale,
+    ])
 }
 
 /// Snap opposite edges together and keep thin rules at least one device pixel wide.

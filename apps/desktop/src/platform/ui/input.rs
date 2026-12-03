@@ -188,7 +188,7 @@ impl ViewportWindow {
     pub(in crate::platform) fn ui_hit(&self) -> Option<Hit> {
         let layout = self.ui_layout(Instant::now())?;
         let point = layout.logical_point(self.pointer?);
-        self.ui_frame(&layout).hit(point)
+        self.ui_hit_frame(&layout).hit(point)
     }
 
     pub(in crate::platform) fn playfield_pointer(
@@ -504,7 +504,7 @@ impl ViewportWindow {
                 self.commit_field();
             }
             self.ui.keyboard_focus = self
-                .ui_frame(&layout)
+                .ui_hit_frame(&layout)
                 .next_focus(current, self.modifiers.shift_key());
         } else if self.ui.focus.is_none()
             && let Some(action) = self.ui.keyboard_focus

@@ -469,7 +469,7 @@ impl ViewportWindow {
             return;
         };
         if self
-            .playfield_pointer(&layout, &self.ui_frame(&layout))
+            .playfield_pointer(&layout, &self.ui_hit_frame(&layout))
             .is_none()
         {
             return;
@@ -494,7 +494,7 @@ impl ViewportWindow {
         let Some(viewport) = layout.viewport() else {
             return Pointer::default();
         };
-        let pointer = self.playfield_pointer(&layout, &self.ui_frame(&layout));
+        let pointer = self.playfield_pointer(&layout, &self.ui_hit_frame(&layout));
         self.configure_edit_cursor();
         let preview = self.chart.preview();
         let frame = self.playfield.prepare_preview(viewport, pointer, preview);
