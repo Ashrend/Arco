@@ -458,6 +458,14 @@ impl ViewportWindow {
             self.chart.show_grid = !self.chart.show_grid;
             return Ok(());
         }
+        if self.scripts.tool_info(&invocation.id).is_some() {
+            self.run_lua_tool(
+                &invocation.id,
+                &invocation.args,
+                arcade_script::ExecutionMode::Commit,
+            )?;
+            return Ok(());
+        }
         let outcome = {
             let current_time = self.chart.time();
             let grid_enabled = self.chart.show_grid;

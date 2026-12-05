@@ -71,6 +71,39 @@ impl ViewportWindow {
                 self.reload_skin()?;
                 Ok("皮肤已重载".into())
             }
+            "scripts-reload" => {
+                let count = self.reload_scripts()?;
+                Ok(format!("已重载 {count} 个 Lua 脚本工具"))
+            }
+            "lua" | "lua-preview" => {
+                let mode = if name == "lua-preview" {
+                    arcade_script::ExecutionMode::Preview
+                } else {
+                    arcade_script::ExecutionMode::Commit
+                };
+                let (target, tail) = split(value);
+                if target.is_empty() {
+                    return Err(invalid("用法: lua <工具ID或名称> [参数=值 ...]"));
+                }
+                let tool = self
+                    .scripts
+                    .tools()
+                    .into_iter()
+                    .find(|t| t.id.as_str() == target || t.name == target)
+                    .ok_or_else(|| invalid("未找到指定的 Lua 脚本工具"))?;
+                let mut args = arcade_editor::CommandArgs::new();
+                for token in tail.split_whitespace() {
+                    if let Some((k, v)) = token.split_once('=') {
+                        args.insert(
+                            k.to_owned(),
+                            arcade_editor::ParamValue::String(v.to_owned()),
+                        );
+                    }
+                }
+                self.run_lua_tool(&tool.id, &args, mode)?;
+                self.chart.refresh_timeline();
+                Ok(format!("已执行脚本 · {}", tool.name))
+            }
             command if command.starts_with("obs-") => {
                 self.obs.command(command, value, &mut self.chart)
             }

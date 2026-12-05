@@ -15,9 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_editor::{CommandRegistry, Pointer, RadialMenuModel};
+use arcade_editor::{CommandArgs, CommandId, CommandRegistry, Pointer, RadialMenuModel};
 use arcade_playback::Step;
 use arcade_presentation::{playfield::Playfield, ui::Panel};
+use arcade_script::{ExecutionMode, ScriptHost};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -60,6 +61,7 @@ struct ViewportWindow {
     chart: ChartView,
     commands: CommandRegistry,
     radial_menu: RadialMenuModel,
+    scripts: ScriptHost,
     modifiers: ModifiersState,
     show_wall: bool,
     confirm_close: bool,
@@ -333,6 +335,7 @@ impl ViewportWindow {
             chart,
             commands: CommandRegistry::with_builtins(),
             radial_menu: RadialMenuModel::arcade_plus_default(),
+            scripts: ScriptHost::new()?,
             modifiers: ModifiersState::empty(),
             show_wall: false,
             confirm_close: false,
@@ -348,6 +351,7 @@ impl ViewportWindow {
             close_after_obs: false,
         };
         viewport.reload_skin()?;
+        let _ = viewport.reload_scripts();
         viewport.playfield.grid_x =
             arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
         viewport.playfield.grid_y =
@@ -422,6 +426,7 @@ impl ViewportWindow {
         if let Err(error) = self.reload_skin() {
             self.announce(format!("皮肤读取失败 · {error}"));
         }
+        let _ = self.reload_scripts();
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop) {
@@ -465,6 +470,106 @@ impl ViewportWindow {
         Ok(())
     }
 
+    fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {
+        let mut host = ScriptHost::new()?;
+        let mut dirs = Vec::new();
+        if let Some(config_dir) = self.preferences_path.parent() {
+            dirs.push(config_dir.join("ExternalTools"));
+        }
+        if let Some(project_root) = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .map(|project| project.root().to_path_buf())
+        {
+            dirs.push(project_root.join("ExternalTools"));
+        }
+        for dir in dirs {
+            let report = host.load_directory(&dir);
+            for (path, err) in report.errors {
+                self.write_runtime_log(&format!("脚本加载失败 {} · {err}", path.display()));
+            }
+        }
+        let count = host.tools().len();
+        host.sync_to_menu(&mut self.radial_menu);
+        self.scripts = host;
+        Ok(count)
+    }
+
+    fn run_lua_tool(
+        &mut self,
+        id: &CommandId,
+        args: &CommandArgs,
+        mode: ExecutionMode,
+    ) -> Result<(), Box<dyn Error>> {
+        let current_time = self.chart.time();
+        let grid_density = self.chart.grid_density;
+        let base_bpm = self.chart.base_bpm();
+        let velocity = self.preferences.velocity;
+        let is_playing = self.chart.is_playing();
+        let outcome = self.scripts.run_tool(
+            id,
+            &mut self.chart.editor,
+            args,
+            current_time,
+            grid_density,
+            base_bpm,
+            velocity,
+            is_playing,
+            mode,
+        )?;
+        self.apply_script_outcome(outcome);
+        Ok(())
+    }
+
+    fn finish_script_prompt(&mut self, completed: arcade_editor::CompletedPrompt) {
+        let current_time = self.chart.time();
+        let grid_density = self.chart.grid_density;
+        let base_bpm = self.chart.base_bpm();
+        let velocity = self.preferences.velocity;
+        let is_playing = self.chart.is_playing();
+        match self.scripts.complete_prompt(
+            &completed,
+            &mut self.chart.editor,
+            current_time,
+            grid_density,
+            base_bpm,
+            velocity,
+            is_playing,
+            ExecutionMode::Commit,
+        ) {
+            Ok(outcome) => {
+                self.chart.refresh_timeline();
+                self.apply_script_outcome(outcome);
+            }
+            Err(error) => self.announce(error.to_string()),
+        }
+    }
+
+    fn apply_script_outcome(&mut self, outcome: arcade_script::ScriptExecutionOutcome) {
+        for line in outcome.logs {
+            self.write_runtime_log(&format!("[Lua] {line}"));
+        }
+        if let Some(toast) = outcome.toasts.last() {
+            self.announce(toast.text.clone());
+        } else if outcome.prompt_started {
+            if let Some(step) = self
+                .chart
+                .editor
+                .active_prompt()
+                .and_then(|p| p.current_step())
+            {
+                self.announce(format!("交互采点 · {}", step.label));
+            }
+        } else if let Some(proposal) = outcome.proposal {
+            self.announce(format!(
+                "脚本预览已就绪 · {}（右键可接受或拒绝）",
+                proposal.label
+            ));
+        }
+    }
+
     fn click(&mut self) {
         if self.chart.is_playing() || self.chart.document.is_none() {
             return;
@@ -481,6 +586,9 @@ impl ViewportWindow {
         let pointer = self.pointer_target();
         let modifiers = self.selection_modifiers();
         self.chart.click(pointer, modifiers);
+        if let Some(completed) = self.chart.editor.take_completed_prompt() {
+            self.finish_script_prompt(completed);
+        }
         self.update_pointer_draft();
     }
 
