@@ -1,11 +1,12 @@
-use arcade_chart::ArcCurve;
-use arcade_editor::{NoteAction, Tool};
+use arcade_editor::{
+    CommandInvocation, CommandReadContext, NoteAction, ParamValue, RadialMenuModel,
+    ResolvedMenuItem, Tool, parse_curve,
+};
 use arcade_presentation::ui::{Action, Align, Frame, Layout, Rect, Sprite};
 
 use crate::platform::{
     ViewportWindow,
-    edit_panel::action_label,
-    ui::{MENU_FADE, MarkingMenu, MarkingPage},
+    ui::{MENU_FADE, MarkingMenu},
 };
 
 impl ViewportWindow {
@@ -45,67 +46,58 @@ impl ViewportWindow {
             frame.tint(rect, Sprite::Control, color);
             let mut ink = frame.colors.text;
             ink[3] = alpha;
-            frame.text(rect, label, 26., ink, Align::Center);
+            frame.text(rect, &label, 26., ink, Align::Center);
             frame.region(rect, action);
         }
+    }
+
+    pub(in crate::platform::ui) fn resolve_marking_items(
+        &self,
+        menu: MarkingMenu,
+    ) -> Vec<ResolvedMenuItem> {
+        let ctx = CommandReadContext {
+            editor: &self.chart.editor,
+            grid_enabled: self.chart.show_grid,
+            grid_density: self.chart.grid_density,
+        };
+        let page_id = menu.page.page_id(&self.ui.dynamic_menu_pages);
+        self.radial_menu.resolve(page_id, &ctx, &self.commands)
+    }
+
+    pub(in crate::platform::ui) fn resolved_menu_item_for_action(
+        &self,
+        menu: MarkingMenu,
+        action: Action,
+    ) -> Option<ResolvedMenuItem> {
+        let items = self.resolve_marking_items(menu);
+        items
+            .into_iter()
+            .enumerate()
+            .find(|(index, item)| menu_item_action(*index, item) == action)
+            .map(|(_, item)| item)
+    }
+
+    pub(in crate::platform::ui) fn menu_has_submenu(
+        &self,
+        menu: MarkingMenu,
+        action: Action,
+    ) -> bool {
+        self.resolved_menu_item_for_action(menu, action)
+            .is_some_and(|item| item.submenu.is_some())
     }
 
     pub(in crate::platform::ui) fn menu_choices(
         &self,
         menu: MarkingMenu,
-    ) -> Vec<(Rect, Action, &'static str)> {
-        use ArcCurve::{B, S, Si, SiSi, SiSo, So, SoSi, SoSo};
-        let editor = &self.chart.editor;
-        let actions = if editor.has_operation() {
-            vec![
-                (Action::Note(NoteAction::Cancel), "取消"),
-                (Action::ToggleGrid, "网格线"),
-            ]
-        } else {
-            match menu.page {
-                MarkingPage::Root => self.root_menu_actions(),
-                MarkingPage::Creation => {
-                    let mut actions = vec![
-                        (Action::IdleCreation, "不创建"),
-                        (Action::Create(Tool::Tap), "Tap"),
-                        (Action::Create(Tool::Hold), "Hold"),
-                        (Action::Create(Tool::Arc), "Arc ·"),
-                        (Action::Create(Tool::ArcTap), "ArcTap ·"),
-                        (Action::ToggleCreation, "退出"),
-                        (Action::ToggleGrid, "网格线"),
-                    ];
-                    if !editor.selection().is_empty() {
-                        actions.push((Action::Note(NoteAction::Delete), "删除"));
-                    }
-                    actions
-                }
-                MarkingPage::Arc => vec![
-                    (Action::ToggleArcLine, "切换虚实"),
-                    (Action::MoreArcCurves, "更多类型 ·"),
-                    (Action::ToggleArcColor, "切换颜色"),
-                    (Action::SetArcCurve(B), "B"),
-                    (Action::SetArcCurve(So), "So"),
-                    (Action::SetArcCurve(Si), "Si"),
-                    (Action::SetArcCurve(S), "S"),
-                ],
-                MarkingPage::MoreCurves => vec![
-                    (Action::SetArcCurve(SiSi), "SiSi"),
-                    (Action::SetArcCurve(SiSo), "SiSo"),
-                    (Action::SetArcCurve(SoSi), "SoSi"),
-                    (Action::SetArcCurve(SoSo), "SoSo"),
-                ],
-                MarkingPage::ArcTap => vec![
-                    (Action::SetArcTapStandalone(false), "加在 Arc 上"),
-                    (Action::SetArcTapStandalone(true), "单独创建"),
-                ],
-            }
-        };
-        let count = actions.len();
+    ) -> Vec<(Rect, Action, String)> {
+        let items = self.resolve_marking_items(menu);
+        let count = items.len();
         let positions = if count > 4 { count + count % 2 } else { count };
-        actions
+        items
             .into_iter()
             .enumerate()
-            .map(|(i, (action, label))| {
+            .map(|(i, item)| {
+                let action = menu_item_action(i, &item);
                 let degrees =
                     (if count > 4 { 180. } else { 0. }) + 360. * i as f32 / positions as f32;
                 let angle = menu_degrees(degrees).to_radians();
@@ -114,7 +106,8 @@ impl ViewportWindow {
                 let rise = 50. + 12. * positions.max(3) as f32;
                 let radius = span * rise / (rise * cos).hypot(span * sin);
                 let center = [menu.origin[0] + cos * radius, menu.origin[1] - sin * radius];
-                let width = label
+                let width = item
+                    .label
                     .chars()
                     .map(|ch| if ch.is_ascii() { 17. } else { 30. })
                     .sum::<f32>()
@@ -128,32 +121,59 @@ impl ViewportWindow {
                         size[1],
                     ),
                     action,
-                    label,
+                    item.label,
                 )
             })
             .collect()
     }
+}
 
-    fn root_menu_actions(&self) -> Vec<(Action, &'static str)> {
-        use NoteAction::*;
-        let valid = self.chart.editor.note_actions(self.chart.show_grid);
-        let allowed = |action| {
-            valid
-                .contains(&action)
-                .then(|| (Action::Note(action), action_label(action)))
-        };
-        [
-            allowed(Copy),
-            allowed(Cut),
-            Some((Action::ToggleGrid, "网格线")),
-            allowed(Delete),
-            allowed(SnapTiming),
-            allowed(Mirror),
-            Some((Action::CreateMenu, "点立得")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+fn menu_item_action(index: usize, item: &ResolvedMenuItem) -> Action {
+    if item.command.is_none() && item.submenu.as_deref() == Some(RadialMenuModel::PAGE_MORE_CURVES)
+    {
+        return Action::MoreArcCurves;
+    }
+    if let Some(invocation) = &item.command
+        && let Some(action) = builtin_command_action(invocation)
+    {
+        return action;
+    }
+    Action::DynamicMenuItem(index as u16)
+}
+
+fn builtin_command_action(invocation: &CommandInvocation) -> Option<Action> {
+    match invocation.id.as_str() {
+        "edit.cancel" => Some(Action::Note(NoteAction::Cancel)),
+        "edit.copy" => Some(Action::Note(NoteAction::Copy)),
+        "edit.cut" => Some(Action::Note(NoteAction::Cut)),
+        "edit.delete" => Some(Action::Note(NoteAction::Delete)),
+        "edit.snap_timing" => Some(Action::Note(NoteAction::SnapTiming)),
+        "edit.mirror" => Some(Action::Note(NoteAction::Mirror)),
+        "view.toggle_grid" => Some(Action::ToggleGrid),
+        "tool.enable_creation" => Some(Action::CreateMenu),
+        "tool.toggle_creation" => Some(Action::ToggleCreation),
+        "tool.select_mode" => match invocation.args.get("tool").and_then(ParamValue::as_str) {
+            Some("select") => Some(Action::IdleCreation),
+            Some("tap") => Some(Action::Create(Tool::Tap)),
+            Some("hold") => Some(Action::Create(Tool::Hold)),
+            Some("arc") => Some(Action::Create(Tool::Arc)),
+            Some("arctap") => Some(Action::Create(Tool::ArcTap)),
+            _ => None,
+        },
+        "tool.arc.toggle_line" => Some(Action::ToggleArcLine),
+        "tool.arc.toggle_color" => Some(Action::ToggleArcColor),
+        "tool.arc.set_curve" => invocation
+            .args
+            .get("curve")
+            .and_then(ParamValue::as_str)
+            .and_then(parse_curve)
+            .map(Action::SetArcCurve),
+        "tool.arctap.set_standalone" => invocation
+            .args
+            .get("standalone")
+            .and_then(ParamValue::as_bool)
+            .map(Action::SetArcTapStandalone),
+        _ => None,
     }
 }
 

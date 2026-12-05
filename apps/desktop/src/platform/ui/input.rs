@@ -268,9 +268,9 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn ui_motion(&mut self) {
         self.drag_ui_slider();
-        if self.ui.menu.is_some_and(|menu| !menu.pinned)
+        if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned)
             && let Some(action) = self.ui_hit().and_then(|hit| hit.action)
-            && MarkingPage::for_action(action).is_some()
+            && self.menu_has_submenu(menu, action)
         {
             if self
                 .ui
@@ -374,10 +374,11 @@ impl ViewportWindow {
             }
         } else if self.ui.menu.is_some_and(|menu| !menu.pinned) {
             let action = self.ui_hit().and_then(|hit| hit.action);
-            self.ui.menu = None;
             self.ui.menu_hover = None;
             if let Some(action) = action {
                 self.apply_ui_action(action);
+            } else {
+                self.ui.menu = None;
             }
         }
         self.window.request_redraw();

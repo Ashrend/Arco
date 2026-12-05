@@ -51,6 +51,7 @@ pub(super) struct UiState {
     skin_page: usize,
     menu: Option<MarkingMenu>,
     menu_hover: Option<(Action, Instant)>,
+    dynamic_menu_pages: Vec<String>,
     shutter: Option<Shutter>,
     confirm_group: Option<arcade_chart::TimingGroupId>,
     exit: bool,
@@ -75,22 +76,48 @@ struct MarkingMenu {
     joints: [Option<[f32; 2]>; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MarkingPage {
     Root,
     Creation,
     Arc,
     MoreCurves,
     ArcTap,
+    Dynamic(u16),
 }
 
 impl MarkingPage {
-    fn for_action(action: Action) -> Option<Self> {
-        match action {
-            Action::Create(arcade_editor::Tool::Arc) => Some(Self::Arc),
-            Action::MoreArcCurves => Some(Self::MoreCurves),
-            Action::Create(arcade_editor::Tool::ArcTap) => Some(Self::ArcTap),
-            _ => None,
+    pub(super) fn page_id(self, dynamic: &[String]) -> &str {
+        use arcade_editor::RadialMenuModel;
+        match self {
+            Self::Root => RadialMenuModel::PAGE_ROOT,
+            Self::Creation => RadialMenuModel::PAGE_CREATION,
+            Self::Arc => RadialMenuModel::PAGE_ARC,
+            Self::MoreCurves => RadialMenuModel::PAGE_MORE_CURVES,
+            Self::ArcTap => RadialMenuModel::PAGE_ARCTAP,
+            Self::Dynamic(index) => dynamic
+                .get(usize::from(index))
+                .map_or(RadialMenuModel::PAGE_ROOT, String::as_str),
+        }
+    }
+
+    fn from_page_id(id: &str, dynamic: &mut Vec<String>) -> Self {
+        use arcade_editor::RadialMenuModel;
+        match id {
+            RadialMenuModel::PAGE_ROOT => Self::Root,
+            RadialMenuModel::PAGE_CREATION => Self::Creation,
+            RadialMenuModel::PAGE_ARC => Self::Arc,
+            RadialMenuModel::PAGE_MORE_CURVES => Self::MoreCurves,
+            RadialMenuModel::PAGE_ARCTAP => Self::ArcTap,
+            other => {
+                if let Some(pos) = dynamic.iter().position(|entry| entry == other) {
+                    Self::Dynamic(pos as u16)
+                } else {
+                    let pos = dynamic.len() as u16;
+                    dynamic.push(other.to_owned());
+                    Self::Dynamic(pos)
+                }
+            }
         }
     }
 }
@@ -445,18 +472,24 @@ impl ViewportWindow {
     }
 
     fn enter_marking_submenu(&mut self, action: Action, now: Instant) -> bool {
-        let (Some(mut menu), Some(page), Some(pointer), Some(layout)) = (
-            self.ui.menu,
-            MarkingPage::for_action(action),
-            self.pointer,
-            self.ui_layout(now),
-        ) else {
+        let (Some(mut menu), Some(pointer), Some(layout)) =
+            (self.ui.menu, self.pointer, self.ui_layout(now))
+        else {
             return false;
         };
-        if let Err(error) = self.execute_ui_action(action) {
+        let Some(item) = self.resolved_menu_item_for_action(menu, action) else {
+            return false;
+        };
+        let Some(submenu_id) = item.submenu else {
+            return false;
+        };
+        if let Some(invocation) = item.command
+            && let Err(error) = self.execute_engine_command(&invocation)
+        {
             self.announce(error.to_string());
             return false;
         }
+        let page = MarkingPage::from_page_id(&submenu_id, &mut self.ui.dynamic_menu_pages);
         if let Some(joint) = menu.joints.iter_mut().find(|joint| joint.is_none()) {
             *joint = Some(menu.origin);
         }

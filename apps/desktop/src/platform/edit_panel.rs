@@ -1,21 +1,7 @@
 use arcade_chart::{ArcCurve, ChartTimeMs, GroundLane};
-use arcade_editor::{EditError, NoteAction, Property, PropertyField};
+use arcade_editor::{EditError, Property, PropertyField};
 
 use super::chart_view::ChartView;
-
-pub(super) fn action_label(action: NoteAction) -> &'static str {
-    use NoteAction::*;
-    match action {
-        Copy => "复制",
-        Cut => "剪切",
-        Delete => "删除",
-        Mirror => "镜像",
-        SnapTiming => "时间对齐",
-        SelectParent => "选择父 Arc",
-        SeparateArcTaps => "拆分 ArcTap",
-        Cancel => "取消当前操作",
-    }
-}
 
 const CURVES: [(&str, ArcCurve); 8] = [
     ("s", ArcCurve::S),

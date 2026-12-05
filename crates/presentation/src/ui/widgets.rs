@@ -407,6 +407,7 @@ pub enum Action {
     SetArcTapStandalone(bool),
     IdleCreation,
     ToggleCreation,
+    DynamicMenuItem(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

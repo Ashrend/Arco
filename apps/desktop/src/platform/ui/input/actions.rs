@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use arcade_chart::Timing;
-use arcade_editor::{Property, PropertyField};
+use arcade_editor::{CommandExecContext, CommandInvocation, Property, PropertyField};
 use arcade_presentation::ui::{Action, Panel};
 
 use super::{ViewportWindow, is_dropdown};
@@ -20,11 +20,23 @@ impl ViewportWindow {
         {
             return;
         }
+        let dynamic_invocation =
+            if let (Some(menu), Action::DynamicMenuItem(_)) = (self.ui.menu, action) {
+                self.resolved_menu_item_for_action(menu, action)
+                    .and_then(|item| item.command)
+            } else {
+                None
+            };
         self.ui.menu = None;
         if self.ui.dropdown.is_some() && !is_dropdown(action) {
             self.ui.dropdown = None;
         }
-        match self.execute_ui_action(action) {
+        let result = if let Some(invocation) = dynamic_invocation {
+            self.execute_engine_command(&invocation)
+        } else {
+            self.execute_ui_action(action)
+        };
+        match result {
             Ok(()) => self.chart.refresh_timeline(),
             Err(error) if error.is::<arcade_aff::DecodeError>() => {
                 self.show_load_error(error.as_ref())
@@ -374,7 +386,7 @@ impl ViewportWindow {
                     self.chart.editor.toggle_creation();
                 }
             }
-            Action::MoreArcCurves => {}
+            Action::MoreArcCurves | Action::DynamicMenuItem(_) => {}
             Action::Seek
             | Action::Flow
             | Action::VolumeSlider(_)
@@ -434,6 +446,34 @@ impl ViewportWindow {
         }
         if self.obs.is_recording() {
             return Err(invalid("请先停止 OBS 快速录制"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::platform::ui) fn execute_engine_command(
+        &mut self,
+        invocation: &CommandInvocation,
+    ) -> ProjectResult<()> {
+        if invocation.id.as_str() == "view.toggle_grid" {
+            self.chart.show_grid = !self.chart.show_grid;
+            return Ok(());
+        }
+        let outcome = {
+            let current_time = self.chart.time();
+            let grid_enabled = self.chart.show_grid;
+            let grid_density = self.chart.grid_density;
+            let (editor, timeline) = self.chart.editor_and_timeline();
+            let mut ctx = CommandExecContext {
+                editor,
+                timeline: Some(timeline),
+                grid_enabled,
+                grid_density,
+                current_time,
+            };
+            self.commands.execute(invocation, &mut ctx)?
+        };
+        if let Some(message) = outcome.message {
+            self.announce(message);
         }
         Ok(())
     }

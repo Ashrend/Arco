@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_editor::Pointer;
+use arcade_editor::{CommandRegistry, Pointer, RadialMenuModel};
 use arcade_playback::Step;
 use arcade_presentation::{playfield::Playfield, ui::Panel};
 use winit::{
@@ -58,6 +58,8 @@ struct ViewportWindow {
     pointer: Option<[f64; 2]>,
     contact: Option<touch::Contact>,
     chart: ChartView,
+    commands: CommandRegistry,
+    radial_menu: RadialMenuModel,
     modifiers: ModifiersState,
     show_wall: bool,
     confirm_close: bool,
@@ -329,6 +331,8 @@ impl ViewportWindow {
             pointer: None,
             contact: None,
             chart,
+            commands: CommandRegistry::with_builtins(),
+            radial_menu: RadialMenuModel::arcade_plus_default(),
             modifiers: ModifiersState::empty(),
             show_wall: false,
             confirm_close: false,

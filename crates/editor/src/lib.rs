@@ -1,7 +1,10 @@
 mod actions;
 mod batch;
+mod commands;
 mod draft;
 mod engine;
+mod menu;
+mod prompt;
 mod properties;
 mod timing;
 
@@ -14,12 +17,19 @@ use arcade_chart::{
 };
 use batch::Transfer;
 pub use batch::{EditError, TransferMode};
+pub use commands::{
+    Availability, CommandArgs, CommandCategory, CommandDescriptor, CommandExecContext,
+    CommandHandler, CommandId, CommandInvocation, CommandOutcome, CommandReadContext,
+    CommandRegistry, ParamSpec, ParamType, ParamValue, TargetSelector, parse_curve,
+};
 use draft::{ArcStep, Draft, Reselect, standalone};
 pub use engine::{
     ChangeSet, ChartOp, ChartQuery, ChartSummary, DocumentEngine, DryRunReport, EditOrigin,
     EngineError, EngineErrorKind, EventPatch, HistoryEntry, NoteFilter, ProposalSummary,
     QueriedEvent, StagingOverlay, StagingSource, Transaction,
 };
+pub use menu::{MenuCondition, MenuNode, RadialMenuModel, ResolvedMenuItem};
+pub use prompt::{CompletedPrompt, InteractivePrompt, PromptKind, PromptStep, PromptValue};
 pub use properties::{Property, PropertyField, PropertyState};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -87,6 +97,8 @@ pub struct Editor {
     draft: Option<Draft>,
     ghost: Option<DraftNote>,
     transfer: Option<Transfer>,
+    prompt: Option<InteractivePrompt>,
+    completed_prompt: Option<CompletedPrompt>,
     group: Option<TimingGroupId>,
     tool: Tool,
     enabled: bool,
@@ -105,6 +117,8 @@ impl Editor {
             draft: None,
             ghost: None,
             transfer: None,
+            prompt: None,
+            completed_prompt: None,
             group: None,
             tool: Tool::Select,
             enabled: false,
@@ -215,8 +229,37 @@ impl Editor {
         !self.has_operation() && self.engine.can_redo()
     }
 
+    pub fn begin_prompt(
+        &mut self,
+        command_id: CommandId,
+        steps: Vec<PromptStep>,
+        fallback_time: Option<ChartTimeMs>,
+    ) -> Result<(), EngineError> {
+        if self.has_operation() {
+            return Err(EditError::OperationInProgress.into());
+        }
+        let prompt =
+            InteractivePrompt::new(command_id, self.selection.clone(), steps, fallback_time)
+                .ok_or_else(|| {
+                    EngineError::new(EngineErrorKind::InvalidValue, "交互采点步骤不能为空")
+                })?;
+        self.prompt = Some(prompt);
+        self.completed_prompt = None;
+        self.range_anchor = None;
+        self.ghost = None;
+        Ok(())
+    }
+
+    pub fn active_prompt(&self) -> Option<&InteractivePrompt> {
+        self.prompt.as_ref()
+    }
+
+    pub fn take_completed_prompt(&mut self) -> Option<CompletedPrompt> {
+        self.completed_prompt.take()
+    }
+
     pub fn has_operation(&self) -> bool {
-        self.draft.is_some() || self.transfer.is_some()
+        self.draft.is_some() || self.transfer.is_some() || self.prompt.is_some()
     }
 
     pub fn group(&self) -> Option<TimingGroupId> {
@@ -258,10 +301,16 @@ impl Editor {
     }
 
     pub fn wall_time(&self) -> Option<ChartTimeMs> {
+        if let Some(prompt) = &self.prompt {
+            return prompt.wall_time();
+        }
         self.draft.as_ref()?.wall_time()
     }
 
     pub fn shows_track_cursor(&self) -> bool {
+        if let Some(prompt) = &self.prompt {
+            return prompt.shows_track_cursor();
+        }
         self.wall_time().is_none() && (self.enabled || self.has_operation())
     }
 
@@ -285,6 +334,14 @@ impl Editor {
         }
         if let Some(draft) = &self.draft {
             return draft.status();
+        }
+        if let Some(prompt) = &self.prompt {
+            return match prompt.current_step().map(|step| &step.kind) {
+                Some(PromptKind::Timing) => "选取交互时刻",
+                Some(PromptKind::Position { .. }) => "选取交互空间坐标",
+                Some(PromptKind::Note) => "选取交互音符",
+                None => "交互采点",
+            };
         }
         if let Some(staging) = self.engine.staging() {
             return match staging.source {
@@ -420,6 +477,10 @@ impl Editor {
     pub fn cancel(&mut self) -> bool {
         self.ghost = None;
         self.range_anchor = None;
+        if self.prompt.take().is_some() {
+            self.completed_prompt = None;
+            return true;
+        }
         if self.transfer.take().is_some() {
             return true;
         }
@@ -471,6 +532,14 @@ impl Editor {
 
     pub fn click(&mut self, pointer: Pointer, modifiers: SelectionModifiers) {
         let pointer = pointer.for_chart();
+        if let Some(mut prompt) = self.prompt.take() {
+            if let Some(completed) = prompt.accept_click(pointer) {
+                self.completed_prompt = Some(completed);
+            } else {
+                self.prompt = Some(prompt);
+            }
+            return;
+        }
         if self.transfer.is_some() {
             if let Some(point) = pointer.ground {
                 self.confirm_transfer(point.time, modifiers.multiple);
