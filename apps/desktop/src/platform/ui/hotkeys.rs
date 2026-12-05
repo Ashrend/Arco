@@ -268,7 +268,7 @@ impl ViewportWindow {
             let key = Rect::new(rect.x + 386., y + 7., 278., 31.);
             match item {
                 HotkeyRow::Heading(title) => frame.text(
-                    Rect::new(rect.x + 82., y, 620., 45.),
+                    Rect::new(label.x, y, key.right() - label.x, label.height),
                     title,
                     30.,
                     ink,

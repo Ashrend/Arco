@@ -10,8 +10,9 @@ use super::super::ImageJob;
 
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
+const HEIGHT: u32 = 3072;
 const GLYPH_ROW: u32 = 1600;
-const THUMBNAIL_ROW: u32 = SIZE - 112;
+const THUMBNAIL_ROW: u32 = HEIGHT - 112;
 const THUMBNAIL_SIZE: [u32; 2] = [144, 108];
 const THUMBNAIL_SLOTS: usize = 4;
 const COVER_SIZE: u32 = 128;
@@ -38,17 +39,21 @@ pub struct Tile {
 
 impl Tile {
     pub fn uv(self) -> [f32; 4] {
-        let size = SIZE as f32;
         [
-            (self.x as f32 + 0.5) / size,
-            (self.y as f32 + 0.5) / size,
-            ((self.x + self.width) as f32 - 0.5) / size,
-            ((self.y + self.height) as f32 - 0.5) / size,
+            (self.x as f32 + 0.5) / SIZE as f32,
+            (self.y as f32 + 0.5) / HEIGHT as f32,
+            ((self.x + self.width) as f32 - 0.5) / SIZE as f32,
+            ((self.y + self.height) as f32 - 0.5) / HEIGHT as f32,
         ]
     }
 
     pub fn edges(self) -> [f32; 4] {
-        [self.x, self.y, self.x + self.width, self.y + self.height].map(|v| v as f32 / SIZE as f32)
+        [
+            self.x as f32 / SIZE as f32,
+            self.y as f32 / HEIGHT as f32,
+            (self.x + self.width) as f32 / SIZE as f32,
+            (self.y + self.height) as f32 / HEIGHT as f32,
+        ]
     }
     pub fn segment(self, x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
@@ -93,7 +98,7 @@ impl Atlas {
             label: Some("Editor UI atlas"),
             size: gpu::Extent3d {
                 width: SIZE,
-                height: SIZE,
+                height: HEIGHT,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -220,7 +225,7 @@ impl Atlas {
         Some(available.map_or(self.images[sprite as usize], |i| tiles[i]))
     }
     pub fn begin_frame(&mut self, locale: arcade_presentation::ui::FontLocale) {
-        if self.locale != locale || self.shelf.y >= THUMBNAIL_ROW - 145 {
+        if self.locale != locale || self.shelf.y + self.shelf.height >= THUMBNAIL_ROW - 360 {
             self.locale = locale;
             self.glyphs.clear();
             self.desktop_glyphs.clear();
@@ -298,8 +303,12 @@ impl Atlas {
     }
 
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
-        let preferred = usize::from(face == Font::Score);
-        let index = self.fonts[preferred].lookup_glyph_index(character);
+        let preferred = self.skin_face(face);
+        let index = if face.is_desktop() {
+            0
+        } else {
+            self.fonts[preferred].lookup_glyph_index(character)
+        };
         if face.is_desktop() || index == 0 {
             let semibold = face == Font::Semibold;
             if let Some(glyph) = self.desktop_glyphs.get(&(character, size, semibold)) {
@@ -313,16 +322,31 @@ impl Atlas {
                 .insert((character, size, semibold), glyph);
             return glyph;
         }
-        let face = preferred;
-        let key = (face, index, size);
+        let key = (preferred, index, size);
         if let Some(glyph) = self.glyphs.get(&key) {
             return *glyph;
         }
-        let (metrics, coverage) = self.fonts[face].rasterize_indexed(index, f32::from(size));
+        let (metrics, coverage) = self.fonts[preferred].rasterize_indexed(index, f32::from(size));
+        let (metrics, coverage) = super::text::trim_ink(metrics, coverage);
         let glyph = self.upload_glyph(queue, metrics, coverage);
         self.glyphs.insert(key, glyph);
         glyph
     }
+
+    pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
+        if !face.is_desktop()
+            && let Some(metrics) =
+                self.fonts[self.skin_face(face)].horizontal_line_metrics(f32::from(size))
+        {
+            return [-metrics.ascent, -metrics.descent];
+        }
+        self.desktop_fonts.line_bounds(self.locale, size)
+    }
+
+    fn skin_face(&self, face: Font) -> usize {
+        usize::from(face == Font::Score)
+    }
+
     fn upload_glyph(&mut self, queue: &gpu::Queue, metrics: Metrics, coverage: Vec<u8>) -> Glyph {
         let tile = if coverage.is_empty() {
             None
@@ -331,13 +355,47 @@ impl Atlas {
                 .alloc(metrics.width as u32, metrics.height as u32)
         };
         if let Some(tile) = tile {
-            let rgba: Vec<u8> = coverage
-                .iter()
-                .flat_map(|&alpha| [255, 255, 255, alpha])
-                .collect();
-            upload(queue, &self.texture, tile, &rgba);
+            // The shelf leaves one texel on each side. Rewrite it on every allocation,
+            // including after a cache reset, so linear filtering always sees white RGB.
+            let padded = Tile {
+                x: tile.x - 1,
+                y: tile.y - 1,
+                width: tile.width + 2,
+                height: tile.height + 2,
+            };
+            let rgba = glyph_pixels(tile.width as usize, tile.height as usize, &coverage);
+            upload(queue, &self.texture, padded, &rgba);
         }
         Glyph { metrics, tile }
+    }
+}
+
+fn glyph_pixels(width: usize, height: usize, coverage: &[u8]) -> Vec<u8> {
+    let stride = width + 2;
+    let mut rgba = vec![[255, 255, 255, 0]; stride * (height + 2)];
+    for (row, alpha) in rgba
+        .chunks_exact_mut(stride)
+        .skip(1)
+        .zip(coverage.chunks_exact(width))
+    {
+        for (pixel, &alpha) in row[1..width + 1].iter_mut().zip(alpha) {
+            pixel[3] = alpha;
+        }
+    }
+    rgba.into_flattened()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glyph_pixels;
+
+    #[test]
+    fn glyph_padding_retains_white_rgb_for_bilinear_sampling() {
+        let pixels = glyph_pixels(2, 1, &[255, 93]);
+        let expected_alpha = [0, 0, 0, 0, 0, 255, 93, 0, 0, 0, 0, 0];
+        for (pixel, alpha) in pixels.chunks_exact(4).zip(expected_alpha) {
+            assert_eq!(pixel, [255, 255, 255, alpha]);
+        }
     }
 }
 

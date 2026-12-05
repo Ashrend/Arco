@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, error::Error, time::Instant};
 
 use arcade_aff::{DecodeError, Diagnostic, DiagnosticKind};
-use arcade_presentation::ui::{Action, Align, Frame, Layout, Rect};
+use arcade_presentation::ui::{Action, Align, Font, Frame, Layout, Rect};
 
 use super::{
     ViewportWindow,
@@ -33,12 +33,13 @@ impl Message {
 
     fn new(kind: Kind, title: &'static str, body: &str) -> Self {
         let mut rows = Vec::new();
+        let row_cells = if kind == Kind::Agreement { 46 } else { 50 };
         for line in body.trim_start_matches('\u{feff}').lines() {
             let mut row = String::new();
             let mut cells = 0;
             for ch in line.chars() {
                 let width = if ch.is_ascii() { 1 } else { 2 };
-                if cells + width > 50 {
+                if cells + width > row_cells {
                     rows.push(std::mem::take(&mut row));
                     cells = 0;
                 }
@@ -185,23 +186,21 @@ impl ViewportWindow {
         let visible = msg.visible(layout);
         let last = msg.max_top(layout);
         let top = msg.top.min(last);
+        let centered = msg.kind == Kind::Agreement;
+        let right_pad = if last > 0 { 33. } else { 8. };
+        let left_pad = if centered { right_pad } else { 8. };
         for (i, line) in msg.rows.iter().skip(top).take(visible).enumerate() {
-            frame.text(
-                Rect::new(
-                    rect.x + 8.,
-                    rect.y + 74. + 36. * i as f32,
-                    rect.width - 33.,
-                    36.,
-                ),
-                line,
-                30.,
-                frame.colors.text,
-                if msg.kind == Kind::Agreement {
-                    Align::Center
-                } else {
-                    Align::Left
-                },
+            let row = Rect::new(
+                rect.x + left_pad,
+                rect.y + 74. + 36. * i as f32,
+                rect.width - left_pad - right_pad,
+                36.,
             );
+            if centered {
+                frame.fitted_text(row, line, 30., frame.colors.text, Font::Regular);
+            } else {
+                frame.text(row, line, 30., frame.colors.text, Align::Left);
+            }
         }
         if last > 0 {
             frame.scrollbar(

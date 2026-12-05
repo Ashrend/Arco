@@ -111,15 +111,42 @@ impl Font {
     pub fn is_desktop(self) -> bool {
         matches!(self, Self::Regular | Self::Semibold | Self::Caption)
     }
-    pub fn physical_size(self, size: f32, scale: f32, height: f32) -> u16 {
-        let floor: f32 = match self {
-            Self::Regular | Self::Semibold => 12.,
-            Self::Caption => 10.,
-            Self::Score | Self::Skin => 1.,
-        };
-        (size * scale)
-            .round()
-            .clamp(floor.min(height * scale).max(1.), 160.) as u16
+    /// Rasterize the requested design em at the nearest whole device pixel.
+    pub fn physical_size(size: f32, scale: f32) -> u16 {
+        (size * scale).round().max(1.) as u16
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::Font;
+    use crate::ui::Layout;
+
+    #[test]
+    fn raster_size_follows_the_layout_to_the_nearest_pixel() {
+        for (window, expected) in [
+            ([640, 360], [4, 6, 9, 57]),
+            ([800, 450], [5, 8, 12, 71]),
+            ([960, 540], [6, 9, 14, 86]),
+            ([1280, 720], [8, 12, 19, 114]),
+            ([1920, 1080], [12, 18, 28, 171]),
+            ([2560, 1440], [16, 24, 37, 228]),
+            ([3840, 2160], [24, 36, 56, 342]),
+            ([1024, 768], [6, 10, 15, 91]),
+            ([450, 800], [3, 4, 7, 40]),
+        ] {
+            let layout = Layout::new(window, 0.).unwrap();
+            let design_sizes = [12., 18., 28., 171.];
+            let actual = design_sizes.map(|size| Font::physical_size(size, layout.scale));
+            assert_eq!(actual, expected, "{window:?}");
+            for (size, pixel_size) in design_sizes.into_iter().zip(actual) {
+                assert!(
+                    (f32::from(pixel_size) / layout.scale - size).abs()
+                        <= 0.5 / layout.scale + 0.001
+                );
+            }
+        }
+        assert_eq!(Font::physical_size(12., 0.01), 1);
     }
 }
 

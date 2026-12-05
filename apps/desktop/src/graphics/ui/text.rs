@@ -33,6 +33,12 @@ impl DesktopFonts {
             FontLocale::EnUs => &self.english,
         }
     }
+    pub fn line_bounds(&self, locale: FontLocale, size: u16) -> [f32; 2] {
+        let face = self.face(locale);
+        let scaled = face.as_scaled(em_scale(face, size));
+        [-scaled.ascent(), -scaled.descent()]
+    }
+
     pub fn rasterize(
         &self,
         locale: FontLocale,
@@ -46,73 +52,175 @@ impl DesktopFonts {
             face = &self.simplified;
             id = face.glyph_id(character);
         }
-        let scale = f32::from(size) * face.height_unscaled()
-            / face
-                .units_per_em()
-                .expect("bundled OpenType face has an em size");
+        let scale = em_scale(face, size);
         let scaled = face.as_scaled(scale);
-        let bold_extra = if semibold {
-            (f32::from(size) * 0.032).clamp(0.42, 1.15)
+        let radius = if semibold {
+            (f32::from(size) * 0.018).min(0.5)
         } else {
             0.
         };
         let mut metrics = Metrics {
-            advance_width: scaled.h_advance(id) + bold_extra,
+            advance_width: scaled.h_advance(id) + 2. * radius,
             ..Default::default()
         };
         // Integrate small desktop glyphs over 2x2 samples on atlas misses. The stored tile
         // retains its exact device-pixel dimensions and advance at every window scale.
-        let samples = if size <= 24 { 2usize } else { 1 };
+        let samples = if size <= 24 || semibold { 2 } else { 1 };
         let factor = samples as f32;
         let Some(outline) = face.outline_glyph(id.with_scale(scale * factor)) else {
             return (metrics, Vec::new());
         };
         let bounds = outline.px_bounds();
-        let left = (bounds.min.x / factor).floor();
+        let sample_margin = if semibold { 1. } else { 0. };
+        let left = ((bounds.min.x - sample_margin) / factor).floor();
+        let right = ((bounds.max.x + sample_margin) / factor).ceil();
         let top = (bounds.min.y / factor).floor();
         let bottom = (bounds.max.y / factor).ceil();
         metrics.xmin = left as i32;
         metrics.ymin = -(bottom as i32);
-        let base_width = ((bounds.max.x / factor).ceil() - left) as usize;
-        metrics.width = base_width + usize::from(semibold);
+        metrics.width = (right - left) as usize;
         metrics.height = (bottom - top) as usize;
+        if metrics.width == 0 || metrics.height == 0 {
+            return (metrics, Vec::new());
+        }
         let dx = (bounds.min.x - left * factor) as usize;
         let dy = (bounds.min.y - top * factor) as usize;
-        let mut sums = vec![0.; metrics.width * metrics.height];
+        let stride = metrics.width * samples;
+        let mut mask = vec![0.; stride * metrics.height * samples];
         outline.draw(|x, y, coverage| {
-            let col = (dx + x as usize) / samples;
-            let row = (dy + y as usize) / samples;
-            sums[row * metrics.width + col] += coverage;
+            let col = dx + x as usize;
+            let row = dy + y as usize;
+            mask[row * stride + col] = coverage.clamp(0., 1.);
         });
-        let norm = 1. / (factor * factor);
-        let coverage = if semibold {
-            // Subtle horizontal subpixel dilation produces a crisp Fluent 2 Semibold weight
-            // without blurring counters or shipping an extra multi-megabyte CJK weight file.
-            let weight = (f32::from(size) * 0.022).clamp(0.38, 0.68);
-            let mut out = vec![0u8; metrics.width * metrics.height];
-            for row in 0..metrics.height {
-                let mut prev = 0.0f32;
-                let base = row * metrics.width;
-                for col in 0..metrics.width {
-                    let cur = (sums[base + col] * norm).clamp(0., 1.);
-                    let strengthened = (cur + prev * weight * (1. - cur * 0.35)).clamp(0., 1.);
-                    out[base + col] = (strengthened * 255.).round() as u8;
-                    prev = cur;
+        let mut sums = vec![0.; metrics.width * metrics.height];
+        for (y, row) in mask.chunks_exact(stride).enumerate() {
+            let start = (y / samples) * metrics.width;
+            for (x, &coverage) in row.iter().enumerate() {
+                // Expand both sides equally on the supersample grid before integrating.
+                let mut ink = coverage;
+                if semibold {
+                    let left = row[x.saturating_sub(1)];
+                    let right = row[(x + 1).min(stride - 1)];
+                    ink += (ink.max(left).max(right) - ink) * radius * factor;
                 }
+                sums[start + x / samples] += ink;
             }
-            out
-        } else {
-            sums.into_iter()
-                .map(|sum| (sum * norm * 255.).round() as u8)
-                .collect()
-        };
-        (metrics, coverage)
+        }
+        let norm = 255. / (factor * factor);
+        let coverage = sums
+            .into_iter()
+            .map(|sum| (sum * norm).round() as u8)
+            .collect();
+        trim_ink(metrics, coverage)
     }
+}
+
+fn em_scale(face: &FontRef<'_>, size: u16) -> f32 {
+    // ab_glyph scales by ascender-to-descender height. Convert the same em used by fontdue.
+    f32::from(size) * face.height_unscaled()
+        / face
+            .units_per_em()
+            .expect("bundled OpenType face has an em size")
+}
+
+pub(super) fn trim_ink(mut metrics: Metrics, coverage: Vec<u8>) -> (Metrics, Vec<u8>) {
+    let width = metrics.width;
+    let height = metrics.height;
+    if width == 0 || height == 0 {
+        return (metrics, coverage);
+    }
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (y, row) in coverage.chunks_exact(width).enumerate() {
+        if let Some(first) = row.iter().position(|&alpha| alpha != 0) {
+            left = left.min(first);
+            right = right.max(row.iter().rposition(|&alpha| alpha != 0).unwrap() + 1);
+            top = top.min(y);
+            bottom = y + 1;
+        }
+    }
+    if bottom == 0 {
+        metrics.width = 0;
+        metrics.height = 0;
+        return (metrics, Vec::new());
+    }
+    if [left, top, right, bottom] == [0, 0, width, height] {
+        return (metrics, coverage);
+    }
+    metrics.xmin += left as i32;
+    metrics.ymin += (height - bottom) as i32;
+    metrics.width = right - left;
+    metrics.height = bottom - top;
+    let ink = coverage
+        .chunks_exact(width)
+        .skip(top)
+        .take(metrics.height)
+        .flat_map(|row| &row[left..right])
+        .copied()
+        .collect();
+    (metrics, ink)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semibold_expansion_preserves_stroke_centers() {
+        let fonts = DesktopFonts::load().unwrap();
+        for size in [8, 12, 16, 24, 32, 48] {
+            for (locale, c) in [(FontLocale::EnUs, 'H'), (FontLocale::ZhCn, '口')] {
+                let center = |semibold| {
+                    let (metrics, coverage) = fonts.rasterize(locale, c, size, semibold);
+                    let mut total = 0.;
+                    let mut moment = 0.;
+                    for (i, alpha) in coverage.into_iter().enumerate() {
+                        let x = metrics.xmin as f32 + (i % metrics.width) as f32 + 0.5;
+                        total += f32::from(alpha);
+                        moment += x * f32::from(alpha);
+                    }
+                    (moment / total, total)
+                };
+                let (normal_center, normal_ink) = center(false);
+                let (bold_center, bold_ink) = center(true);
+                assert!(
+                    (normal_center - bold_center).abs() <= 0.15,
+                    "{c} at {size}px"
+                );
+                assert!(bold_ink > normal_ink, "{c} at {size}px");
+            }
+        }
+    }
+
+    #[test]
+    fn uses_a_common_em_for_desktop_and_skin_digits() {
+        let fonts = DesktopFonts::load().unwrap();
+        let skin = fontdue::Font::from_bytes(LATIN, fontdue::FontSettings::default()).unwrap();
+        let score = fontdue::Font::from_bytes(
+            include_bytes!("../../../../../assets/skins/Arcade-Go/Fonts/Exo-Regular.ttf")
+                .as_slice(),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        for size in [5, 8, 16, 27, 48, 96] {
+            for c in ['0', '5', 'H'] {
+                let latin = fonts.rasterize(FontLocale::EnUs, c, size, false).0;
+                for locale in [FontLocale::ZhCn, FontLocale::ZhHk, FontLocale::JaJp] {
+                    let cjk = fonts.rasterize(locale, c, size, false).0;
+                    assert!(
+                        latin.height.abs_diff(cjk.height) as f32 <= 2. + f32::from(size) * 0.025
+                    );
+                }
+                for face in [&skin, &score] {
+                    let (metrics, coverage) = face.rasterize(c, f32::from(size));
+                    let (metrics, _) = trim_ink(metrics, coverage);
+                    assert!(
+                        latin.height.abs_diff(metrics.height) as f32 <= 2. + f32::from(size) * 0.03
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn four_locales_have_readable_glyphs_and_regional_forms() {
         let fonts = DesktopFonts::load().unwrap();

@@ -25,6 +25,8 @@ mod motion;
 mod panels;
 mod radial;
 mod songlist;
+#[cfg(all(test, windows))]
+mod text_probe;
 pub(super) use message::Message;
 
 #[derive(Default)]

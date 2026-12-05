@@ -367,83 +367,72 @@ impl UiPass {
     }
 
     fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
-        let font_size = label
-            .font
-            .physical_size(label.size, layout.scale, label.rect.height);
-        let line_size = f32::from(font_size) / layout.scale;
-        let line_height = 1.18 * line_size;
-        let line_count = label.value.split('\n').count() as f32;
-        let top = label.rect.center()[1] - line_height * line_count * 0.5;
         let clip = label.rect.intersect(layout.bounds);
-        for (line_number, line) in label.value.split('\n').enumerate() {
-            let mut baseline = top + line_number as f32 * line_height + line_height * 0.78;
-            let mut glyphs: Vec<_> = line
-                .chars()
-                .map(|character| self.atlas.glyph(queue, character, font_size, label.font))
-                .collect();
-            let mut advance_px = glyphs.iter().map(|g| g.metrics.advance_width).sum::<f32>();
-            if label.font.is_desktop() {
-                let available_px = (clip.width * layout.scale).floor();
-                if label.edit.is_none() && advance_px > available_px {
-                    let ellipsis = self.atlas.glyph(queue, '…', font_size, label.font);
-                    let mut used = 0.;
-                    glyphs.truncate(
-                        glyphs
-                            .iter()
-                            .take_while(|g| {
-                                used += g.metrics.advance_width;
-                                used + ellipsis.metrics.advance_width <= available_px
-                            })
-                            .count(),
+        if clip.width <= 0. || clip.height <= 0. {
+            return;
+        }
+
+        let em = label.size * layout.scale;
+        let size = Font::physical_size(label.size, layout.scale);
+        let glyphs = self.label_glyphs(queue, label, size, label.font);
+        let pixel_width = clip.width * layout.scale;
+        let line_height = em * 1.18;
+        let mut vertical = fit::VerticalBounds::default();
+        let lines: Vec<_> = fit::paragraphs(&glyphs)
+            .enumerate()
+            .map(|(index, glyphs)| {
+                let mut line = fit::Line::measure(glyphs);
+                if label.font.is_desktop()
+                    && label.edit.is_none()
+                    && line.span.width(label.align) > pixel_width
+                {
+                    line.ellipsize(
+                        label.align,
+                        pixel_width,
+                        self.atlas.glyph(queue, '…', size, label.font),
                     );
-                    if ellipsis.metrics.advance_width <= available_px {
-                        glyphs.push(ellipsis);
-                    }
-                    advance_px = glyphs.iter().map(|g| g.metrics.advance_width).sum();
                 }
-                let ascent = glyphs
-                    .iter()
-                    .map(|g| g.metrics.height as i32 + g.metrics.ymin)
-                    .max()
-                    .unwrap_or(0) as f32;
-                let descent = glyphs.iter().map(|g| g.metrics.ymin).min().unwrap_or(0) as f32;
-                let min = (clip.y * layout.scale).ceil() + ascent;
-                let max = (clip.bottom() * layout.scale).floor() + descent;
-                if min <= max {
-                    baseline = (baseline * layout.scale).round().clamp(min, max) / layout.scale;
-                }
-            }
-            let width = advance_px / layout.scale;
-            let mut x = match label.align {
-                Align::Left => label.rect.x,
-                Align::Center => label.rect.x + (label.rect.width - width).max(0.) * 0.5,
-                Align::Right => (label.rect.right() - width).max(label.rect.x),
-            };
+                vertical.include(
+                    line.span
+                        .vertical
+                        .unwrap_or_else(|| self.atlas.line_bounds(label.font, size)),
+                    index as f32 * line_height,
+                );
+                line
+            })
+            .collect();
+
+        let cy = label.rect.center()[1] * layout.scale;
+        let edges = [
+            label.rect.x * layout.scale,
+            label.rect.right() * layout.scale,
+        ];
+        for (index, line) in lines.iter().enumerate() {
+            let baseline = (cy + vertical.center_offset() + index as f32 * line_height).round();
+            let mut x = line.span.origin(label.align, edges).round();
             let mut caret = None;
             if let Some(edit) = label.edit {
                 let advance = |index| {
-                    glyphs
-                        .iter()
+                    line.glyphs()
                         .take(index)
                         .map(|glyph| glyph.metrics.advance_width)
                         .sum::<f32>()
-                        / layout.scale
+                        .round()
                 };
                 let cursor = advance(edit.cursor);
-                if x + cursor > clip.right() - 2. {
-                    x = clip.right() - cursor - 2.;
-                }
+                let right = (clip.right() * layout.scale).floor() - 1.;
+                x = x.min(right - cursor);
                 let [begin, end] = edit.selection.map(advance);
-                let marking = if edit.preedit {
-                    Rect::new(x + begin, baseline + 3., end - begin, 1.5)
+                let mark_y = if edit.preedit {
+                    baseline + line.span.vertical.unwrap_or_default()[1] + 1.
                 } else {
-                    Rect::new(
-                        x + begin,
-                        baseline - line_size * 0.76,
-                        end - begin,
-                        line_size,
-                    )
+                    cy - em * 0.5
                 };
+                let marking = device_rect(
+                    layout,
+                    [x + begin, mark_y],
+                    [end - begin, if edit.preedit { 1. } else { em }],
+                );
                 self.quad(
                     layout,
                     marking,
@@ -457,38 +446,11 @@ impl UiPass {
                 );
                 caret = Some(x + cursor);
             }
-            for glyph in glyphs {
-                let metrics = glyph.metrics;
-                if let Some(tile) = glyph.tile {
-                    let origin = if label.font.is_desktop() {
-                        (x * layout.scale).round() / layout.scale
-                    } else {
-                        x
-                    };
-                    let rect = Rect::new(
-                        origin + metrics.xmin as f32 / layout.scale,
-                        baseline - (metrics.height as f32 + metrics.ymin as f32) / layout.scale,
-                        tile.width as f32 / layout.scale,
-                        tile.height as f32 / layout.scale,
-                    );
-                    let uv = if label.font.is_desktop() {
-                        tile.edges()
-                    } else {
-                        tile.uv()
-                    };
-                    self.quad_uv(layout, rect, uv, label.color, clip);
-                }
-                x += metrics.advance_width / layout.scale;
-            }
+            self.draw_text_line(layout, line, [x, baseline], 1., label.color, clip);
             if let Some(x) = caret {
                 self.quad(
                     layout,
-                    Rect::new(
-                        x,
-                        baseline - line_size * 0.75,
-                        1.3 / layout.scale,
-                        line_size,
-                    ),
+                    device_rect(layout, [x, cy - em * 0.5], [1.3, em]),
                     WHITE,
                     label.color,
                     clip,
@@ -503,64 +465,87 @@ impl UiPass {
             return;
         }
         let bounds = [clip.width * layout.scale, clip.height * layout.scale];
-        let initial_size = label
-            .font
-            .physical_size(label.size, layout.scale, label.rect.height);
-        let rasterize = |atlas: &mut Atlas, size: u16, font: Font| -> Vec<(char, atlas::Glyph)> {
-            label
-                .value
-                .chars()
-                .map(|character| {
-                    let printable = if character.is_whitespace() && character != '\u{3000}' {
-                        ' '
-                    } else {
-                        character
-                    };
-                    (character, atlas.glyph(queue, printable, size, font))
-                })
-                .collect()
-        };
-        let mut size = initial_size;
+        let mut size = Font::physical_size(label.size, layout.scale);
+        let mut em = label.size * layout.scale;
         let mut font = label.font;
-        let mut glyphs = rasterize(&mut self.atlas, size, font);
-        let mut fitted = fit::fit_text(&glyphs, f32::from(size), bounds);
-        // Re-rasterize at the actual shrunk pixel size so small wheel labels stay crisp
-        // instead of downsampling large glyphs into blurry strokes.
-        if fitted.scale < 0.92 {
-            let target = (f32::from(size) * fitted.scale)
-                .round()
-                .clamp(8., f32::from(size)) as u16;
-            let refined_font = if target <= 11 && font == Font::Semibold {
-                Font::Regular
-            } else {
-                font
-            };
-            if target != size || refined_font != font {
-                size = target;
-                font = refined_font;
-                glyphs = rasterize(&mut self.atlas, size, font);
-                fitted = fit::fit_text(&glyphs, f32::from(size), bounds);
-            }
-        }
-        let [cx, cy] = clip.center();
-        let scale = fitted.scale / layout.scale;
-        let top_baseline = cy + fitted.first_baseline() * scale;
-        for (index, line) in fitted.lines.iter().enumerate() {
-            let baseline = top_baseline + index as f32 * fitted.line_height * scale;
-            let mut x = cx - line.center_offset() * scale;
-            for (_, glyph) in line.glyphs {
-                let metrics = glyph.metrics;
-                if let Some(tile) = glyph.tile {
-                    let rect = Rect::new(
-                        x + metrics.xmin as f32 * scale,
-                        baseline - (metrics.height as f32 + metrics.ymin as f32) * scale,
-                        tile.width as f32 * scale,
-                        tile.height as f32 * scale,
-                    );
-                    self.quad_uv(layout, rect, tile.edges(), label.color, clip);
+        loop {
+            let glyphs = self.label_glyphs(queue, label, size, font);
+            let fitted = fit::fit_text(&glyphs, em, bounds, self.atlas.line_bounds(font, size));
+            if fitted.scale < 1. && size > 1 {
+                // Keep glyphs at native resolution by rasterizing the reduced em.
+                size = (f32::from(size) * fitted.scale).floor().max(1.) as u16;
+                em = f32::from(size);
+                if size <= 8 && font == Font::Semibold {
+                    font = Font::Regular;
                 }
-                x += metrics.advance_width * scale;
+                continue;
             }
+            let cy = label.rect.center()[1] * layout.scale;
+            let edges = [
+                label.rect.x * layout.scale,
+                label.rect.right() * layout.scale,
+            ];
+            let baseline = cy + fitted.first_baseline() * fitted.scale;
+            for (index, line) in fitted.lines.iter().enumerate() {
+                let center_offset = line.span.origin(Align::Center, [0.; 2]);
+                let mut origin = [
+                    (edges[0] + edges[1]) * 0.5 + center_offset * fitted.scale,
+                    baseline + index as f32 * fitted.line_height * fitted.scale,
+                ];
+                if fitted.scale == 1. {
+                    origin = origin.map(f32::round);
+                }
+                self.draw_text_line(layout, line, origin, fitted.scale, label.color, clip);
+            }
+            break;
+        }
+    }
+
+    fn label_glyphs(
+        &mut self,
+        queue: &gpu::Queue,
+        label: Label<'_>,
+        size: u16,
+        font: Font,
+    ) -> Vec<(char, atlas::Glyph)> {
+        label
+            .value
+            .chars()
+            .map(|character| {
+                let printable = if character.is_whitespace() && character != '\u{3000}' {
+                    ' '
+                } else {
+                    character
+                };
+                (character, self.atlas.glyph(queue, printable, size, font))
+            })
+            .collect()
+    }
+
+    fn draw_text_line(
+        &mut self,
+        layout: &Layout,
+        line: &fit::Line<'_>,
+        [x, baseline]: [f32; 2],
+        scale: f32,
+        color: Color,
+        clip: Rect,
+    ) {
+        let mut advance = 0_f32;
+        for glyph in line.glyphs() {
+            let metrics = glyph.metrics;
+            if let Some(tile) = glyph.tile {
+                let rect = device_rect(
+                    layout,
+                    [
+                        x + (advance.round() + metrics.xmin as f32) * scale,
+                        baseline - (metrics.height as f32 + metrics.ymin as f32) * scale,
+                    ],
+                    [tile.width as f32 * scale, tile.height as f32 * scale],
+                );
+                self.quad_uv(layout, rect, tile.edges(), color, clip);
+            }
+            advance += metrics.advance_width;
         }
     }
 
@@ -736,6 +721,7 @@ struct Shape {
     thickness: f32,
 }
 
+#[derive(Clone, Copy)]
 struct Label<'a> {
     rect: Rect,
     value: &'a str,
@@ -800,6 +786,11 @@ fn clip_point(layout: &Layout, [x, y]: [f32; 2]) -> [f32; 2] {
         2. * x / layout.bounds.width - 1.,
         1. - 2. * y / layout.bounds.height,
     ]
+}
+
+fn device_rect(layout: &Layout, [x, y]: [f32; 2], [width, height]: [f32; 2]) -> Rect {
+    let scale = layout.scale;
+    Rect::new(x / scale, y / scale, width / scale, height / scale)
 }
 
 fn split_axis(
