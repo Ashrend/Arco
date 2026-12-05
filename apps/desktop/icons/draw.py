@@ -48,10 +48,37 @@ def tool(name):
     elif name=='Power':stroke((12,3),(12,11));arc(12,12,8.2,8.2,-58,238)
     elif name=='Refresh':arc(12,12,8,8,-32,288);stroke((16.5,3),(16.5,7.5),(12,7.5))
     elif name=='Swap':stroke((3.5,8),(20,8),(16,4));stroke((20.5,16),(4,16),(8,20))
+    elif name=='Songlist':
+        # Classic music-list glyph: clean bars + crisp eighth note with generous clearance.
+        stroke((3.5,5.0),(19.5,5.0))
+        stroke((3.5,9.4),(14.2,9.4))
+        stroke((3.5,13.8),(11.2,13.8))
+        stroke((3.5,18.2),(9.2,18.2))
+        arc(14.0,18.4,2.3,2.0,0,360)
+        stroke((16.3,18.2),(16.3,10.6),(20.5,12.0))
+    elif name=='Agent':
+        # Clean dual-sparkle AI / MCP glyph using smooth quadratic Bezier four-point stars.
+        def sparkle(cx, cy, r, pull=0.18):
+            pts = []
+            tips = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+            for i in range(4):
+                p0 = tips[i]
+                p2 = tips[(i + 1) % 4]
+                ctrl = (cx + (p0[0] + p2[0] - 2*cx) * pull, cy + (p0[1] + p2[1] - 2*cy) * pull)
+                for step in range(20):
+                    t = step / 20.0
+                    u = 1.0 - t
+                    x = u*u*p0[0] + 2*u*t*ctrl[0] + t*t*p2[0]
+                    y = u*u*p0[1] + 2*u*t*ctrl[1] + t*t*p2[1]
+                    pts.append((x, y))
+            pts.append(tips[0])
+            stroke(*pts)
+        sparkle(10.0, 13.0, 7.2, pull=0.15)
+        sparkle(18.0, 5.8, 3.2, pull=0.22)
     return image.resize((96,96),Image.Resampling.LANCZOS)
 
 
-NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap'.split()
+NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap Songlist Agent'.split()
 sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')

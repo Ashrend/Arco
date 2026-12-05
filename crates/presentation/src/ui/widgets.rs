@@ -88,6 +88,8 @@ pub enum Sprite {
     Power,
     Refresh,
     Swap,
+    Songlist,
+    Agent,
     Control,
     Knob,
     Card,
@@ -99,6 +101,7 @@ pub enum Sprite {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Font {
     Regular,
+    Semibold,
     Caption,
     Skin,
     Score,
@@ -106,11 +109,11 @@ pub enum Font {
 
 impl Font {
     pub fn is_desktop(self) -> bool {
-        matches!(self, Self::Regular | Self::Caption)
+        matches!(self, Self::Regular | Self::Semibold | Self::Caption)
     }
     pub fn physical_size(self, size: f32, scale: f32, height: f32) -> u16 {
         let floor: f32 = match self {
-            Self::Regular => 12.,
+            Self::Regular | Self::Semibold => 12.,
             Self::Caption => 10.,
             Self::Score | Self::Skin => 1.,
         };
@@ -673,6 +676,28 @@ impl Frame {
             edit: None,
         });
     }
+    /// Fluent 2 Semibold desktop text for titles, headings, card titles, and primary emphasis.
+    pub fn strong_text(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        color: Color,
+        align: Align,
+    ) {
+        if !self.paints() {
+            return;
+        }
+        self.emit(Paint::Label {
+            rect,
+            value: value.into(),
+            size,
+            color,
+            align,
+            font: Font::Semibold,
+            edit: None,
+        });
+    }
     pub fn line(&mut self, from: [f32; 2], to: [f32; 2], width: f32, color: Color) {
         if !self.paints() {
             return;
@@ -934,7 +959,13 @@ impl Frame {
     }
 
     /// Rest, hover and pressed fills for filled controls. An active control uses the accent ramp.
-    fn control_tint(&self, rect: Rect, action: Action, enabled: bool, active: bool) -> Color {
+    pub(super) fn control_tint(
+        &self,
+        rect: Rect,
+        action: Action,
+        enabled: bool,
+        active: bool,
+    ) -> Color {
         let (rest, hover, pressed) = if active {
             (
                 self.colors.accent,
@@ -1060,28 +1091,52 @@ impl Frame {
                     self.colors.stroke
                 },
             });
-            self.text(
-                rect.inset(3.),
-                label,
-                23.,
-                self.control_text(enabled, primary),
-                Align::Center,
-            );
+            if primary {
+                self.strong_text(
+                    rect.inset(4.),
+                    label,
+                    21.,
+                    self.control_text(enabled, primary),
+                    Align::Center,
+                );
+            } else {
+                self.text(
+                    rect.inset(4.),
+                    label,
+                    21.,
+                    self.control_text(enabled, primary),
+                    Align::Center,
+                );
+            }
         }
         self.control(rect, action, enabled);
     }
 
     pub fn icon(&mut self, rect: Rect, action: Action, sprite: Sprite, active: bool) {
-        self.tool_button(rect, action, active, true);
+        self.icon_button(rect, action, sprite, active, true);
+    }
+
+    pub fn icon_button(
+        &mut self,
+        rect: Rect,
+        action: Action,
+        sprite: Sprite,
+        active: bool,
+        enabled: bool,
+    ) {
+        self.tool_button(rect, action, active, enabled);
         if self.paints() {
+            let color = if !enabled {
+                self.colors.disabled
+            } else if active {
+                self.colors.accent
+            } else {
+                self.colors.text
+            };
             self.tint(
                 self.pressed_rect(rect, action).inset(rect.width * 0.19),
                 sprite,
-                if active {
-                    self.colors.accent
-                } else {
-                    self.colors.text
-                },
+                color,
             );
         }
     }

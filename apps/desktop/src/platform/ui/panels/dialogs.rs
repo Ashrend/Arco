@@ -1,4 +1,6 @@
-use arcade_presentation::ui::{Action, Align, Frame, Layout, Panel, Rect, TextField, tokens};
+use arcade_presentation::ui::{
+    Action, Align, Frame, Layout, Panel, Rect, TextField, dialog_rect, split_horizontal, tokens,
+};
 
 use super::ViewportWindow;
 
@@ -33,27 +35,26 @@ impl ViewportWindow {
             return;
         }
         let (title, height): (&str, f32) = match panel {
-            Panel::Obs => ("OBS 快速预览", 490.),
-            Panel::Command => ("工程命令", 232.),
-            Panel::Exit => ("退出", 262.),
-            Panel::DeleteGroup => ("删除时间组", 262.),
-            Panel::Recovery => ("恢复谱面", 300.),
+            Panel::Obs => ("OBS 快速预览", 476.),
+            Panel::Command => ("工程命令", 224.),
+            Panel::Exit => ("退出", 252.),
+            Panel::DeleteGroup => ("删除时间组", 252.),
+            Panel::Recovery => ("恢复谱面", 296.),
             _ => return,
         };
-        let height = height.min(layout.bounds.height - 16.);
-        let rect = Rect::new(
-            (layout.bounds.width - 800.) / 2.,
-            (layout.bounds.height - height) / 2.,
-            800.,
-            height,
-        );
+        let rect = dialog_rect(layout, 760., height);
         dialog_shell(frame, layout, rect, title);
-        let content = Rect::new(rect.x + 34., rect.y + 84., rect.width - 68., height - 158.);
+        let content = Rect::new(
+            rect.x + tokens::DIALOG_PAD,
+            rect.y + 84.,
+            rect.width - tokens::DIALOG_PAD * 2.,
+            (rect.height - 156.).max(0.),
+        );
         self.dialog_content(frame, content, panel);
     }
 
     fn dialog_content(&self, frame: &mut Frame, rect: Rect, panel: Panel) {
-        let line = |row: usize| Rect::new(rect.x, rect.y + row as f32 * 47., rect.width, 38.);
+        let line = |row: usize| Rect::new(rect.x, rect.y + row as f32 * 48., rect.width, 38.);
         let has_chart = self.chart.document.is_some();
         match panel {
             Panel::Obs => {
@@ -103,7 +104,7 @@ impl ViewportWindow {
                     } else {
                         "连接到 OBS"
                     },
-                    23.,
+                    tokens::FONT_BODY,
                     online || editable,
                     false,
                 );
@@ -119,7 +120,7 @@ impl ViewportWindow {
                     } else {
                         "快速预览"
                     },
-                    23.,
+                    tokens::FONT_BODY,
                     online && self.chart.is_project(),
                     false,
                 );
@@ -131,31 +132,19 @@ impl ViewportWindow {
                 frame.text(
                     line(0),
                     "当前谱面尚有未保存的更改。",
-                    25.,
+                    tokens::FONT_CARD_TITLE,
                     frame.colors.text,
                     Align::Center,
                 );
-                let row = line(1);
-                frame.dialog_button(
-                    Rect::new(row.x, row.y, 350., 38.),
-                    Action::UndoClose,
-                    "保存并退出",
-                    true,
-                    true,
-                );
-                frame.dialog_button(
-                    Rect::new(row.x + 380., row.y, 350., 38.),
-                    Action::DiscardClose,
-                    "放弃更改并退出",
-                    false,
-                    true,
-                );
+                let btns = split_horizontal(line(1), 2, 16.);
+                frame.dialog_button(btns[0], Action::UndoClose, "保存并退出", true, true);
+                frame.dialog_button(btns[1], Action::DiscardClose, "放弃更改并退出", false, true);
             }
             Panel::DeleteGroup => {
                 frame.text(
                     line(0),
                     "删除时间组及其全部事件？此操作可以撤销。",
-                    24.,
+                    tokens::FONT_CARD_TITLE,
                     frame.colors.text,
                     Align::Center,
                 );
@@ -163,7 +152,7 @@ impl ViewportWindow {
                     line(1),
                     Action::ConfirmRemoveGroup,
                     "删除",
-                    24.,
+                    tokens::FONT_BODY,
                     true,
                     false,
                 );
@@ -173,7 +162,7 @@ impl ViewportWindow {
                     line(0),
                     Action::Reload,
                     "重新读取当前谱面",
-                    24.,
+                    tokens::FONT_BODY,
                     has_chart,
                     false,
                 );
@@ -181,7 +170,7 @@ impl ViewportWindow {
                     line(1),
                     Action::Recovery(0),
                     "恢复最近的自动保存",
-                    24.,
+                    tokens::FONT_BODY,
                     self.chart.is_project(),
                     false,
                 );
@@ -189,7 +178,7 @@ impl ViewportWindow {
                     line(2),
                     Action::Recovery(1),
                     "恢复最近的备份",
-                    24.,
+                    tokens::FONT_BODY,
                     self.chart.is_project(),
                     false,
                 );
@@ -199,21 +188,16 @@ impl ViewportWindow {
     }
 
     fn faults_dialog(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = Rect::new(
-            (layout.bounds.width - 801.) / 2.,
-            (layout.bounds.height - 246.) / 2.,
-            801.,
-            246.,
-        );
+        let rect = dialog_rect(layout, 760., 244.);
         dialog_header(frame, layout, rect, "设计规则检查");
         let status = self.ui.fault_count.map_or_else(
             || "请点击检查".into(),
             |count| format!("检查完成，共 {count} 个错误"),
         );
-        frame.text(
-            Rect::new(rect.x, rect.y + 74., rect.width, 110.),
+        frame.strong_text(
+            Rect::new(rect.x + 28., rect.y + 84., rect.width - 56., 86.),
             status,
-            30.,
+            24.,
             frame.colors.text,
             Align::Center,
         );

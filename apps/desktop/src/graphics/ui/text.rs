@@ -33,7 +33,13 @@ impl DesktopFonts {
             FontLocale::EnUs => &self.english,
         }
     }
-    pub fn rasterize(&self, locale: FontLocale, character: char, size: u16) -> (Metrics, Vec<u8>) {
+    pub fn rasterize(
+        &self,
+        locale: FontLocale,
+        character: char,
+        size: u16,
+        semibold: bool,
+    ) -> (Metrics, Vec<u8>) {
         let mut face = self.face(locale);
         let mut id = face.glyph_id(character);
         if id.0 == 0 {
@@ -45,8 +51,13 @@ impl DesktopFonts {
                 .units_per_em()
                 .expect("bundled OpenType face has an em size");
         let scaled = face.as_scaled(scale);
+        let bold_extra = if semibold {
+            (f32::from(size) * 0.032).clamp(0.42, 1.15)
+        } else {
+            0.
+        };
         let mut metrics = Metrics {
-            advance_width: scaled.h_advance(id),
+            advance_width: scaled.h_advance(id) + bold_extra,
             ..Default::default()
         };
         // Integrate small desktop glyphs over 2x2 samples on atlas misses. The stored tile
@@ -62,7 +73,8 @@ impl DesktopFonts {
         let bottom = (bounds.max.y / factor).ceil();
         metrics.xmin = left as i32;
         metrics.ymin = -(bottom as i32);
-        metrics.width = ((bounds.max.x / factor).ceil() - left) as usize;
+        let base_width = ((bounds.max.x / factor).ceil() - left) as usize;
+        metrics.width = base_width + usize::from(semibold);
         metrics.height = (bottom - top) as usize;
         let dx = (bounds.min.x - left * factor) as usize;
         let dy = (bounds.min.y - top * factor) as usize;
@@ -72,10 +84,28 @@ impl DesktopFonts {
             let row = (dy + y as usize) / samples;
             sums[row * metrics.width + col] += coverage;
         });
-        let coverage = sums
-            .into_iter()
-            .map(|sum| (sum * (255. / (factor * factor))).round() as u8)
-            .collect();
+        let norm = 1. / (factor * factor);
+        let coverage = if semibold {
+            // Subtle horizontal subpixel dilation produces a crisp Fluent 2 Semibold weight
+            // without blurring counters or shipping an extra multi-megabyte CJK weight file.
+            let weight = (f32::from(size) * 0.022).clamp(0.38, 0.68);
+            let mut out = vec![0u8; metrics.width * metrics.height];
+            for row in 0..metrics.height {
+                let mut prev = 0.0f32;
+                let base = row * metrics.width;
+                for col in 0..metrics.width {
+                    let cur = (sums[base + col] * norm).clamp(0., 1.);
+                    let strengthened = (cur + prev * weight * (1. - cur * 0.35)).clamp(0., 1.);
+                    out[base + col] = (strengthened * 255.).round() as u8;
+                    prev = cur;
+                }
+            }
+            out
+        } else {
+            sums.into_iter()
+                .map(|sum| (sum * norm * 255.).round() as u8)
+                .collect()
+        };
         (metrics, coverage)
     }
 }
@@ -94,13 +124,18 @@ mod tests {
         ] {
             for c in text.chars().filter(|c| !c.is_whitespace()) {
                 assert_ne!(fonts.face(locale).glyph_id(c).0, 0);
-                assert!(fonts.rasterize(locale, c, 16).1.iter().any(|v| *v > 0));
+                let (_, regular) = fonts.rasterize(locale, c, 16, false);
+                let (_, bold) = fonts.rasterize(locale, c, 16, true);
+                assert!(regular.iter().any(|v| *v > 0));
+                let reg_ink: u64 = regular.iter().map(|&v| u64::from(v)).sum();
+                let bold_ink: u64 = bold.iter().map(|&v| u64::from(v)).sum();
+                assert!(bold_ink > reg_ink, "semibold should add ink for '{c}'");
             }
         }
         for locale in [FontLocale::ZhCn, FontLocale::JaJp] {
             assert_ne!(
-                fonts.rasterize(locale, '直', 36).1,
-                fonts.rasterize(FontLocale::ZhHk, '直', 36).1
+                fonts.rasterize(locale, '直', 36, false).1,
+                fonts.rasterize(FontLocale::ZhHk, '直', 36, false).1
             );
         }
     }

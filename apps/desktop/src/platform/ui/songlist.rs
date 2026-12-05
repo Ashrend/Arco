@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, str::FromStr};
 
 use arcade_presentation::ui::{
     Action, Align, Frame, Layout, Panel, Rect, SegmentedItem, SonglistField, SonglistPage,
-    TextField,
+    TextField, dialog_rect, tokens,
 };
 
 use super::{
@@ -197,10 +197,9 @@ impl ViewportWindow {
         let Some(draft) = &self.ui.songlist else {
             return;
         };
-        let [x, y] = layout.bounds.center();
-        let rect = Rect::new(x - 400., y - 264., 800., 528.);
-        let left = rect.x + 32.;
-        let width = rect.width - 64.;
+        let rect = dialog_rect(layout, 780., 536.);
+        let left = rect.x + tokens::DIALOG_PAD;
+        let width = rect.width - tokens::DIALOG_PAD * 2.;
         dialog_header(frame, layout, rect, "曲目表生成设置");
         let page_items: Vec<_> = PAGES
             .into_iter()
@@ -208,8 +207,12 @@ impl ViewportWindow {
                 SegmentedItem::new(Action::SonglistPage(page), label, page == draft.page)
             })
             .collect();
-        frame.segmented_control(Rect::new(left, rect.y + 70., width, 44.), &page_items, 22.);
-        let row = |index: usize| Rect::new(left, rect.y + 132. + 48. * index as f32, width, 38.);
+        frame.segmented_control(
+            Rect::new(left, rect.y + 82., width, 42.),
+            &page_items,
+            tokens::FONT_BUTTON,
+        );
+        let row = |index: usize| Rect::new(left, rect.y + 140. + 48. * index as f32, width, 38.);
         let field = |frame: &mut Frame, index, label, field| {
             let value = frame.label_value(|| draft.value(field));
             self.labeled_field(
@@ -263,7 +266,7 @@ impl ViewportWindow {
                 frame.text(
                     row(5),
                     "默认曲名留空时使用工程曲名。",
-                    22.,
+                    tokens::FONT_SUBTITLE,
                     frame.colors.secondary,
                     Align::Left,
                 );
@@ -282,9 +285,9 @@ impl ViewportWindow {
                     })
                     .collect();
                 frame.segmented_control(
-                    Rect::new(left, row(0).y - 3., width, 44.),
+                    Rect::new(left, row(0).y - 2., width, 42.),
                     &diff_items,
-                    21.,
+                    tokens::FONT_BUTTON,
                 );
                 field(frame, 1, "定级", Rating(selected));
                 field(frame, 2, "谱师", ChartDesigner(selected));
@@ -301,7 +304,7 @@ impl ViewportWindow {
                 frame.text(
                     row(5),
                     "定级留空时使用工程定级，无定级时导出 0。",
-                    22.,
+                    tokens::FONT_SUBTITLE,
                     frame.colors.secondary,
                     Align::Left,
                 );
@@ -311,7 +314,7 @@ impl ViewportWindow {
         frame.text(
             Rect::new(left, status.y, 180., status.height),
             draft.status,
-            21.,
+            tokens::FONT_SUBTITLE,
             frame.colors.secondary,
             Align::Left,
         );

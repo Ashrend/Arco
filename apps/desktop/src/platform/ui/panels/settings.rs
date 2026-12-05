@@ -2,7 +2,7 @@ use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_
 use crate::{platform::ui::input::volume_text, project::Appearance};
 use arcade_presentation::ui::{
     Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
-    tokens,
+    dialog_rect, tokens,
 };
 use arcade_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
@@ -70,44 +70,49 @@ const PAGES: [(SettingsPage, &str, Sprite); 9] = [
     (SettingsPage::Volume, "音频", Sprite::Volume),
     (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
     (SettingsPage::Grid, "网格线", Sprite::Grid),
-    (SettingsPage::Agent, "AI 与 MCP", Sprite::Swap),
+    (SettingsPage::Agent, "AI 与 MCP", Sprite::Agent),
     (SettingsPage::About, "关于", Sprite::Folder),
 ];
 
 impl ViewportWindow {
     pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout) {
         let page = self.ui.settings_page;
-        let rect = Rect::new(
-            (layout.bounds.width - 1232.) / 2.,
-            (layout.bounds.height - 752.) / 2.,
-            1232.,
-            752.,
-        );
+        let rect = dialog_rect(layout, 1180., 740.);
         frame.block(layout.bounds);
         frame.fill(layout.bounds, tokens::SCRIM);
         frame.shadow(rect, Elevation::Dialog);
         frame.surface(rect);
-        let nav = Rect::new(rect.x + 10., rect.y + 10., 274., rect.height - 20.);
+        let nav_w = (rect.width * 0.22).clamp(216., 256.);
+        let nav = Rect::new(rect.x + 12., rect.y + 12., nav_w, rect.height - 24.);
         frame.tint(nav, Sprite::Card, frame.colors.surface);
-        frame.text(
-            Rect::new(nav.x + 24., nav.y + 20., 190., 64.),
+        frame.strong_text(
+            Rect::new(nav.x + 22., nav.y + 18., nav.width - 44., 48.),
             "设置",
-            43.,
+            34.,
             frame.colors.text,
             Align::Left,
         );
         let mut heading = "";
+        let nav_top = nav.y + 82.;
+        let nav_pitch = ((nav.bottom() - nav_top - 12.) / PAGES.len() as f32).clamp(46., 60.);
+        let nav_row_h = (nav_pitch - 6.).max(40.);
+        let icon_sz = (nav_row_h * 0.50).clamp(22., 28.);
         for (i, (item, label, icon)) in PAGES.into_iter().enumerate() {
             let selected = item == page;
             let row = Rect::new(
                 nav.x + 10.,
-                nav.y + 104. + i as f32 * 64.,
+                nav_top + i as f32 * nav_pitch,
                 nav.width - 20.,
-                56.,
+                nav_row_h,
             );
             frame.tool_button(row, Action::SettingsPage(item), selected, true);
             frame.tint(
-                Rect::new(row.x + 16., row.y + 12., 32., 32.),
+                Rect::new(
+                    row.x + 16.,
+                    row.center()[1] - icon_sz * 0.5,
+                    icon_sz,
+                    icon_sz,
+                ),
                 icon,
                 if selected {
                     frame.colors.accent
@@ -115,41 +120,47 @@ impl ViewportWindow {
                     frame.colors.secondary
                 },
             );
-            frame.text(
-                Rect::new(row.x + 62., row.y, row.width - 72., row.height),
-                label,
-                25.,
-                frame.colors.text,
-                Align::Left,
-            );
+            let label_rect = Rect::new(row.x + 54., row.y, (row.width - 66.).max(0.), row.height);
+            if selected {
+                frame.strong_text(label_rect, label, 21., frame.colors.accent, Align::Left);
+            } else {
+                frame.text(label_rect, label, 21., frame.colors.text, Align::Left);
+            }
             if selected {
                 heading = label;
             }
         }
+        let body_x = nav.right() + 28.;
         let body = Rect::new(
-            rect.x + 322.,
-            rect.y + 104.,
-            rect.width - 362.,
-            rect.height - 132.,
+            body_x,
+            rect.y + 92.,
+            (rect.right() - body_x - 28.).max(240.),
+            (rect.height - 116.).max(200.),
         );
-        frame.text(
-            Rect::new(body.x, rect.y + 24., body.width - 80., 62.),
+        frame.strong_text(
+            Rect::new(body.x, rect.y + 22., (body.width - 64.).max(0.), 50.),
             heading,
-            42.,
+            tokens::FONT_PAGE_TITLE,
             frame.colors.text,
             Align::Left,
         );
-        frame.close_button(Rect::new(rect.right() - 62., rect.y + 20., 42., 42.));
-        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 86., 801., 760.);
+        frame.close_button(Rect::new(rect.right() - 56., rect.y + 20., 40., 40.));
+        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 80., 801., 740.);
         let first_paint = frame.paint.len();
         match page {
             SettingsPage::Skin => self.skin_content(frame, layout, legacy),
             SettingsPage::Hotkeys => self.hotkey_panel(frame, legacy),
             SettingsPage::Video => self.video_settings(frame, layout, body),
             SettingsPage::Appearance => {
-                let card = setting_card(frame, body, 0, "应用主题", "选择编辑器窗口和控件的颜色");
+                let card = frame.setting_card_reserved(
+                    body,
+                    0,
+                    "应用主题",
+                    "选择编辑器窗口和控件的颜色",
+                    344.,
+                );
                 frame.segmented_control(
-                    Rect::new(card.right() - 344., card.y + 20., 320., 48.),
+                    Rect::new(card.right() - 340., card.y + 21., 318., 44.),
                     &[
                         SegmentedItem::new(
                             Action::SystemAppearance,
@@ -167,12 +178,23 @@ impl ViewportWindow {
                             self.preferences.appearance == Appearance::Dark,
                         ),
                     ],
-                    20.,
+                    tokens::FONT_BUTTON,
                 );
-                let material =
-                    setting_card(frame, body, 1, "云母材质", "为窗口背景添加柔和色差与细纹");
+                let material = frame.setting_card_reserved(
+                    body,
+                    1,
+                    "云母材质",
+                    "为窗口背景添加柔和色差与细纹",
+                    104.,
+                );
                 toggle(frame, material, Action::ToggleMica, self.preferences.mica);
-                let motion = setting_card(frame, body, 2, "界面动效", "按钮反馈和窗口打开过渡");
+                let motion = frame.setting_card_reserved(
+                    body,
+                    2,
+                    "界面动效",
+                    "按钮反馈和窗口打开过渡",
+                    104.,
+                );
                 toggle(
                     frame,
                     motion,
@@ -235,15 +257,15 @@ impl ViewportWindow {
                 }
             }
             SettingsPage::Agent => {
-                let perm = setting_card(
-                    frame,
+                let perm = frame.setting_card_reserved(
                     body,
                     0,
                     "AI 权限模式",
                     "控制 AI Agent 编辑谱面的权限（默认仅提案）",
+                    344.,
                 );
                 frame.segmented_control(
-                    Rect::new(perm.right() - 344., perm.y + 20., 320., 48.),
+                    Rect::new(perm.right() - 340., perm.y + 21., 318., 44.),
                     &[
                         SegmentedItem::new(
                             Action::AgentMode(0),
@@ -261,7 +283,7 @@ impl ViewportWindow {
                             self.agent_mode == AgentPermissionMode::FullEdit,
                         ),
                     ],
-                    20.,
+                    tokens::FONT_BUTTON,
                 );
                 let running = self.mcp_bridge.is_some();
                 let active_port = self
@@ -269,8 +291,7 @@ impl ViewportWindow {
                     .as_ref()
                     .map_or(self.preferences.mcp_port, |b| b.port());
                 let endpoint = format!("http://127.0.0.1:{active_port}/mcp");
-                let svc = setting_card(
-                    frame,
+                let svc = frame.setting_card_reserved(
                     body,
                     1,
                     "实时 MCP 服务",
@@ -279,33 +300,34 @@ impl ViewportWindow {
                     } else {
                         "仅监听本机 127.0.0.1，支持实时联动与 GPU 预览"
                     },
+                    274.,
                 );
                 frame.button(
-                    Rect::new(svc.right() - 270., svc.y + 22., 116., 44.),
+                    Rect::new(svc.right() - 266., svc.y + 22., 116., 42.),
                     Action::McpToggle,
                     if running {
                         "停止服务"
                     } else {
                         "启动服务"
                     },
-                    20.,
+                    tokens::FONT_BUTTON,
                     true,
                     running,
                 );
                 frame.button(
-                    Rect::new(svc.right() - 144., svc.y + 22., 120., 44.),
+                    Rect::new(svc.right() - 140., svc.y + 22., 118., 42.),
                     Action::McpCopyEndpoint,
                     "复制地址",
-                    20.,
+                    tokens::FONT_BUTTON,
                     true,
                     false,
                 );
-                let auto = setting_card(
-                    frame,
+                let auto = frame.setting_card_reserved(
                     body,
                     2,
                     "启动时自动开启 MCP",
                     "打开桌面编辑器时自动监听本地 MCP 端口",
+                    104.,
                 );
                 toggle(
                     frame,
@@ -323,12 +345,13 @@ impl ViewportWindow {
                 );
                 let script_count = self.scripts.tools().len();
                 let scripts_sub = format!("已加载 {script_count} 个 ExternalTools Lua 脚本");
-                let scripts_card = setting_card(frame, body, 4, "Lua 脚本工具", &scripts_sub);
+                let scripts_card =
+                    frame.setting_card_reserved(body, 4, "Lua 脚本工具", &scripts_sub, 236.);
                 frame.button(
                     value_rect(scripts_card),
                     Action::AgentReloadScripts,
                     "重载脚本",
-                    22.,
+                    tokens::FONT_BUTTON,
                     true,
                     false,
                 );
@@ -617,7 +640,12 @@ fn setting_card(
     frame.setting_card(body, index, title, description)
 }
 fn value_rect(card: Rect) -> Rect {
-    Rect::new(card.right() - 222., card.y + 22., 198., 44.)
+    Rect::new(
+        card.right() - 220.,
+        card.y + (card.height - 42.) * 0.5,
+        198.,
+        42.,
+    )
 }
 fn toggle(frame: &mut Frame, card: Rect, action: Action, on: bool) {
     frame.setting_toggle(card, action, on);

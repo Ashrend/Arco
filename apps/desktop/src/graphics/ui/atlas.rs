@@ -70,7 +70,7 @@ pub struct Atlas {
     fonts: Vec<fontdue::Font>,
     desktop_fonts: super::text::DesktopFonts,
     locale: arcade_presentation::ui::FontLocale,
-    desktop_glyphs: HashMap<(char, u16), Glyph>,
+    desktop_glyphs: HashMap<(char, u16, bool), Glyph>,
     small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; 4],
 }
@@ -104,7 +104,7 @@ impl Atlas {
         }
         let commands = decode(include_bytes!("../../../icons/commands.png"))?;
         debug_assert_eq!(images.len(), Sprite::Save as usize);
-        for cell in 0..=(Sprite::Swap as u32 - Sprite::Save as u32) {
+        for cell in 0..=(Sprite::Agent as u32 - Sprite::Save as u32) {
             let tile = shelf
                 .alloc(96, 96)
                 .ok_or_else(|| io::Error::other("Command icon atlas full"))?;
@@ -113,7 +113,7 @@ impl Atlas {
             images.push(tile);
         }
         let mut small_commands = Vec::new();
-        for cell in 0..=(Sprite::Swap as u32 - Sprite::Save as u32) {
+        for cell in 0..=(Sprite::Agent as u32 - Sprite::Save as u32) {
             let original = image::imageops::crop_imm(&commands, cell * 96, 0, 96, 96).to_image();
             let mut variants = [WHITE; 5];
             for (slot, size) in variants.iter_mut().zip(COMMAND_SIZES) {
@@ -248,12 +248,16 @@ impl Atlas {
         let preferred = usize::from(face == Font::Score);
         let index = self.fonts[preferred].lookup_glyph_index(character);
         if face.is_desktop() || index == 0 {
-            if let Some(glyph) = self.desktop_glyphs.get(&(character, size)) {
+            let semibold = face == Font::Semibold;
+            if let Some(glyph) = self.desktop_glyphs.get(&(character, size, semibold)) {
                 return *glyph;
             }
-            let (metrics, coverage) = self.desktop_fonts.rasterize(self.locale, character, size);
+            let (metrics, coverage) =
+                self.desktop_fonts
+                    .rasterize(self.locale, character, size, semibold);
             let glyph = self.upload_glyph(queue, metrics, coverage);
-            self.desktop_glyphs.insert((character, size), glyph);
+            self.desktop_glyphs
+                .insert((character, size, semibold), glyph);
             return glyph;
         }
         let face = preferred;

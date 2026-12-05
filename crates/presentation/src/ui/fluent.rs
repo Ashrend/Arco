@@ -11,26 +11,27 @@ pub mod tokens {
     use super::Color;
 
     pub const SCRIM: Color = [12, 10, 18, 96];
-    pub const PANEL_PAD: f32 = 16.;
+    pub const PANEL_PAD: f32 = 18.;
     pub const DIALOG_PAD: f32 = 28.;
-    pub const HEADER_HEIGHT: f32 = 54.;
-    pub const ROW_GAP: f32 = 10.;
-    pub const CONTROL_GAP: f32 = 8.;
-    pub const SETTING_CARD_HEIGHT: f32 = 88.;
-    pub const SETTING_CARD_PITCH: f32 = 99.;
+    pub const HEADER_HEIGHT: f32 = 58.;
+    pub const ROW_GAP: f32 = 12.;
+    pub const CONTROL_GAP: f32 = 10.;
+    pub const SETTING_CARD_HEIGHT: f32 = 86.;
+    pub const SETTING_CARD_PITCH: f32 = 96.;
     pub const TOGGLE_WIDTH: f32 = 60.;
     pub const TOGGLE_HEIGHT: f32 = 30.;
     pub const FOOTER_MARGIN: f32 = 24.;
     pub const FOOTER_GAP: f32 = 12.;
-    pub const FOOTER_WIDTH: f32 = 180.;
-    pub const FOOTER_HEIGHT: f32 = 48.;
-    pub const FONT_DIALOG_TITLE: f32 = 32.;
-    pub const FONT_PANEL_TITLE: f32 = 26.;
-    pub const FONT_CARD_TITLE: f32 = 25.;
-    pub const FONT_BODY: f32 = 22.;
-    pub const FONT_SUBTITLE: f32 = 19.;
-    pub const FONT_BUTTON: f32 = 18.;
-    pub const FONT_CAPTION: f32 = 16.;
+    pub const FOOTER_WIDTH: f32 = 172.;
+    pub const FOOTER_HEIGHT: f32 = 44.;
+    pub const FONT_PAGE_TITLE: f32 = 36.;
+    pub const FONT_DIALOG_TITLE: f32 = 28.;
+    pub const FONT_PANEL_TITLE: f32 = 24.;
+    pub const FONT_CARD_TITLE: f32 = 22.;
+    pub const FONT_BODY: f32 = 20.;
+    pub const FONT_SUBTITLE: f32 = 18.;
+    pub const FONT_BUTTON: f32 = 19.;
+    pub const FONT_CAPTION: f32 = 17.;
 }
 
 /// One option inside a Fluent 2 segmented control or tab strip.
@@ -107,6 +108,24 @@ impl FluentColumn {
         let row = self.next(height);
         split_horizontal(row, columns, gap)
     }
+}
+
+/// Computes a centered dialog rectangle clamped safely inside the window bounds at any aspect ratio.
+pub fn dialog_rect(layout: &Layout, ideal_width: f32, ideal_height: f32) -> Rect {
+    let margin_x = 32.;
+    let margin_y = 24.;
+    let width = ideal_width
+        .min((layout.bounds.width - margin_x * 2.).max(320.))
+        .max(320.);
+    let height = ideal_height
+        .min((layout.bounds.height - margin_y * 2.).max(220.))
+        .max(220.);
+    Rect::new(
+        ((layout.bounds.width - width) * 0.5).max(0.),
+        ((layout.bounds.height - height) * 0.5).max(0.),
+        width,
+        height,
+    )
 }
 
 /// Splits `rect` horizontally into `columns` equal-width cells separated by `gap`.
@@ -209,15 +228,23 @@ impl Frame {
         }
     }
 
-    /// Draws a standard panel header with title and optional top-right subtle `"×"` close button.
-    /// Returns the inner content rectangle below the header.
+    /// Draws a subtle 1-unit hairline divider.
+    pub fn divider(&mut self, rect: Rect) {
+        self.fill(
+            Rect::new(rect.x, rect.center()[1], rect.width, 1.5),
+            self.colors.stroke,
+        );
+    }
+
+    /// Draws a standard panel header with Semibold title, bottom hairline divider, and optional
+    /// top-right subtle `"×"` close button. Returns the inner content rectangle below the header.
     pub fn panel_header(&mut self, panel: Rect, title: &str, show_close: bool) -> Rect {
         let pad = tokens::PANEL_PAD;
-        let title_right = if show_close { 52. } else { pad };
-        self.text(
+        let title_right = if show_close { 54. } else { pad };
+        self.strong_text(
             Rect::new(
                 panel.x + pad,
-                panel.y + 12.,
+                panel.y + 11.,
                 (panel.width - pad - title_right).max(0.),
                 36.,
             ),
@@ -227,33 +254,43 @@ impl Frame {
             Align::Left,
         );
         if show_close {
-            self.close_button(Rect::new(panel.right() - 48., panel.y + 12., 36., 36.));
+            self.close_button(Rect::new(panel.right() - 48., panel.y + 11., 36., 36.));
         }
+        self.fill(
+            Rect::new(
+                panel.x + 1.,
+                panel.y + tokens::HEADER_HEIGHT - 1.5,
+                panel.width - 2.,
+                1.5,
+            ),
+            self.colors.stroke,
+        );
+        let top_gap = 12.;
         Rect::new(
             panel.x + pad,
-            panel.y + tokens::HEADER_HEIGHT,
+            panel.y + tokens::HEADER_HEIGHT + top_gap,
             (panel.width - pad * 2.).max(0.),
-            (panel.height - tokens::HEADER_HEIGHT - pad).max(0.),
+            (panel.height - tokens::HEADER_HEIGHT - top_gap - pad).max(0.),
         )
     }
 
     /// Standard Fluent 2 subtle `"×"` close button for panels and dialogs.
     pub fn close_button(&mut self, rect: Rect) {
-        self.subtle_button(rect, Action::Close, "×", 26., false, true);
+        self.subtle_button(rect, Action::Close, "×", 24., false, true);
     }
 
-    /// Draws a subtle section heading caption inside a panel or dialog.
+    /// Draws a crisp Semibold section heading caption inside a panel or dialog.
     pub fn section_label(&mut self, rect: Rect, title: &str) {
-        self.text(
+        self.strong_text(
             rect,
             title,
-            tokens::FONT_BUTTON,
+            tokens::FONT_CAPTION,
             self.colors.secondary,
             Align::Left,
         );
     }
 
-    /// Fluent 2 segmented control / tab bar: recessed rounded track + active accent pill.
+    /// Fluent 2 segmented control / tab bar: recessed rounded track + Semibold active accent pill.
     pub fn segmented_control(&mut self, rect: Rect, items: &[SegmentedItem<'_>], font_size: f32) {
         if items.is_empty() {
             return;
@@ -270,7 +307,26 @@ impl Frame {
         let cells = split_horizontal(inner, items.len(), 4.);
         for (cell, item) in cells.into_iter().zip(items.iter().copied()) {
             if item.active {
-                self.button(cell, item.action, item.label, font_size, item.enabled, true);
+                if self.paints() {
+                    let pressed = self.pressed_rect(cell, item.action);
+                    self.emit(Paint::Surface {
+                        rect: pressed,
+                        sprite: Sprite::Control,
+                        fill: self.control_tint(pressed, item.action, item.enabled, true),
+                        stroke: if item.enabled {
+                            self.colors.accent
+                        } else {
+                            self.colors.stroke
+                        },
+                    });
+                    let ink = if item.enabled {
+                        self.colors.on_accent
+                    } else {
+                        self.colors.disabled
+                    };
+                    self.strong_text(pressed.inset(4.), item.label, font_size, ink, Align::Center);
+                }
+                self.control(cell, item.action, item.enabled);
             } else {
                 self.subtle_button(
                     cell,
@@ -284,13 +340,26 @@ impl Frame {
         }
     }
 
-    /// Fluent 2 Settings Card (88 units tall, 99-unit pitch) with title and secondary description.
+    /// Fluent 2 Settings Card with Semibold title, secondary description, and responsive text width.
     pub fn setting_card(
         &mut self,
         body: Rect,
         index: usize,
         title: &str,
         description: &str,
+    ) -> Rect {
+        self.setting_card_reserved(body, index, title, description, 236.)
+    }
+
+    /// Fluent 2 Settings Card that reserves `right_reserve` design units on the right for controls,
+    /// guaranteeing titles and descriptions never collide with trailing widgets at any aspect ratio.
+    pub fn setting_card_reserved(
+        &mut self,
+        body: Rect,
+        index: usize,
+        title: &str,
+        description: &str,
+        right_reserve: f32,
     ) -> Rect {
         let rect = Rect::new(
             body.x,
@@ -299,15 +368,16 @@ impl Frame {
             tokens::SETTING_CARD_HEIGHT,
         );
         self.card_section(rect);
-        self.text(
-            Rect::new(rect.x + 24., rect.y + 10., 430., 36.),
+        let text_w = (rect.width - 24. - right_reserve - 16.).max(120.);
+        self.strong_text(
+            Rect::new(rect.x + 22., rect.y + 12., text_w, 32.),
             title,
             tokens::FONT_CARD_TITLE,
             self.colors.text,
             Align::Left,
         );
         self.text(
-            Rect::new(rect.x + 24., rect.y + 46., 440., 29.),
+            Rect::new(rect.x + 22., rect.y + 46., text_w, 26.),
             description,
             tokens::FONT_SUBTITLE,
             self.colors.secondary,
@@ -318,7 +388,12 @@ impl Frame {
 
     /// Standard right-aligned value control slot inside a `setting_card`.
     pub fn setting_value_rect(&self, card: Rect) -> Rect {
-        Rect::new(card.right() - 222., card.y + 22., 198., 44.)
+        Rect::new(
+            card.right() - 220.,
+            card.y + (card.height - 42.) * 0.5,
+            198.,
+            42.,
+        )
     }
 
     /// Standard right-aligned Fluent 2 ToggleSwitch inside a `setting_card`.
@@ -386,19 +461,19 @@ impl Frame {
     }
 
     /// Unified modal dialog chrome: scrim backdrop, `Elevation::Dialog` shadow, rounded surface,
-    /// left-aligned title, and optional top-right subtle close button.
+    /// left-aligned Semibold title, and optional top-right subtle close button.
     pub fn dialog_backdrop(&mut self, layout: &Layout, rect: Rect, title: &str, show_close: bool) {
         self.block(layout.bounds);
         self.fill(layout.bounds, tokens::SCRIM);
         self.shadow(rect, Elevation::Dialog);
         self.surface(rect);
         let title_width = rect.width - tokens::DIALOG_PAD * 2. - if show_close { 48. } else { 0. };
-        self.text(
+        self.strong_text(
             Rect::new(
                 rect.x + tokens::DIALOG_PAD,
-                rect.y + 6.,
+                rect.y + 14.,
                 title_width.max(0.),
-                64.,
+                44.,
             ),
             title,
             tokens::FONT_DIALOG_TITLE,
@@ -406,8 +481,12 @@ impl Frame {
             Align::Left,
         );
         if show_close {
-            self.close_button(Rect::new(rect.right() - 58., rect.y + 16., 40., 40.));
+            self.close_button(Rect::new(rect.right() - 56., rect.y + 16., 40., 40.));
         }
+        self.fill(
+            Rect::new(rect.x + 1., rect.y + 68., rect.width - 2., 1.5),
+            self.colors.stroke,
+        );
     }
 
     /// Computes the `index`-th bottom-right dialog footer button rectangle (0 = rightmost).
