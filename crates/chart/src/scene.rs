@@ -1,6 +1,7 @@
 use crate::ChartTimeMs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CameraEase {
     Linear,
     QuadraticIn,
@@ -10,6 +11,7 @@ pub enum CameraEase {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Camera {
     pub timing: ChartTimeMs,
     pub translation: [f32; 3],
@@ -20,6 +22,7 @@ pub struct Camera {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SceneParameter {
     Integer(i32),
     Decimal(f32),
@@ -27,6 +30,7 @@ pub enum SceneParameter {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SceneAction {
     TrackHide,
     TrackShow,
@@ -52,6 +56,7 @@ pub enum SceneAction {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SceneControl {
     pub timing: ChartTimeMs,
     pub action: SceneAction,

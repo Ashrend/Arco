@@ -2,7 +2,18 @@ use crate::Event;
 
 /// Stable identity within a chart. The displayed number follows the group's current position.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimingGroupId(pub(crate) usize);
+
+impl TimingGroupId {
+    pub const fn raw(self) -> usize {
+        self.0
+    }
+
+    pub const fn from_raw(raw: usize) -> Self {
+        Self(raw)
+    }
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TimingGroupAttributes {
@@ -12,6 +23,21 @@ pub struct TimingGroupAttributes {
     trace_col: bool,
     angle_x: i32,
     angle_y: i32,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for TimingGroupAttributes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TimingGroupAttributes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(Self::from_text(text))
+    }
 }
 
 impl TimingGroupAttributes {
@@ -72,6 +98,7 @@ fn angle(part: &str, axis: &str) -> Option<i32> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimingGroup {
     pub id: TimingGroupId,
     pub attributes: TimingGroupAttributes,

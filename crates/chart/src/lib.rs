@@ -1,21 +1,38 @@
 //! Editable chart data, independent of its file representation.
 
 mod curve;
+mod diagnostics;
 mod editing;
 mod scene;
 mod timing_group;
 
-pub use editing::{EventLocation, LocatedNote};
+use std::collections::HashMap;
+
+pub use diagnostics::{ChartFault, FaultKind, scan_faults};
+pub use editing::{EntityLocator, EventLocation, LocatedNote};
 pub use scene::{Camera, CameraEase, SceneAction, SceneControl, SceneParameter};
 pub use timing_group::{TimingGroup, TimingGroupAttributes, TimingGroupId};
 
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChartTimeMs(pub i64);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EventId(u64);
 
+impl EventId {
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Timing {
     pub timing: ChartTimeMs,
     pub bpm: f32,
@@ -23,6 +40,7 @@ pub struct Timing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum GroundLane {
     Number(u8),
     /// The normalized horizontal coordinate written as a decimal in AFF.
@@ -54,12 +72,14 @@ impl GroundLane {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tap {
     pub timing: ChartTimeMs,
     pub lane: GroundLane,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hold {
     pub timing: ChartTimeMs,
     pub end_timing: ChartTimeMs,
@@ -67,6 +87,7 @@ pub struct Hold {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Flick {
     pub timing: ChartTimeMs,
     pub position: [f32; 2],
@@ -74,6 +95,7 @@ pub struct Flick {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ArcCurve {
     B,
     S,
@@ -86,6 +108,7 @@ pub enum ArcCurve {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ArcLineType {
     Normal,
     Void,
@@ -93,6 +116,7 @@ pub enum ArcLineType {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArcSpec {
     pub timing: ChartTimeMs,
     pub end_timing: ChartTimeMs,
@@ -106,12 +130,14 @@ pub struct ArcSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArcTap {
     pub id: EventId,
     pub timing: ChartTimeMs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArcNote {
     pub spec: ArcSpec,
     taps: Vec<ArcTap>,
@@ -124,6 +150,7 @@ impl ArcNote {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EventKind {
     Timing(Timing),
     Tap(Tap),
@@ -149,12 +176,14 @@ impl EventKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event {
     pub id: EventId,
     pub kind: EventKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Chart {
     pub audio_offset: ChartTimeMs,
     pub timing_point_density_factor: f32,
@@ -164,6 +193,38 @@ pub struct Chart {
     timing_groups: Vec<TimingGroup>,
     last_event_id: u64,
     last_group_id: usize,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    index: HashMap<EventId, EntityLocator>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Chart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct ChartData {
+            audio_offset: ChartTimeMs,
+            timing_point_density_factor: f32,
+            additional_metadata: Vec<(String, String)>,
+            events: Vec<Event>,
+            timing_groups: Vec<TimingGroup>,
+            last_event_id: u64,
+            last_group_id: usize,
+        }
+
+        let data = ChartData::deserialize(deserializer)?;
+        let mut chart = Self {
+            audio_offset: data.audio_offset,
+            timing_point_density_factor: data.timing_point_density_factor,
+            additional_metadata: data.additional_metadata,
+            events: data.events,
+            timing_groups: data.timing_groups,
+            last_event_id: data.last_event_id,
+            last_group_id: data.last_group_id,
+            index: HashMap::new(),
+        };
+        chart.rebuild_index();
+        Ok(chart)
+    }
 }
 
 impl Default for Chart {
@@ -176,6 +237,7 @@ impl Default for Chart {
             timing_groups: Vec::new(),
             last_event_id: 0,
             last_group_id: 0,
+            index: HashMap::new(),
         }
     }
 }
@@ -199,6 +261,19 @@ impl Chart {
         self.group_index(id).ok().map(|index| index + 1)
     }
 
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+            + self
+                .timing_groups
+                .iter()
+                .map(|group| group.events.len())
+                .sum::<usize>()
+    }
+
+    pub fn total_entity_count(&self) -> usize {
+        self.index.len()
+    }
+
     fn group_index(&self, id: TimingGroupId) -> Result<usize, usize> {
         self.timing_groups
             .binary_search_by_key(&id, |group| group.id)
@@ -218,6 +293,15 @@ impl Chart {
     pub fn push_event(&mut self, kind: EventKind) -> EventId {
         let event = self.new_event(kind);
         let id = event.id;
+        let slot = self.events.len();
+        editing::index_event_into(
+            &mut self.index,
+            EventLocation {
+                group: None,
+                index: slot,
+            },
+            &event,
+        );
         self.events.push(event);
         id
     }
@@ -229,6 +313,15 @@ impl Chart {
     ) -> EventId {
         let event = self.new_arc(spec, tap_times);
         let id = event.id;
+        let slot = self.events.len();
+        editing::index_event_into(
+            &mut self.index,
+            EventLocation {
+                group: None,
+                index: slot,
+            },
+            &event,
+        );
         self.events.push(event);
         id
     }
@@ -237,6 +330,15 @@ impl Chart {
         let index = self.group_index(group).ok()?;
         let event = self.new_event(kind);
         let id = event.id;
+        let slot = self.timing_groups[index].events.len();
+        editing::index_event_into(
+            &mut self.index,
+            EventLocation {
+                group: Some(group),
+                index: slot,
+            },
+            &event,
+        );
         self.timing_groups[index].events.push(event);
         Some(id)
     }
@@ -250,8 +352,40 @@ impl Chart {
         let index = self.group_index(group).ok()?;
         let event = self.new_arc(spec, tap_times);
         let id = event.id;
+        let slot = self.timing_groups[index].events.len();
+        editing::index_event_into(
+            &mut self.index,
+            EventLocation {
+                group: Some(group),
+                index: slot,
+            },
+            &event,
+        );
         self.timing_groups[index].events.push(event);
         Some(id)
+    }
+
+    pub fn push_event_in(
+        &mut self,
+        group: Option<TimingGroupId>,
+        kind: EventKind,
+    ) -> Option<EventId> {
+        match group {
+            None => Some(self.push_event(kind)),
+            Some(group) => self.push_group_event(group, kind),
+        }
+    }
+
+    pub fn push_arc_in(
+        &mut self,
+        group: Option<TimingGroupId>,
+        spec: ArcSpec,
+        tap_times: impl IntoIterator<Item = ChartTimeMs>,
+    ) -> Option<EventId> {
+        match group {
+            None => Some(self.push_arc(spec, tap_times)),
+            Some(group) => self.push_group_arc(group, spec, tap_times),
+        }
     }
 
     fn new_event(&mut self, mut kind: EventKind) -> Event {
@@ -286,5 +420,45 @@ impl Chart {
     fn allocate_event_id(&mut self) -> EventId {
         self.last_event_id += 1;
         EventId(self.last_event_id)
+    }
+
+    #[cfg(feature = "serde")]
+    fn rebuild_index(&mut self) {
+        self.index.clear();
+        for (slot, event) in self.events.iter().enumerate() {
+            self.last_event_id = self.last_event_id.max(event.id.0);
+            if let EventKind::Arc(arc) = &event.kind {
+                for tap in arc.taps() {
+                    self.last_event_id = self.last_event_id.max(tap.id.0);
+                }
+            }
+            editing::index_event_into(
+                &mut self.index,
+                EventLocation {
+                    group: None,
+                    index: slot,
+                },
+                event,
+            );
+        }
+        for group in &self.timing_groups {
+            self.last_group_id = self.last_group_id.max(group.id.0);
+            for (slot, event) in group.events.iter().enumerate() {
+                self.last_event_id = self.last_event_id.max(event.id.0);
+                if let EventKind::Arc(arc) = &event.kind {
+                    for tap in arc.taps() {
+                        self.last_event_id = self.last_event_id.max(tap.id.0);
+                    }
+                }
+                editing::index_event_into(
+                    &mut self.index,
+                    EventLocation {
+                        group: Some(group.id),
+                        index: slot,
+                    },
+                    event,
+                );
+            }
+        }
     }
 }
