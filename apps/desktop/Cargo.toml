@@ -26,6 +26,7 @@ arcade-chart = { path = "../../crates/chart" }
 arcade-editor = { path = "../../crates/editor" }
 arcade-playback = { path = "../../crates/playback" }
 arcade-presentation = { path = "../../crates/presentation" }
+arcade-protocol = { path = "../../crates/protocol" }
 arcade-script = { path = "../../crates/script" }
 bytemuck = "1.25"
 base64 = "0.22"

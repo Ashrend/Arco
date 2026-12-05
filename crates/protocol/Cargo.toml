@@ -1,0 +1,19 @@
+[package]
+name = "arcade-protocol"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+arcade-aff = { path = "../aff" }
+arcade-chart = { path = "../chart", features = ["serde"] }
+arcade-editor = { path = "../editor", features = ["serde"] }
+arcade-playback = { path = "../playback" }
+arcade-presentation = { path = "../presentation" }
+arcade-script = { path = "../script" }
+base64 = "0.22"
+png = "0.18.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

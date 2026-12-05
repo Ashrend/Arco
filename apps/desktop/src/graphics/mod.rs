@@ -247,6 +247,107 @@ impl Graphics {
         self.force = true;
     }
 
+    /// Renders `frame` to an offscreen Vulkan texture and reads it back as a PNG byte buffer.
+    pub fn render_playfield_png(
+        &mut self,
+        frame: &PlayfieldFrame<'_>,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        let width = width.clamp(160, 1920);
+        let height = height.clamp(90, 1080);
+        let extent = gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let color_tex = self.device.create_texture(&gpu::TextureDescriptor {
+            label: Some("MCP offscreen color"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth_tex = self.device.create_texture(&gpu::TextureDescriptor {
+            label: Some("MCP offscreen depth"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&Default::default());
+        let depth_view = depth_tex.create_view(&Default::default());
+
+        self.playfield.stage(&self.device, &self.queue, frame);
+        let draw_cmd = self
+            .playfield
+            .encode(&self.device, &color_view, &depth_view, frame);
+
+        let row_bytes = width * 4;
+        let padded = row_bytes.next_multiple_of(gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = self.device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("MCP offscreen readback"),
+            size: u64::from(padded * height),
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut copy = self.device.create_command_encoder(&Default::default());
+        copy.copy_texture_to_buffer(
+            color_tex.as_image_copy(),
+            gpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            extent,
+        );
+        let submission = self.queue.submit([draw_cmd, copy.finish()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        readback.map_async(gpu::MapMode::Read, .., move |res| {
+            let _ = tx.send(res);
+        });
+        self.device
+            .poll(gpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })
+            .map_err(|e| format!("GPU 离屏渲染同步失败: {e}"))?;
+        rx.recv()
+            .map_err(|_| "GPU 回读通道已关闭".to_owned())?
+            .map_err(|e| format!("GPU 回读映射失败: {e}"))?;
+
+        let mut rgba = Vec::with_capacity((row_bytes * height) as usize);
+        {
+            let mapped = readback.get_mapped_range(..);
+            let is_bgra = self.config.format == gpu::TextureFormat::Bgra8Unorm;
+            for line in mapped.chunks_exact(padded as usize) {
+                let row = &line[..row_bytes as usize];
+                if is_bgra {
+                    for px in row.chunks_exact(4) {
+                        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                    }
+                } else {
+                    for px in row.chunks_exact(4) {
+                        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                    }
+                }
+            }
+        }
+        readback.unmap();
+        self.scene_state = None;
+        self.force = true;
+        arcade_protocol::encode_rgba_png(width, height, &rgba)
+    }
+
     pub fn draw(
         &mut self,
         window: &Window,

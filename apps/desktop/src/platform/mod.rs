@@ -2,11 +2,14 @@ mod chart_view;
 mod edit_panel;
 mod icon;
 mod input;
+mod mcp_bridge;
 mod obs_session;
 mod project_commands;
 mod system;
 mod touch;
 mod ui;
+
+pub use mcp_bridge::run_headless_mcp;
 
 use std::{
     error::Error,
@@ -15,15 +18,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_editor::{CommandArgs, CommandId, CommandRegistry, Pointer, RadialMenuModel};
+use arcade_editor::{
+    CommandArgs, CommandId, CommandInvocation, CommandRegistry, EditOrigin, MenuCondition,
+    MenuNode, Pointer, RadialMenuModel,
+};
 use arcade_playback::Step;
-use arcade_presentation::{playfield::Playfield, ui::Panel};
+use arcade_presentation::{
+    playfield::{CameraMode, Playfield, Preview, Viewport},
+    ui::Panel,
+};
+use arcade_protocol::{AgentPermissionMode, McpRouter, PreviewRenderer, ProtocolContext};
 use arcade_script::{ExecutionMode, ScriptHost};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{Ime, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{ModifiersState, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
@@ -31,21 +41,47 @@ use winit::{
 use crate::graphics::{DrawStatus, Graphics};
 use crate::project::{Preferences, SkinAssets, config_directory};
 use chart_view::ChartView;
+use mcp_bridge::{DEFAULT_MCP_PORT, LiveMcpBridge, McpUserEvent};
 use obs_session::ObsSession;
 use ui::UiState;
 
 pub fn run() -> Result<(), Box<dyn Error>> {
+    let mut path = None;
+    let mut mcp_port = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let s = arg.to_string_lossy();
+        if s == "--mcp-port" {
+            if let Some(val) = args.next()
+                && let Ok(port) = val.to_string_lossy().parse::<u16>()
+            {
+                mcp_port = Some(port);
+            }
+        } else if let Some(rest) = s.strip_prefix("--mcp-port=") {
+            if let Ok(port) = rest.parse::<u16>() {
+                mcp_port = Some(port);
+            }
+        } else if !s.starts_with("--") && path.is_none() {
+            path = Some(PathBuf::from(arg));
+        }
+    }
+    let event_loop = EventLoop::<McpUserEvent>::with_user_event().build()?;
+    let event_proxy = event_loop.create_proxy();
     let mut app = App {
-        path: std::env::args_os().nth(1).map(PathBuf::from),
+        path,
+        mcp_port,
+        event_proxy,
         viewport: None,
         error: None,
     };
-    EventLoop::new()?.run_app(&mut app)?;
+    event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
 struct App {
     path: Option<PathBuf>,
+    mcp_port: Option<u16>,
+    event_proxy: EventLoopProxy<McpUserEvent>,
     viewport: Option<ViewportWindow>,
     error: Option<Box<dyn Error>>,
 }
@@ -62,6 +98,9 @@ struct ViewportWindow {
     commands: CommandRegistry,
     radial_menu: RadialMenuModel,
     scripts: ScriptHost,
+    agent_mode: AgentPermissionMode,
+    event_proxy: EventLoopProxy<McpUserEvent>,
+    mcp_bridge: Option<LiveMcpBridge>,
     modifiers: ModifiersState,
     show_wall: bool,
     confirm_close: bool,
@@ -84,15 +123,29 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<McpUserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.viewport.is_some() {
             return;
         }
-        match ViewportWindow::open(event_loop, self.path.take()) {
+        match ViewportWindow::open(
+            event_loop,
+            self.path.take(),
+            self.event_proxy.clone(),
+            self.mcp_port.take(),
+        ) {
             Ok(viewport) => self.viewport = Some(viewport),
             Err(error) => self.exit_with_error(event_loop, error),
         }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: McpUserEvent) {
+        let Some(viewport) = self.viewport.as_mut() else {
+            let _ = event.reply.send(None);
+            return;
+        };
+        let response = viewport.handle_mcp_request(&event.request_json);
+        let _ = event.reply.send(response);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -285,14 +338,21 @@ impl ApplicationHandler for App {
 }
 
 impl ViewportWindow {
-    fn open(event_loop: &ActiveEventLoop, path: Option<PathBuf>) -> Result<Self, Box<dyn Error>> {
-        Self::open_in(event_loop, path, config_directory())
+    fn open(
+        event_loop: &ActiveEventLoop,
+        path: Option<PathBuf>,
+        event_proxy: EventLoopProxy<McpUserEvent>,
+        mcp_port: Option<u16>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::open_in(event_loop, path, config_directory(), event_proxy, mcp_port)
     }
 
     fn open_in(
         event_loop: &ActiveEventLoop,
         path: Option<PathBuf>,
         configuration: PathBuf,
+        event_proxy: EventLoopProxy<McpUserEvent>,
+        mcp_port: Option<u16>,
     ) -> Result<Self, Box<dyn Error>> {
         let preferences_path = configuration.join("Preferences.json");
         let preferences = Preferences::load(&preferences_path).unwrap_or_else(|error| {
@@ -336,6 +396,9 @@ impl ViewportWindow {
             commands: CommandRegistry::with_builtins(),
             radial_menu: RadialMenuModel::arcade_plus_default(),
             scripts: ScriptHost::new()?,
+            agent_mode: preferences.agent_permission(),
+            event_proxy,
+            mcp_bridge: None,
             modifiers: ModifiersState::empty(),
             show_wall: false,
             confirm_close: false,
@@ -352,6 +415,17 @@ impl ViewportWindow {
         };
         viewport.reload_skin()?;
         let _ = viewport.reload_scripts();
+        viewport.sync_agent_menu();
+        if let Some(port) = mcp_port {
+            match LiveMcpBridge::start(port, viewport.event_proxy.clone()) {
+                Ok(bridge) => {
+                    let msg = format!("实时 MCP 服务已启动 · {}", bridge.endpoint());
+                    viewport.write_runtime_log(&msg);
+                    viewport.mcp_bridge = Some(bridge);
+                }
+                Err(err) => viewport.write_runtime_log(&err),
+            }
+        }
         viewport.playfield.grid_x =
             arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
         viewport.playfield.grid_y =
@@ -563,11 +637,146 @@ impl ViewportWindow {
                 self.announce(format!("交互采点 · {}", step.label));
             }
         } else if let Some(proposal) = outcome.proposal {
+            self.sync_agent_menu();
             self.announce(format!(
                 "脚本预览已就绪 · {}（右键可接受或拒绝）",
                 proposal.label
             ));
         }
+    }
+
+    pub(super) fn sync_agent_menu(&mut self) {
+        self.radial_menu
+            .clear_slot(RadialMenuModel::SLOT_ROOT_AGENT);
+        if self.chart.editor.staging().is_some() {
+            self.radial_menu.register_slot_item(
+                RadialMenuModel::SLOT_ROOT_AGENT,
+                MenuNode::command(
+                    "接受提案",
+                    CommandInvocation::new("agent.proposal.accept")
+                        .with_origin(EditOrigin::MarkingMenu),
+                    MenuCondition::Always,
+                ),
+            );
+            self.radial_menu.register_slot_item(
+                RadialMenuModel::SLOT_ROOT_AGENT,
+                MenuNode::command(
+                    "拒绝提案",
+                    CommandInvocation::new("agent.proposal.reject")
+                        .with_origin(EditOrigin::MarkingMenu),
+                    MenuCondition::Always,
+                ),
+            );
+        }
+    }
+
+    pub(super) fn accept_active_proposal(&mut self) -> Result<String, Box<dyn Error>> {
+        let change = self.chart.editor.accept_proposal()?;
+        self.chart.refresh_timeline();
+        self.sync_agent_menu();
+        self.update_status();
+        Ok(format!(
+            "已应用提案 · 新增 {} / 修改 {} / 删除 {}",
+            change.created_events.len(),
+            change.updated_events.len(),
+            change.deleted_events.len()
+        ))
+    }
+
+    pub(super) fn reject_active_proposal(&mut self) -> bool {
+        let rejected = self.chart.editor.reject_proposal();
+        self.sync_agent_menu();
+        if rejected {
+            self.update_status();
+        }
+        rejected
+    }
+
+    pub(super) fn start_mcp_bridge(&mut self, port: Option<u16>) -> Result<String, Box<dyn Error>> {
+        if let Some(existing) = &self.mcp_bridge {
+            return Ok(format!(
+                "MCP 服务运行中 · {} · 权限 {}",
+                existing.endpoint(),
+                self.agent_mode.label_zh()
+            ));
+        }
+        let port = port.unwrap_or(DEFAULT_MCP_PORT);
+        let bridge = LiveMcpBridge::start(port, self.event_proxy.clone())?;
+        let endpoint = bridge.endpoint();
+        self.mcp_bridge = Some(bridge);
+        Ok(format!(
+            "MCP 服务已启动 · {endpoint} · 权限 {}",
+            self.agent_mode.label_zh()
+        ))
+    }
+
+    pub(super) fn stop_mcp_bridge(&mut self) -> String {
+        if let Some(mut bridge) = self.mcp_bridge.take() {
+            let port = bridge.port();
+            bridge.stop();
+            format!("已停止 MCP 服务（端口 {port}）")
+        } else {
+            "MCP 服务未运行".into()
+        }
+    }
+
+    fn handle_mcp_request(&mut self, raw: &str) -> Option<String> {
+        let mut current_time = self.chart.time();
+        let start_time = current_time;
+        let mut camera_mode = self.playfield.camera_mode;
+        let start_camera = camera_mode;
+        let grid_density = self.chart.grid_density;
+        let base_bpm = self.chart.base_bpm();
+        let speed_setting = self.preferences.velocity;
+        let doc_label = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|d| d.path().file_name())
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned);
+
+        let (response, dirty, notice) = {
+            let mut gpu_renderer = DesktopGpuPreviewRenderer {
+                graphics: &mut self.graphics,
+                playfield: &mut self.playfield,
+                grid_density,
+            };
+            let (editor, timeline) = self.chart.editor_and_timeline_mut();
+            let mut ctx = ProtocolContext {
+                editor,
+                timeline,
+                commands: &self.commands,
+                scripts: &mut self.scripts,
+                permission: &mut self.agent_mode,
+                current_time: &mut current_time,
+                camera_mode: &mut camera_mode,
+                grid_density,
+                base_bpm,
+                speed_setting,
+                renderer: Some(&mut gpu_renderer),
+                document_label: doc_label.as_deref(),
+                dirty: false,
+                notice: None,
+            };
+            let response = McpRouter.handle_json(&mut ctx, raw);
+            (response, ctx.dirty, ctx.notice.take())
+        };
+
+        if current_time != start_time {
+            self.chart.seek(current_time.0);
+        }
+        if camera_mode != start_camera {
+            self.playfield.camera_mode = camera_mode;
+        }
+        if dirty {
+            self.sync_agent_menu();
+            self.update_status();
+        }
+        if let Some(msg) = notice {
+            self.announce(msg);
+        }
+        response
     }
 
     fn click(&mut self) {
@@ -699,5 +908,48 @@ impl ViewportWindow {
             }
         }
         Ok(())
+    }
+}
+
+struct DesktopGpuPreviewRenderer<'a> {
+    graphics: &'a mut Graphics,
+    playfield: &'a mut Playfield,
+    grid_density: f32,
+}
+
+impl PreviewRenderer for DesktopGpuPreviewRenderer<'_> {
+    fn render_frame_png(
+        &mut self,
+        chart: &arcade_chart::Chart,
+        timeline: &arcade_playback::Timeline,
+        time: arcade_chart::ChartTimeMs,
+        camera_mode: CameraMode,
+        width: u32,
+        height: u32,
+        draft: Option<arcade_editor::DraftPreview<'_>>,
+    ) -> Result<Vec<u8>, String> {
+        let w = width.clamp(160, 1920);
+        let h = height.clamp(90, 1080);
+        let viewport = Viewport::new([0, 0], [w, h]).ok_or("无效离屏预览尺寸")?;
+        let saved_mode = self.playfield.camera_mode;
+        let saved_hide = self.playfield.hide_track_cursor;
+        self.playfield.camera_mode = camera_mode;
+        self.playfield.hide_track_cursor = true;
+        let preview = Preview {
+            chart,
+            timeline,
+            time,
+            group: None,
+            grid_density: self.grid_density,
+            selected: &[],
+            draft,
+            auto_judge: false,
+            play_start: None,
+        };
+        let frame = self.playfield.prepare_preview(viewport, None, preview);
+        let result = self.graphics.render_playfield_png(&frame, w, h);
+        self.playfield.camera_mode = saved_mode;
+        self.playfield.hide_track_cursor = saved_hide;
+        result
     }
 }

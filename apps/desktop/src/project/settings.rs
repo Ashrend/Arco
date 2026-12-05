@@ -81,6 +81,7 @@ pub struct Preferences {
     pub grid_x: String,
     pub grid_y: String,
     pub hotkeys: BTreeMap<String, String>,
+    pub agent_permission_mode: String,
 }
 
 impl Default for Preferences {
@@ -119,6 +120,9 @@ impl Default for Preferences {
             grid_x: "-0.5>1.5/0.25".into(),
             grid_y: "0>1/0.2;0.5".into(),
             hotkeys: BTreeMap::new(),
+            agent_permission_mode: arcade_protocol::AgentPermissionMode::ProposeOnly
+                .as_str()
+                .into(),
         }
     }
 }
@@ -171,6 +175,12 @@ impl Preferences {
         } else {
             SortMode::Timing
         }
+    }
+
+    pub fn agent_permission(&self) -> arcade_protocol::AgentPermissionMode {
+        self.agent_permission_mode
+            .parse()
+            .unwrap_or(arcade_protocol::AgentPermissionMode::ProposeOnly)
     }
 }
 

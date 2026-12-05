@@ -104,6 +104,52 @@ impl ViewportWindow {
                 self.chart.refresh_timeline();
                 Ok(format!("已执行脚本 · {}", tool.name))
             }
+            "agent-mode" => {
+                if value.is_empty() {
+                    return Ok(format!(
+                        "当前 AI 权限 · {} ({})（可选: readonly / propose / full）",
+                        self.agent_mode.label_zh(),
+                        self.agent_mode.as_str()
+                    ));
+                }
+                let next: arcade_protocol::AgentPermissionMode =
+                    value.parse().map_err(|err: String| invalid(&err))?;
+                self.agent_mode = next;
+                self.preferences.agent_permission_mode = next.as_str().into();
+                self.preferences.save(&self.preferences_path)?;
+                Ok(format!(
+                    "AI 权限已切换为 · {} ({})",
+                    next.label_zh(),
+                    next.as_str()
+                ))
+            }
+            "mcp-start" => {
+                let port = if value.is_empty() {
+                    None
+                } else {
+                    Some(parse::<u16>(value)?)
+                };
+                self.start_mcp_bridge(port)
+            }
+            "mcp-stop" => Ok(self.stop_mcp_bridge()),
+            "mcp-status" => {
+                let status = match &self.mcp_bridge {
+                    Some(bridge) => format!("运行中 · {}", bridge.endpoint()),
+                    None => "未运行（输入 mcp-start 启动）".into(),
+                };
+                Ok(format!(
+                    "MCP {status} · AI 权限 {}",
+                    self.agent_mode.label_zh()
+                ))
+            }
+            "proposal-accept" => self.accept_active_proposal(),
+            "proposal-reject" => {
+                if self.reject_active_proposal() {
+                    Ok("已拒绝并清除待审提案".into())
+                } else {
+                    Ok("当前没有待审提案".into())
+                }
+            }
             command if command.starts_with("obs-") => {
                 self.obs.command(command, value, &mut self.chart)
             }

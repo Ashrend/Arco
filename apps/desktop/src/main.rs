@@ -9,6 +9,16 @@ mod project;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn main() -> std::process::ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--mcp") {
+        return match platform::run_headless_mcp(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Arcade-Go MCP 启动失败。{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     match platform::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

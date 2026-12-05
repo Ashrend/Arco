@@ -458,6 +458,17 @@ impl ViewportWindow {
             self.chart.show_grid = !self.chart.show_grid;
             return Ok(());
         }
+        if invocation.id.as_str() == "agent.proposal.accept" {
+            let notice = self.accept_active_proposal()?;
+            self.announce(notice);
+            return Ok(());
+        }
+        if invocation.id.as_str() == "agent.proposal.reject" {
+            if self.reject_active_proposal() {
+                self.announce("已拒绝待审提案".into());
+            }
+            return Ok(());
+        }
         if self.scripts.tool_info(&invocation.id).is_some() {
             self.run_lua_tool(
                 &invocation.id,

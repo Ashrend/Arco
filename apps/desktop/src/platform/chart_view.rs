@@ -248,6 +248,10 @@ impl ChartView {
         (&mut self.editor, &self.timeline)
     }
 
+    pub fn editor_and_timeline_mut(&mut self) -> (&mut Editor, &mut Timeline) {
+        (&mut self.editor, &mut self.timeline)
+    }
+
     pub fn apply_note_action(&mut self, action: NoteAction) -> Result<(), EditError> {
         self.editor
             .apply_note_action(action, &self.timeline, self.grid_density)?;

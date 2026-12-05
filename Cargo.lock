@@ -163,6 +163,7 @@ dependencies = [
  "arcade-editor",
  "arcade-playback",
  "arcade-presentation",
+ "arcade-protocol",
  "arcade-script",
  "base64",
  "bytemuck",
@@ -205,6 +206,22 @@ dependencies = [
  "arcade-chart",
  "arcade-editor",
  "arcade-playback",
+]
+
+[[package]]
+name = "arcade-protocol"
+version = "0.1.0"
+dependencies = [
+ "arcade-aff",
+ "arcade-chart",
+ "arcade-editor",
+ "arcade-playback",
+ "arcade-presentation",
+ "arcade-script",
+ "base64",
+ "png",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
