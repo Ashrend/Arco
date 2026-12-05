@@ -18,8 +18,9 @@ use crate::render::{
     render_software_3d_png,
 };
 use crate::spatial::{
-    ARCAEA_SPATIAL_GUIDE, analyze_occlusion, arc_x_to_lane, beat_to_ms, camera_mode_name,
-    eval_ease, lane_to_arc_x, ms_to_beat, parse_camera_mode, sample_arc, snap_time, spatial_slice,
+    ARCAEA_SPATIAL_GUIDE, DEFAULT_OCCLUSION_SPEEDS, analyze_occlusion_multi_speed, arc_x_to_lane,
+    beat_to_ms, camera_mode_name, eval_ease, lane_to_arc_x, ms_to_beat, parse_camera_mode,
+    parse_occlusion_aspects, sample_arc, setting_to_speed, snap_time, spatial_slice,
     spatial_trajectory,
 };
 
@@ -441,6 +442,44 @@ fn tool_spatial_trajectory(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Va
     ))
 }
 
+fn parse_occlusion_speeds(
+    value: Option<&Value>,
+    current_speed_setting: u32,
+) -> Result<Vec<f32>, String> {
+    let Some(val) = value else {
+        return Ok(DEFAULT_OCCLUSION_SPEEDS.to_vec());
+    };
+    match val {
+        Value::Null => Ok(DEFAULT_OCCLUSION_SPEEDS.to_vec()),
+        Value::String(s) if s.eq_ignore_ascii_case("current") => {
+            Ok(vec![setting_to_speed(current_speed_setting)])
+        }
+        Value::String(s) if s.eq_ignore_ascii_case("default") => {
+            Ok(DEFAULT_OCCLUSION_SPEEDS.to_vec())
+        }
+        Value::Number(n) => {
+            let s = n.as_f64().ok_or("无效流速值")? as f32;
+            Ok(vec![s.clamp(1.0, 6.5)])
+        }
+        Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_f64()
+                    .ok_or("speeds 数组中的每一项都必须是 1.0..=6.5 的数字")?
+                    as f32;
+                out.push(s.clamp(1.0, 6.5));
+            }
+            if out.is_empty() {
+                Ok(DEFAULT_OCCLUSION_SPEEDS.to_vec())
+            } else {
+                Ok(out)
+            }
+        }
+        _ => Err("speeds 参数格式无效（可传入如 [3.5, 4.5, 5.5]、单个数字或 \"current\"）".into()),
+    }
+}
+
 fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Value, String> {
     let start_ms = args
         .get("start_ms")
@@ -450,7 +489,7 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
         .get("end_ms")
         .and_then(Value::as_i64)
         .unwrap_or(start_ms + 3_000);
-    let step_ms = args.get("step_ms").and_then(Value::as_i64).unwrap_or(80);
+    let step_ms = args.get("step_ms").and_then(Value::as_i64).unwrap_or(50);
     let camera_mode = match args.get("camera_mode").and_then(Value::as_str) {
         Some(mode) => parse_camera_mode(mode)?,
         None => CameraMode::Gameplay,
@@ -459,6 +498,10 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
         .get("min_covered_ratio")
         .and_then(Value::as_f64)
         .unwrap_or(0.15) as f32;
+    let min_duration_ms = args
+        .get("min_duration_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let include_void = args
         .get("include_void_occluders")
         .and_then(Value::as_bool)
@@ -467,17 +510,24 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
         .get("include_staging")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let speeds = parse_occlusion_speeds(args.get("speeds"), ctx.speed_setting)?;
+    let aspects = parse_occlusion_aspects(args.get("aspect").and_then(Value::as_str))?;
     let draft = include_staging.then(|| ctx.editor.preview()).flatten();
-    let report = analyze_occlusion(
+    let report = analyze_occlusion_multi_speed(
         ctx.editor.chart(),
         ctx.timeline,
+        ctx.base_bpm,
+        ctx.speed_setting,
         draft,
         start_ms,
         end_ms,
         step_ms,
         camera_mode,
         min_ratio,
+        min_duration_ms,
         include_void,
+        &speeds,
+        &aspects,
     );
     Ok(text_json(
         &serde_json::to_value(report).map_err(|e| e.to_string())?,
@@ -1158,15 +1208,25 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "spatial_occlusion",
-            "description": "Detect true 3D camera-projected visual occlusion (物件遮挡) across [start_ms, end_ms] using Arcade-Go's exact 3D playfield meshes and camera projection. Reports occluder, occluded note, covered pixel ratio, lead time, screen region, and severity.",
+            "description": "Detect dynamic 3D camera-projected visual occlusion (物件遮挡) across multiple player note speeds (defaults to [3.5, 4.5, 5.5]) and optional 16:9 / 4:3 aspects. Tracks continuous occlusion duration, final_clear_lead_ms (remaining reaction time after emerging), visible approach ratio, and cross-speed sensitivity (all_speeds / low_speed_only / high_speed_only / speed_specific).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "start_ms": { "type": "integer" },
                     "end_ms": { "type": "integer" },
-                    "step_ms": { "type": "integer", "default": 80 },
+                    "step_ms": { "type": "integer", "default": 50 },
+                    "speeds": {
+                        "description": "Player note speeds (1.0..=6.5) to sweep, e.g. [3.5, 4.5, 5.5], a single number, or \"current\". Defaults to [3.5, 4.5, 5.5].",
+                        "oneOf": [
+                            { "type": "array", "items": { "type": "number" } },
+                            { "type": "number" },
+                            { "type": "string", "enum": ["current", "default"] }
+                        ]
+                    },
+                    "aspect": { "type": "string", "enum": ["16:9", "4:3", "both"], "default": "16:9" },
                     "camera_mode": { "type": "string", "enum": ["gameplay", "overhead", "side"], "default": "gameplay" },
                     "min_covered_ratio": { "type": "number", "default": 0.15 },
+                    "min_duration_ms": { "type": "integer", "default": 0 },
                     "include_void_occluders": { "type": "boolean", "default": true },
                     "include_staging": { "type": "boolean", "default": true }
                 }

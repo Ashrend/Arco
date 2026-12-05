@@ -20,11 +20,14 @@ pub use render::{
     render_cross_section_png, render_orthographic_png, render_software_3d_png,
 };
 pub use spatial::{
-    ARCAEA_SPATIAL_GUIDE, ObjectTrajectory, OcclusionEvent, OcclusionReport, PairwiseSpacing,
-    SpatialObject, SpatialSlice, SpatialTrajectoryReport, TrajectoryPoint, analyze_occlusion,
+    ARCAEA_SPATIAL_GUIDE, CrossSpeedOcclusionSummary, DEFAULT_OCCLUSION_SPEEDS,
+    MultiSpeedOcclusionReport, ObjectTrajectory, OcclusionAspect, OcclusionEvent, OcclusionReport,
+    PairwiseSpacing, SpatialObject, SpatialSlice, SpatialTrajectoryReport, TrajectoryPoint,
+    analyze_occlusion, analyze_occlusion_multi_speed, analyze_occlusion_profile,
     arc_to_world_ground, arc_to_world_sky, arc_x_to_lane, beat_to_ms, bpm_at, camera_mode_name,
     eval_ease, ground_lane_arc_x, lane_hint, lane_to_arc_x, ms_to_beat, parse_camera_mode,
-    sample_arc, snap_time, spatial_slice, spatial_trajectory,
+    parse_occlusion_aspects, sample_arc, setting_to_speed, snap_time, spatial_slice,
+    spatial_trajectory, speed_to_setting,
 };
 
 /// Standalone headless session backing `arcade-go --mcp` stdio mode and automated tests.
