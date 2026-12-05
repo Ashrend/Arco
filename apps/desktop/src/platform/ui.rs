@@ -318,6 +318,8 @@ impl ViewportWindow {
             watch: self.chart.is_watching(),
             auto: self.preferences.auto,
             sort_by_type: self.preferences.chart_sort_mode != 0,
+            mcp_active: self.mcp_bridge.is_some(),
+            has_proposal: self.chart.editor.staging().is_some(),
             focused: focused
                 .as_ref()
                 .map(|(field, (text, mark))| (*field, text.as_str(), *mark)),

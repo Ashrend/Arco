@@ -387,6 +387,63 @@ impl ViewportWindow {
                 }
             }
             Action::MoreArcCurves | Action::DynamicMenuItem(_) => {}
+            Action::McpToggle => {
+                if self.mcp_bridge.is_some() {
+                    let msg = self.stop_mcp_bridge();
+                    self.announce(msg);
+                } else {
+                    let msg = self.start_mcp_bridge(None)?;
+                    self.announce(msg);
+                }
+            }
+            Action::McpAutoStart => {
+                let mut prefs = self.preferences.clone();
+                prefs.mcp_auto_start = !prefs.mcp_auto_start;
+                prefs.save(&self.preferences_path)?;
+                let enabled = prefs.mcp_auto_start;
+                self.preferences = prefs;
+                self.announce(
+                    if enabled {
+                        "已开启启动时自动运行 MCP"
+                    } else {
+                        "已关闭启动时自动运行 MCP"
+                    }
+                    .into(),
+                );
+            }
+            Action::McpCopyEndpoint => {
+                let port = self
+                    .mcp_bridge
+                    .as_ref()
+                    .map_or(self.preferences.mcp_port, |b| b.port());
+                let endpoint = format!("http://127.0.0.1:{port}/mcp");
+                let mut clipboard = arboard::Clipboard::new()
+                    .map_err(|e| invalid(&format!("无法访问剪贴板: {e}")))?;
+                clipboard
+                    .set_text(endpoint.clone())
+                    .map_err(|e| invalid(&format!("复制失败: {e}")))?;
+                self.announce(format!("已复制 MCP 地址 · {endpoint}"));
+            }
+            Action::AgentMode(idx) => {
+                let cmd = match idx {
+                    0 => "agent-mode readonly",
+                    1 => "agent-mode propose",
+                    _ => "agent-mode full",
+                };
+                self.run_ui_command(cmd)?;
+            }
+            Action::AgentAcceptProposal => {
+                let notice = self.accept_active_proposal()?;
+                self.announce(notice);
+            }
+            Action::AgentRejectProposal => {
+                if self.reject_active_proposal() {
+                    self.announce("已拒绝并清除待审提案".into());
+                }
+            }
+            Action::AgentReloadScripts => {
+                self.run_ui_command("scripts-reload")?;
+            }
             Action::Seek
             | Action::Flow
             | Action::VolumeSlider(_)

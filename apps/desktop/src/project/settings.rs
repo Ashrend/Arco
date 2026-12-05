@@ -82,6 +82,8 @@ pub struct Preferences {
     pub grid_y: String,
     pub hotkeys: BTreeMap<String, String>,
     pub agent_permission_mode: String,
+    pub mcp_port: u16,
+    pub mcp_auto_start: bool,
 }
 
 impl Default for Preferences {
@@ -123,6 +125,8 @@ impl Default for Preferences {
             agent_permission_mode: arcade_protocol::AgentPermissionMode::ProposeOnly
                 .as_str()
                 .into(),
+            mcp_port: 31742,
+            mcp_auto_start: false,
         }
     }
 }
@@ -152,6 +156,9 @@ impl Preferences {
         }
         if parse_resolution(&settings.screen_resolution).is_none() {
             settings.screen_resolution = Self::default().screen_resolution;
+        }
+        if settings.mcp_port < 1024 {
+            settings.mcp_port = Self::default().mcp_port;
         }
         Ok(settings)
     }

@@ -217,6 +217,7 @@ pub enum Panel {
     Exit,
     DeleteGroup,
     Recovery,
+    AgentMcp,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum SettingsPage {
     Volume,
     Hotkeys,
     Grid,
+    Agent,
     About,
 }
 
@@ -262,6 +264,7 @@ pub enum TextField {
     ObsHost,
     ObsPort,
     ObsPassword,
+    McpPort,
     Command,
     GridX,
     GridY,
@@ -408,6 +411,13 @@ pub enum Action {
     IdleCreation,
     ToggleCreation,
     DynamicMenuItem(u16),
+    McpToggle,
+    McpAutoStart,
+    McpCopyEndpoint,
+    AgentMode(u8),
+    AgentAcceptProposal,
+    AgentRejectProposal,
+    AgentReloadScripts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

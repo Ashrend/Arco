@@ -3,6 +3,7 @@ use crate::{platform::ui::input::volume_text, project::Appearance};
 use arcade_presentation::ui::{
     Action, Align, Elevation, Frame, Layout, Rect, SettingsPage, Sprite, TextField,
 };
+use arcade_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
 const FPS_LABELS: [&str; 6] = ["自动确定", "30", "60", "90", "120", "144"];
 
@@ -60,7 +61,7 @@ impl ViewportWindow {
         }
     }
 }
-const PAGES: [(SettingsPage, &str, Sprite); 8] = [
+const PAGES: [(SettingsPage, &str, Sprite); 9] = [
     (SettingsPage::Appearance, "外观", Sprite::Settings),
     (SettingsPage::Video, "视频", Sprite::Camera),
     (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
@@ -68,6 +69,7 @@ const PAGES: [(SettingsPage, &str, Sprite); 8] = [
     (SettingsPage::Volume, "音频", Sprite::Volume),
     (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
     (SettingsPage::Grid, "网格线", Sprite::Grid),
+    (SettingsPage::Agent, "AI 与 MCP", Sprite::Swap),
     (SettingsPage::About, "关于", Sprite::Folder),
 ];
 
@@ -238,6 +240,106 @@ impl ViewportWindow {
                         true,
                     );
                 }
+            }
+            SettingsPage::Agent => {
+                let perm = setting_card(
+                    frame,
+                    body,
+                    0,
+                    "AI 权限模式",
+                    "控制 AI Agent 编辑谱面的权限（默认仅提案）",
+                );
+                for (i, (mode, label)) in [
+                    (AgentPermissionMode::ReadOnly, "只读"),
+                    (AgentPermissionMode::ProposeOnly, "仅提案"),
+                    (AgentPermissionMode::FullEdit, "直接编辑"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    frame.button(
+                        Rect::new(
+                            perm.right() - 344. + i as f32 * 106.,
+                            perm.y + 22.,
+                            100.,
+                            44.,
+                        ),
+                        Action::AgentMode(i as u8),
+                        label,
+                        20.,
+                        true,
+                        self.agent_mode == mode,
+                    );
+                }
+                let running = self.mcp_bridge.is_some();
+                let active_port = self
+                    .mcp_bridge
+                    .as_ref()
+                    .map_or(self.preferences.mcp_port, |b| b.port());
+                let endpoint = format!("http://127.0.0.1:{active_port}/mcp");
+                let svc = setting_card(
+                    frame,
+                    body,
+                    1,
+                    "实时 MCP 服务",
+                    if running {
+                        &endpoint
+                    } else {
+                        "仅监听本机 127.0.0.1，支持实时联动与 GPU 预览"
+                    },
+                );
+                frame.button(
+                    Rect::new(svc.right() - 270., svc.y + 22., 116., 44.),
+                    Action::McpToggle,
+                    if running {
+                        "停止服务"
+                    } else {
+                        "启动服务"
+                    },
+                    20.,
+                    true,
+                    running,
+                );
+                frame.button(
+                    Rect::new(svc.right() - 144., svc.y + 22., 120., 44.),
+                    Action::McpCopyEndpoint,
+                    "复制地址",
+                    20.,
+                    true,
+                    false,
+                );
+                let auto = setting_card(
+                    frame,
+                    body,
+                    2,
+                    "启动时自动开启 MCP",
+                    "打开桌面编辑器时自动监听本地 MCP 端口",
+                );
+                toggle(
+                    frame,
+                    auto,
+                    Action::McpAutoStart,
+                    self.preferences.mcp_auto_start,
+                );
+                self.number_setting(
+                    frame,
+                    body,
+                    3,
+                    ("MCP 监听端口", "本机 127.0.0.1 端口号（1024–65535）"),
+                    TextField::McpPort,
+                    self.preferences.mcp_port.to_string(),
+                );
+                let script_count = self.scripts.tools().len();
+                let scripts_sub = format!("已加载 {script_count} 个 ExternalTools Lua 脚本");
+                let scripts_card = setting_card(frame, body, 4, "Lua 脚本工具", &scripts_sub);
+                frame.button(
+                    value_rect(scripts_card),
+                    Action::AgentReloadScripts,
+                    "重载脚本",
+                    22.,
+                    true,
+                    false,
+                );
             }
             SettingsPage::About => {
                 let fonts = setting_card(frame, body, 2, "界面字体", "Noto Sans CJK · Noto Sans");

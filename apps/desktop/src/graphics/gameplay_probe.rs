@@ -218,6 +218,8 @@ fn editor_chrome_meets_playfield_pixels() {
         watch: false,
         auto: true,
         sort_by_type: false,
+        mcp_active: false,
+        has_proposal: false,
         focused: None,
         notice: None,
     };

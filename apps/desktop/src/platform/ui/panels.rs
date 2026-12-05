@@ -1,6 +1,9 @@
 use arcade_chart::TimingGroupId;
 use arcade_editor::{Property, PropertyField, PropertyState, ReselectField};
-use arcade_presentation::ui::{Action, Align, Frame, Layout, Panel, Rect, Sprite, TextField};
+use arcade_presentation::ui::{
+    Action, Align, Frame, Layout, Panel, Rect, SettingsPage, Sprite, TextField,
+};
+use arcade_protocol::AgentPermissionMode;
 
 use super::ViewportWindow;
 use super::input::timing_text;
@@ -55,6 +58,7 @@ impl ViewportWindow {
                 Panel::Properties => {}
                 Panel::Timing => self.draw_timing(frame, layout),
                 Panel::Groups => self.draw_groups(frame, layout),
+                Panel::AgentMcp => self.draw_agent_mcp(frame, layout),
                 panel => self.draw_dialog(frame, layout, panel),
             });
         }
@@ -526,6 +530,198 @@ impl ViewportWindow {
     ) {
         let entry = labeled_rect(frame, row, label);
         self.draw_field(frame, entry, field, value, enabled);
+    }
+
+    fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
+        let rect = timing_panel(layout, 486.);
+        float_panel(frame, rect, true);
+        let x = rect.x + 16.;
+        let w = rect.width - 32.;
+        frame.text(
+            Rect::new(x, rect.y + 14., 210., 38.),
+            "AI · MCP 快捷菜单",
+            26.,
+            frame.colors.text,
+            Align::Left,
+        );
+        frame.button(
+            Rect::new(rect.right() - 134., rect.y + 16., 76., 34.),
+            Action::SettingsPage(SettingsPage::Agent),
+            "设置",
+            18.,
+            true,
+            false,
+        );
+        frame.button(
+            Rect::new(rect.right() - 50., rect.y + 16., 34., 34.),
+            Action::Close,
+            "×",
+            22.,
+            true,
+            false,
+        );
+
+        let mut y = rect.y + 62.;
+        let running = self.mcp_bridge.is_some();
+        let active_port = self
+            .mcp_bridge
+            .as_ref()
+            .map_or(self.preferences.mcp_port, |b| b.port());
+        let status_card = Rect::new(x, y, w, 92.);
+        frame.tint(status_card, Sprite::Control, frame.colors.surface);
+        frame.text(
+            Rect::new(x + 12., y + 8., w - 24., 26.),
+            if running {
+                "本地 MCP 服务 · 运行中"
+            } else {
+                "本地 MCP 服务 · 未启动"
+            },
+            20.,
+            if running {
+                frame.colors.accent
+            } else {
+                frame.colors.text
+            },
+            Align::Left,
+        );
+        frame.text(
+            Rect::new(x + 12., y + 32., w - 24., 22.),
+            format!("http://127.0.0.1:{active_port}/mcp"),
+            16.,
+            frame.colors.secondary,
+            Align::Left,
+        );
+        let half = (w - 32.) * 0.5;
+        frame.button(
+            Rect::new(x + 12., y + 56., half, 30.),
+            Action::McpToggle,
+            if running { "停止 MCP" } else { "启动 MCP" },
+            18.,
+            true,
+            running,
+        );
+        frame.button(
+            Rect::new(x + 20. + half, y + 56., half, 30.),
+            Action::McpCopyEndpoint,
+            "复制地址",
+            18.,
+            true,
+            false,
+        );
+
+        y += 106.;
+        frame.text(
+            Rect::new(x, y, w, 26.),
+            "AI 权限模式",
+            20.,
+            frame.colors.text,
+            Align::Left,
+        );
+        y += 30.;
+        let seg_w = (w - 16.) / 3.;
+        for (idx, (mode, label)) in [
+            (AgentPermissionMode::ReadOnly, "只读"),
+            (AgentPermissionMode::ProposeOnly, "仅提案"),
+            (AgentPermissionMode::FullEdit, "直接编辑"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame.button(
+                Rect::new(x + idx as f32 * (seg_w + 8.), y, seg_w, 36.),
+                Action::AgentMode(idx as u8),
+                label,
+                18.,
+                true,
+                self.agent_mode == mode,
+            );
+        }
+        y += 40.;
+        let mode_hint = match self.agent_mode {
+            AgentPermissionMode::ReadOnly => "仅允许查谱、看图与遮挡检测，禁止修改",
+            AgentPermissionMode::ProposeOnly => "默认：修改先以幽灵预览呈现，由你确认",
+            AgentPermissionMode::FullEdit => "允许直接写入谱面（Ctrl+Z 可一步撤销）",
+        };
+        frame.text(
+            Rect::new(x, y, w, 24.),
+            mode_hint,
+            15.,
+            frame.colors.secondary,
+            Align::Left,
+        );
+
+        y += 34.;
+        let proposal_card = Rect::new(x, y, w, 102.);
+        frame.tint(proposal_card, Sprite::Control, frame.colors.surface);
+        let staging = self.chart.editor.staging();
+        frame.text(
+            Rect::new(x + 12., y + 8., w - 24., 26.),
+            if staging.is_some() {
+                "待审幽灵提案"
+            } else {
+                "待审提案 · 无"
+            },
+            20.,
+            if staging.is_some() {
+                frame.colors.accent
+            } else {
+                frame.colors.text
+            },
+            Align::Left,
+        );
+        let detail = staging.map_or_else(
+            || "AI 或脚本预览提交后将显示于此".to_owned(),
+            |s| {
+                format!(
+                    "{}（{} 步操作）",
+                    s.transaction.label,
+                    s.transaction.ops.len()
+                )
+            },
+        );
+        frame.text(
+            Rect::new(x + 12., y + 34., w - 24., 22.),
+            &detail,
+            16.,
+            frame.colors.secondary,
+            Align::Left,
+        );
+        frame.button(
+            Rect::new(x + 12., y + 62., half, 32.),
+            Action::AgentAcceptProposal,
+            "接受提案",
+            18.,
+            staging.is_some(),
+            staging.is_some(),
+        );
+        frame.button(
+            Rect::new(x + 20. + half, y + 62., half, 32.),
+            Action::AgentRejectProposal,
+            "拒绝提案",
+            18.,
+            staging.is_some(),
+            false,
+        );
+
+        y += 114.;
+        if y + 38. <= rect.bottom() - 10. {
+            let script_count = self.scripts.tools().len();
+            frame.text(
+                Rect::new(x, y + 4., w - 116., 30.),
+                format!("Lua 脚本工具 · {script_count} 个"),
+                18.,
+                frame.colors.secondary,
+                Align::Left,
+            );
+            frame.button(
+                Rect::new(rect.right() - 124., y, 108., 36.),
+                Action::AgentReloadScripts,
+                "重载脚本",
+                18.,
+                true,
+                false,
+            );
+        }
     }
 }
 

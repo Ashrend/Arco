@@ -31,6 +31,8 @@ pub struct EditorHud<'a> {
     pub watch: bool,
     pub auto: bool,
     pub sort_by_type: bool,
+    pub mcp_active: bool,
+    pub has_proposal: bool,
     pub focused: Option<(TextField, &'a str, EditMark)>,
     pub notice: Option<&'a str>,
 }
@@ -348,7 +350,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     );
     left_bar(frame, layout, state);
     let top = width * (230. / 1920.) + 8.;
-    let scale = (rail / 84.).min((bottom - top) / 204.).max(0.01);
+    let scale = (rail / 84.).min((bottom - top) / 272.).max(0.01);
     for (index, (action, sprite)) in [
         (Action::Show(Panel::Timing), Sprite::Timeline),
         (Action::Show(Panel::Faults), Sprite::Check),
@@ -381,6 +383,34 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         state.project && !state.full_window,
         false,
     );
+    let mcp = Rect::new(
+        right + (rail - 76. * scale) * 0.5,
+        top + 204. * scale,
+        76. * scale,
+        60. * scale,
+    );
+    let mcp_highlight = state.mcp_active || state.has_proposal;
+    frame.tool_button(
+        mcp,
+        Action::Show(Panel::AgentMcp),
+        mcp_highlight,
+        !state.full_window,
+    );
+    if frame.paints() {
+        frame.paint.push(Paint::Label {
+            rect: mcp.inset(6. * scale),
+            value: if state.has_proposal { "MCP*" } else { "MCP" }.into(),
+            size: 18. * scale,
+            font: Font::Caption,
+            color: if mcp_highlight {
+                frame.colors.accent
+            } else {
+                frame.colors.text
+            },
+            align: Align::Center,
+            edit: None,
+        });
+    }
 }
 
 fn top_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {

@@ -18,8 +18,6 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::project::{Document, NEW_CHART, config_directory};
 
-pub const DEFAULT_MCP_PORT: u16 = 31742;
-
 /// User event dispatched from the local MCP listener thread onto the `winit` single-writer loop.
 pub struct McpUserEvent {
     pub request_json: String,

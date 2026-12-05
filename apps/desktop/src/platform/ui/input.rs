@@ -701,6 +701,7 @@ impl ViewportWindow {
             TextField::ObsHost => self.obs.settings().ip.clone(),
             TextField::ObsPort => self.obs.settings().port.to_string(),
             TextField::ObsPassword => self.obs.settings().password.clone(),
+            TextField::McpPort => self.preferences.mcp_port.to_string(),
             TextField::GridX => preferences.grid_x.clone(),
             TextField::GridY => preferences.grid_y.clone(),
             TextField::SkinSearch => self.ui.skin_search.clone(),
@@ -833,6 +834,7 @@ impl ViewportWindow {
                     TextField::ObsHost => "obs-host",
                     TextField::ObsPort => "obs-port",
                     TextField::ObsPassword => "obs-password",
+                    TextField::McpPort => "mcp-port",
                     _ => unreachable!(),
                 };
                 self.run_ui_command(&format!("{name} {input}"))?;

@@ -131,6 +131,20 @@ impl ViewportWindow {
                 };
                 self.start_mcp_bridge(port)
             }
+            "mcp-port" => {
+                let port = parse::<u16>(value)?;
+                if port < 1024 {
+                    return Err(invalid("MCP 端口范围应为 1024–65535"));
+                }
+                self.preferences.mcp_port = port;
+                self.preferences.save(&self.preferences_path)?;
+                if self.mcp_bridge.is_some() {
+                    self.stop_mcp_bridge();
+                    self.start_mcp_bridge(Some(port))
+                } else {
+                    Ok(format!("MCP 端口已设为 {port}"))
+                }
+            }
             "mcp-stop" => Ok(self.stop_mcp_bridge()),
             "mcp-status" => {
                 let status = match &self.mcp_bridge {

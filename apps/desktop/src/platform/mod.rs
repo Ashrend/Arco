@@ -41,7 +41,7 @@ use winit::{
 use crate::graphics::{DrawStatus, Graphics};
 use crate::project::{Preferences, SkinAssets, config_directory};
 use chart_view::ChartView;
-use mcp_bridge::{DEFAULT_MCP_PORT, LiveMcpBridge, McpUserEvent};
+use mcp_bridge::{LiveMcpBridge, McpUserEvent};
 use obs_session::ObsSession;
 use ui::UiState;
 
@@ -416,7 +416,13 @@ impl ViewportWindow {
         viewport.reload_skin()?;
         let _ = viewport.reload_scripts();
         viewport.sync_agent_menu();
-        if let Some(port) = mcp_port {
+        let startup_mcp_port = mcp_port.or_else(|| {
+            viewport
+                .preferences
+                .mcp_auto_start
+                .then_some(viewport.preferences.mcp_port)
+        });
+        if let Some(port) = startup_mcp_port {
             match LiveMcpBridge::start(port, viewport.event_proxy.clone()) {
                 Ok(bridge) => {
                     let msg = format!("实时 MCP 服务已启动 · {}", bridge.endpoint());
@@ -700,7 +706,7 @@ impl ViewportWindow {
                 self.agent_mode.label_zh()
             ));
         }
-        let port = port.unwrap_or(DEFAULT_MCP_PORT);
+        let port = port.unwrap_or(self.preferences.mcp_port);
         let bridge = LiveMcpBridge::start(port, self.event_proxy.clone())?;
         let endpoint = bridge.endpoint();
         self.mcp_bridge = Some(bridge);
