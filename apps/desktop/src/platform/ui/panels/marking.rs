@@ -1,29 +1,19 @@
-use arcade_editor::{
-    CommandInvocation, CommandReadContext, NoteAction, ParamValue, RadialMenuModel,
-    ResolvedMenuItem, Tool, parse_curve,
-};
+use arcade_editor::CommandReadContext;
 use arcade_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
 
+use super::wheel::Wheel;
 use crate::platform::{
     ViewportWindow,
+    radial_menu::MenuItem,
     ui::{MENU_FADE, MarkingMenu},
 };
 
 impl ViewportWindow {
     pub(super) fn draw_marking_menu(&self, frame: &mut Frame, layout: &Layout, menu: MarkingMenu) {
-        let pointer = self.pointer.map(|point| layout.logical_point(point));
-        let joints: Vec<_> = menu
-            .joints
-            .into_iter()
-            .flatten()
-            .chain([menu.origin])
-            .collect();
+        let pointer = self.marking_pointer(menu, layout);
+        let joints = self.ui.menu_joints.iter().copied().chain([menu.origin]);
         let trace = frame.colors.accent;
-        for (from, to) in joints
-            .iter()
-            .copied()
-            .zip(joints.iter().copied().skip(1).chain(pointer))
-        {
+        for (from, to) in joints.clone().zip(joints.clone().skip(1).chain(pointer)) {
             frame.line(from, to, 3., trace);
         }
         for [x, y] in joints {
@@ -36,144 +26,95 @@ impl ViewportWindow {
         frame.block(layout.bounds);
         let elapsed = menu.entered.elapsed().as_secs_f32() / MENU_FADE.as_secs_f32();
         let alpha = (255. * (1. - (1. - elapsed.clamp(0., 1.)).powi(2))).round() as u8;
-        for (rect, action, label) in self.menu_choices(menu) {
-            let hovered = pointer.is_some_and(|p| rect.contains(p));
-            frame.flyout_pill(rect, action, &label, 25., hovered, alpha);
-        }
+        let items = &self.ui.menu_items;
+        let wheel = Wheel::for_menu(items, menu.origin, layout.bounds);
+        let hovered = pointer.and_then(|point| wheel.item_at(point));
+        wheel.draw(frame, items, None, hovered, alpha, |index| {
+            Action::DynamicMenuItem(index as u16)
+        });
+        let (title, detail) = if let Some(index) = hovered {
+            let item = &items[index];
+            let hint = if !item.availability.is_enabled() {
+                "当前不可用"
+            } else if menu.pinned && item.item.submenu.is_some() {
+                "点击展开"
+            } else if menu.pinned {
+                "点击确认"
+            } else if item.item.submenu.is_some() {
+                "停留展开"
+            } else {
+                "松开确认"
+            };
+            (item.item.label.as_str(), hint)
+        } else if items.is_empty() {
+            (
+                "无可用命令",
+                if menu.pinned {
+                    "点击收起"
+                } else {
+                    "松开收起"
+                },
+            )
+        } else {
+            (
+                "右键轮盘",
+                if menu.pinned {
+                    "点击中央收起"
+                } else {
+                    "松开取消"
+                },
+            )
+        };
+        wheel.hub_text(frame, title, detail, alpha);
+        wheel.hub_action(frame, Action::CloseMarkingMenu);
+    }
+
+    pub(in crate::platform::ui) fn marking_pointer(
+        &self,
+        menu: MarkingMenu,
+        layout: &Layout,
+    ) -> Option<[f32; 2]> {
+        self.pointer
+            .map(|point| layout.logical_point(point))
+            .filter(|point| {
+                menu.pinned || (point[0] - menu.origin[0]).hypot(point[1] - menu.origin[1]) >= 6.
+            })
     }
 
     pub(in crate::platform::ui) fn resolve_marking_items(
         &self,
         menu: MarkingMenu,
-    ) -> Vec<ResolvedMenuItem> {
-        let ctx = CommandReadContext {
+    ) -> Vec<MenuItem> {
+        let context = CommandReadContext {
             editor: &self.chart.editor,
             grid_enabled: self.chart.show_grid,
             grid_density: self.chart.grid_density,
         };
-        let page_id = menu.page.page_id(&self.ui.dynamic_menu_pages);
-        self.radial_menu.resolve(page_id, &ctx, &self.commands)
+        let page = menu.page.page_id(&self.ui.dynamic_menu_pages);
+        self.resolve_menu(&self.radial_menu, page, &context)
     }
 
     pub(in crate::platform::ui) fn resolved_menu_item_for_action(
         &self,
         menu: MarkingMenu,
         action: Action,
-    ) -> Option<ResolvedMenuItem> {
-        let items = self.resolve_marking_items(menu);
-        items
+    ) -> Option<MenuItem> {
+        let Action::DynamicMenuItem(index) = action else {
+            return None;
+        };
+        let id = &self.ui.menu_items.get(usize::from(index))?.item.id;
+        self.resolve_marking_items(menu)
             .into_iter()
-            .enumerate()
-            .find(|(index, item)| menu_item_action(*index, item) == action)
-            .map(|(_, item)| item)
+            .find(|item| item.item.id == *id)
     }
 
-    pub(in crate::platform::ui) fn menu_has_submenu(
-        &self,
-        menu: MarkingMenu,
-        action: Action,
-    ) -> bool {
-        self.resolved_menu_item_for_action(menu, action)
-            .is_some_and(|item| item.submenu.is_some())
+    pub(in crate::platform::ui) fn menu_has_submenu(&self, action: Action) -> bool {
+        let Action::DynamicMenuItem(index) = action else {
+            return false;
+        };
+        self.ui
+            .menu_items
+            .get(usize::from(index))
+            .is_some_and(|item| item.availability.is_enabled() && item.item.submenu.is_some())
     }
-
-    pub(in crate::platform::ui) fn menu_choices(
-        &self,
-        menu: MarkingMenu,
-    ) -> Vec<(Rect, Action, String)> {
-        let items = self.resolve_marking_items(menu);
-        let count = items.len();
-        let positions = if count > 4 { count + count % 2 } else { count };
-        items
-            .into_iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let action = menu_item_action(i, &item);
-                let degrees =
-                    (if count > 4 { 180. } else { 0. }) + 360. * i as f32 / positions as f32;
-                let angle = menu_degrees(degrees).to_radians();
-                let (sin, cos) = angle.sin_cos();
-                let span = 60. + 10. * positions.max(6) as f32;
-                let rise = 50. + 12. * positions.max(3) as f32;
-                let radius = span * rise / (rise * cos).hypot(span * sin);
-                let center = [menu.origin[0] + cos * radius, menu.origin[1] - sin * radius];
-                let width = item
-                    .label
-                    .chars()
-                    .map(|ch| if ch.is_ascii() { 17. } else { 30. })
-                    .sum::<f32>()
-                    + 32.;
-                let size = [width.max(52.), 57.];
-                (
-                    Rect::new(
-                        center[0] - size[0] / 2.,
-                        center[1] - size[1] / 2.,
-                        size[0],
-                        size[1],
-                    ),
-                    action,
-                    item.label,
-                )
-            })
-            .collect()
-    }
-}
-
-fn menu_item_action(index: usize, item: &ResolvedMenuItem) -> Action {
-    if item.command.is_none() && item.submenu.as_deref() == Some(RadialMenuModel::PAGE_MORE_CURVES)
-    {
-        return Action::MoreArcCurves;
-    }
-    if let Some(invocation) = &item.command
-        && let Some(action) = builtin_command_action(invocation)
-    {
-        return action;
-    }
-    Action::DynamicMenuItem(index as u16)
-}
-
-fn builtin_command_action(invocation: &CommandInvocation) -> Option<Action> {
-    match invocation.id.as_str() {
-        "edit.cancel" => Some(Action::Note(NoteAction::Cancel)),
-        "edit.copy" => Some(Action::Note(NoteAction::Copy)),
-        "edit.cut" => Some(Action::Note(NoteAction::Cut)),
-        "edit.delete" => Some(Action::Note(NoteAction::Delete)),
-        "edit.snap_timing" => Some(Action::Note(NoteAction::SnapTiming)),
-        "edit.mirror" => Some(Action::Note(NoteAction::Mirror)),
-        "view.toggle_grid" => Some(Action::ToggleGrid),
-        "tool.enable_creation" => Some(Action::CreateMenu),
-        "tool.toggle_creation" => Some(Action::ToggleCreation),
-        "tool.select_mode" => match invocation.args.get("tool").and_then(ParamValue::as_str) {
-            Some("select") => Some(Action::IdleCreation),
-            Some("tap") => Some(Action::Create(Tool::Tap)),
-            Some("hold") => Some(Action::Create(Tool::Hold)),
-            Some("arc") => Some(Action::Create(Tool::Arc)),
-            Some("arctap") => Some(Action::Create(Tool::ArcTap)),
-            _ => None,
-        },
-        "tool.arc.toggle_line" => Some(Action::ToggleArcLine),
-        "tool.arc.toggle_color" => Some(Action::ToggleArcColor),
-        "tool.arc.set_curve" => invocation
-            .args
-            .get("curve")
-            .and_then(ParamValue::as_str)
-            .and_then(parse_curve)
-            .map(Action::SetArcCurve),
-        "tool.arctap.set_standalone" => invocation
-            .args
-            .get("standalone")
-            .and_then(ParamValue::as_bool)
-            .map(Action::SetArcTapStandalone),
-        _ => None,
-    }
-}
-
-fn menu_degrees(angle: f32) -> f32 {
-    let base = (angle / 180.).floor() * 180.;
-    let d = (angle - base) / 90. - 1.;
-    base + (1.
-        + (std::f32::consts::FRAC_PI_2 * d.abs().powf(1.2))
-            .sin()
-            .copysign(d))
-        * 90.
 }

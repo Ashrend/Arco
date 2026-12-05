@@ -62,7 +62,7 @@ impl ViewportWindow {
         }
     }
 }
-const PAGES: [(SettingsPage, &str, Sprite); 9] = [
+const PAGES: [(SettingsPage, &str, Sprite); 10] = [
     (SettingsPage::Appearance, "外观", Sprite::Settings),
     (SettingsPage::Video, "视频", Sprite::Camera),
     (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
@@ -70,6 +70,7 @@ const PAGES: [(SettingsPage, &str, Sprite); 9] = [
     (SettingsPage::Volume, "音频", Sprite::Volume),
     (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
     (SettingsPage::Grid, "网格线", Sprite::Grid),
+    (SettingsPage::RadialMenu, "右键轮盘", Sprite::Settings),
     (SettingsPage::Agent, "AI 与 MCP", Sprite::Agent),
     (SettingsPage::About, "关于", Sprite::Folder),
 ];
@@ -151,6 +152,7 @@ impl ViewportWindow {
             SettingsPage::Skin => self.skin_content(frame, layout, legacy),
             SettingsPage::Hotkeys => self.hotkey_panel(frame, legacy),
             SettingsPage::Video => self.video_settings(frame, layout, body),
+            SettingsPage::RadialMenu => self.radial_settings(frame, body),
             SettingsPage::Appearance => {
                 let card = frame.setting_card_reserved(
                     body,

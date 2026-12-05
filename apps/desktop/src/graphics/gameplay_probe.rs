@@ -140,6 +140,56 @@ fn read_pixels(
         .collect()
 }
 
+#[cfg(windows)]
+impl super::Graphics {
+    pub(crate) fn capture_chrome(
+        &mut self,
+        scene: &arcade_presentation::playfield::PlayfieldFrame<'_>,
+        layout: &arcade_presentation::ui::Layout,
+        frame: &arcade_presentation::ui::Frame,
+    ) -> image::RgbaImage {
+        let [width, height] = layout.size;
+        let extent = gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = |format, usage| {
+            self.device.create_texture(&gpu::TextureDescriptor {
+                label: Some("Wheel test readback"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let format = self.config.format;
+        let color = texture(
+            format,
+            gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        );
+        let depth = texture(DEPTH_FORMAT, gpu::TextureUsages::RENDER_ATTACHMENT)
+            .create_view(&Default::default());
+        let view = color.create_view(&Default::default());
+        self.playfield.stage(&self.device, &self.queue, scene);
+        let scene = self.playfield.encode(&self.device, &view, &depth, scene);
+        let chrome = self
+            .ui
+            .render(&self.device, &self.queue, &view, layout, frame);
+        let mut pixels = read_pixels(&self.device, &self.queue, &color, [scene, chrome]);
+        if format == gpu::TextureFormat::Bgra8Unorm {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        self.invalidate();
+        image::RgbaImage::from_raw(width, height, pixels).unwrap()
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan adapter"]
 fn editor_chrome_meets_playfield_pixels() {

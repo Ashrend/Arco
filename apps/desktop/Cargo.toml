@@ -23,7 +23,7 @@ winresource = "0.1.34"
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 arcade-aff = { path = "../../crates/aff" }
 arcade-chart = { path = "../../crates/chart" }
-arcade-editor = { path = "../../crates/editor" }
+arcade-editor = { path = "../../crates/editor", features = ["serde"] }
 arcade-playback = { path = "../../crates/playback" }
 arcade-presentation = { path = "../../crates/presentation" }
 arcade-protocol = { path = "../../crates/protocol" }

@@ -11,9 +11,10 @@ use super::input::timing_text;
 use crate::platform::edit_panel::property_value;
 
 pub(super) mod dialogs;
-mod marking;
+pub(super) mod marking;
 mod settings;
 mod skin;
+pub(super) mod wheel;
 
 const RESOLUTIONS: [&str; 10] = [
     "800x450",
@@ -518,7 +519,7 @@ impl ViewportWindow {
         }
     }
 
-    fn draw_left_field(
+    pub(in crate::platform::ui) fn draw_left_field(
         &self,
         frame: &mut Frame,
         rect: Rect,

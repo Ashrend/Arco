@@ -64,6 +64,7 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 align: Align::Center,
                 font: Font::Score,
                 edit: None,
+                fit: false,
             });
         }
     });
@@ -142,6 +143,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
             align: Align::Left,
             font: Font::Score,
             edit: None,
+            fit: false,
         });
     }
     let progress = Rect::new(info.x + 4., 106., 396.6666, 8.);
@@ -211,6 +213,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
                 align: Align::Left,
                 font: Font::Regular,
                 edit: focused.map(|(_, _, edit)| edit),
+                fit: false,
             });
         }
         frame.control(

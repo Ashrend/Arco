@@ -370,6 +370,30 @@ fn idle_with_selection(ctx: &CommandReadContext<'_>) -> Availability {
     }
 }
 
+fn creation_mode(ctx: &CommandReadContext<'_>) -> Availability {
+    if ctx.editor.creation_enabled() && !ctx.editor.has_operation() {
+        Availability::Enabled
+    } else {
+        Availability::Disabled("请在空闲的点立得模式下选择工具".into())
+    }
+}
+
+fn creation_arc(ctx: &CommandReadContext<'_>) -> Availability {
+    if ctx.editor.active_tool() == Tool::Arc && !ctx.editor.has_operation() {
+        Availability::Enabled
+    } else {
+        Availability::Disabled("请先选择 Arc 创建工具".into())
+    }
+}
+
+fn creation_arc_tap(ctx: &CommandReadContext<'_>) -> Availability {
+    if ctx.editor.active_tool() == Tool::ArcTap && !ctx.editor.has_operation() {
+        Availability::Enabled
+    } else {
+        Availability::Disabled("请先选择 ArcTap 创建工具".into())
+    }
+}
+
 fn register_builtins(reg: &mut CommandRegistry) {
     let mut add = |id: &str,
                    title: &str,
@@ -1076,7 +1100,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        always_enabled,
+        creation_mode,
         |ctx, inv| {
             let tool = match inv.args.get("tool").and_then(ParamValue::as_str) {
                 Some("select") => Tool::Select,
@@ -1104,7 +1128,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        always_enabled,
+        creation_arc,
         |ctx, _| {
             ctx.editor.toggle_arc_line();
             Ok(CommandOutcome::default())
@@ -1119,7 +1143,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        always_enabled,
+        creation_arc,
         |ctx, _| {
             ctx.editor.toggle_arc_color();
             Ok(CommandOutcome::default())
@@ -1134,7 +1158,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        always_enabled,
+        creation_arc,
         |ctx, _| {
             ctx.editor.cycle_arc_curve();
             Ok(CommandOutcome::default())
@@ -1155,7 +1179,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        always_enabled,
+        creation_arc,
         |ctx, inv| {
             let curve = inv
                 .args
@@ -1178,7 +1202,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        always_enabled,
+        creation_arc_tap,
         |ctx, _| {
             ctx.editor.toggle_arc_tap_mode();
             Ok(CommandOutcome::default())
@@ -1199,7 +1223,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        always_enabled,
+        creation_arc_tap,
         |ctx, inv| {
             let standalone = inv
                 .args

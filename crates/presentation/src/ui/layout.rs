@@ -56,6 +56,43 @@ impl Rect {
     }
 }
 
+/// A circular sector in UI coordinates. Angles are in radians, clockwise from the right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sector {
+    pub center: [f32; 2],
+    pub inner: f32,
+    pub outer: f32,
+    pub angle: f32,
+    pub half_angle: f32,
+}
+
+impl Sector {
+    pub fn contains(self, [x, y]: [f32; 2]) -> bool {
+        let dx = x - self.center[0];
+        let dy = y - self.center[1];
+        let distance = dx.mul_add(dx, dy * dy);
+        distance >= self.inner * self.inner
+            && distance <= self.outer * self.outer
+            && (self.half_angle >= std::f32::consts::PI
+                || dx * self.angle.cos() + dy * self.angle.sin()
+                    >= distance.sqrt() * self.half_angle.cos())
+    }
+
+    pub fn midpoint(self) -> [f32; 2] {
+        let radius = (self.inner + self.outer) * 0.5;
+        [
+            self.center[0] + self.angle.cos() * radius,
+            self.center[1] + self.angle.sin() * radius,
+        ]
+    }
+
+    pub(super) fn scale(&mut self, scale: f32) {
+        self.center = self.center.map(|value| value * scale);
+        self.inner *= scale;
+        self.outer *= scale;
+    }
+}
+
 /// Desktop metrics use 1.5 design units per logical pixel. Playback uses the skin's 1920-wide canvas.
 pub struct Layout {
     pub bounds: Rect,

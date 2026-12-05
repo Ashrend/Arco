@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use arcade_chart::Timing;
-use arcade_editor::{CommandExecContext, CommandInvocation, Property, PropertyField};
+use arcade_editor::{Availability, CommandExecContext, CommandInvocation, Property, PropertyField};
 use arcade_presentation::ui::{Action, Panel};
 
 use super::{ViewportWindow, is_dropdown};
@@ -20,19 +20,25 @@ impl ViewportWindow {
         {
             return;
         }
-        let dynamic_invocation =
-            if let (Some(menu), Action::DynamicMenuItem(_)) = (self.ui.menu, action) {
-                self.resolved_menu_item_for_action(menu, action)
-                    .and_then(|item| item.command)
-            } else {
-                None
-            };
-        self.ui.menu = None;
+        let menu_item = if let (Some(menu), Action::DynamicMenuItem(_)) = (self.ui.menu, action) {
+            self.resolved_menu_item_for_action(menu, action)
+        } else {
+            None
+        };
+        self.close_marking_menu();
         if self.ui.dropdown.is_some() && !is_dropdown(action) {
             self.ui.dropdown = None;
         }
-        let result = if let Some(invocation) = dynamic_invocation {
-            self.execute_engine_command(&invocation)
+        let result = if let Some(item) = menu_item {
+            match item.availability {
+                Availability::Enabled => item
+                    .item
+                    .command
+                    .as_ref()
+                    .map_or(Ok(()), |invocation| self.execute_engine_command(invocation)),
+                Availability::Disabled(reason) => Err(invalid(&reason)),
+                Availability::Hidden => Ok(()),
+            }
         } else {
             self.execute_ui_action(action)
         };
@@ -67,7 +73,11 @@ impl ViewportWindow {
                 self.show_ui_panel(page.panel());
                 self.ui.panel_opened = None;
                 self.ui.settings_page = page;
+                if page == arcade_presentation::ui::SettingsPage::RadialMenu {
+                    self.open_radial_settings();
+                }
             }
+            Action::Radial(action) => self.apply_radial_action(action)?,
             Action::SystemAppearance
             | Action::LightAppearance
             | Action::DarkAppearance
@@ -387,7 +397,7 @@ impl ViewportWindow {
                     self.chart.editor.toggle_creation();
                 }
             }
-            Action::MoreArcCurves | Action::DynamicMenuItem(_) => {}
+            Action::MoreArcCurves | Action::DynamicMenuItem(_) | Action::CloseMarkingMenu => {}
             Action::McpToggle => {
                 if self.mcp_bridge.is_some() {
                     let msg = self.stop_mcp_bridge();
@@ -557,6 +567,12 @@ impl ViewportWindow {
         };
         if let Some(message) = outcome.message {
             self.announce(message);
+        }
+        if matches!(
+            invocation.id.as_str(),
+            "proposal.accept" | "proposal.reject" | "edit.cancel"
+        ) {
+            self.sync_agent_menu();
         }
         Ok(())
     }

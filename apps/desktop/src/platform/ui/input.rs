@@ -269,8 +269,10 @@ impl ViewportWindow {
     pub(in crate::platform) fn ui_motion(&mut self) {
         self.drag_ui_slider();
         if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned)
+            && let Some(layout) = self.ui_layout(Instant::now())
+            && self.marking_pointer(menu, &layout).is_some()
             && let Some(action) = self.ui_hit().and_then(|hit| hit.action)
-            && self.menu_has_submenu(menu, action)
+            && self.menu_has_submenu(action)
         {
             if self
                 .ui
@@ -359,8 +361,7 @@ impl ViewportWindow {
         self.ui_pointer_released();
         self.ui.button_motion = None;
         self.ui.pressed = None;
-        self.ui.menu = None;
-        self.ui.menu_hover = None;
+        self.close_marking_menu();
     }
 
     pub(in crate::platform) fn ui_right(&mut self, pressed: bool) {
@@ -372,13 +373,17 @@ impl ViewportWindow {
             {
                 self.open_marking_menu(false);
             }
-        } else if self.ui.menu.is_some_and(|menu| !menu.pinned) {
-            let action = self.ui_hit().and_then(|hit| hit.action);
+        } else if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned) {
+            let action = self
+                .ui_layout(Instant::now())
+                .and_then(|layout| self.marking_pointer(menu, &layout))
+                .and_then(|_| self.ui_hit())
+                .and_then(|hit| hit.action);
             self.ui.menu_hover = None;
             if let Some(action) = action {
                 self.apply_ui_action(action);
             } else {
-                self.ui.menu = None;
+                self.close_marking_menu();
             }
         }
         self.window.request_redraw();
@@ -391,17 +396,24 @@ impl ViewportWindow {
         let origin = self
             .pointer
             .map_or(layout.bounds.center(), |point| layout.logical_point(point));
-        self.ui.menu = Some(MarkingMenu {
+        let index = if self.chart.editor.has_operation() {
+            2
+        } else {
+            usize::from(self.chart.editor.creation_enabled())
+        };
+        let page = MarkingPage::from_page_id(
+            &self.radial_menu.profile().entries[index],
+            &mut self.ui.dynamic_menu_pages,
+        );
+        self.close_marking_menu();
+        let menu = MarkingMenu {
             origin,
             pinned,
-            page: if self.chart.editor.creation_enabled() {
-                MarkingPage::Creation
-            } else {
-                MarkingPage::Root
-            },
+            page,
             entered: Instant::now(),
-            joints: [None; 3],
-        });
+        };
+        self.ui.menu_items = self.resolve_marking_items(menu);
+        self.ui.menu = Some(menu);
         self.window.request_redraw();
     }
 
@@ -563,12 +575,13 @@ impl ViewportWindow {
         if key == KeyCode::Escape
             && (self.ui.panel.is_some() || self.ui.menu.is_some() || self.ui.dropdown.is_some())
         {
-            if self.ui.rebind.take().is_none()
-                && self.ui.dropdown.take().is_none()
-                && self.ui.menu.take().is_none()
-            {
-                self.close_ui_panel();
-                self.confirm_close = false;
+            if self.ui.rebind.take().is_none() && self.ui.dropdown.take().is_none() {
+                if self.ui.menu.is_some() {
+                    self.close_marking_menu();
+                } else {
+                    self.close_ui_panel();
+                    self.confirm_close = false;
+                }
             }
             self.update_status();
             return true;
@@ -610,6 +623,9 @@ impl ViewportWindow {
             TextField::SkinSearch => {
                 self.ui.skin_search.clone_from(&input.text);
                 self.ui.skin_page = 0;
+            }
+            TextField::Radial(arcade_presentation::ui::RadialField::Search) => {
+                self.search_radial(&input.text.clone())
             }
             _ => {}
         }
@@ -705,6 +721,7 @@ impl ViewportWindow {
             TextField::GridX => preferences.grid_x.clone(),
             TextField::GridY => preferences.grid_y.clone(),
             TextField::SkinSearch => self.ui.skin_search.clone(),
+            TextField::Radial(field) => self.radial_field(field),
             TextField::MusicVolume => volume_text(preferences.music_volume),
             TextField::EffectVolume => volume_text(preferences.effect_volume),
             TextField::AudioDeviceBuffer => preferences.audio_output.device_frames.to_string(),
@@ -752,6 +769,7 @@ impl ViewportWindow {
             }
             TextField::Command => return self.run_ui_command(input),
             TextField::SkinSearch => return Ok(()),
+            TextField::Radial(field) => return self.edit_radial_field(field, input),
             TextField::Time => self.seek_displayed_time(i64::from(parse::<i32>(input)?)),
             TextField::Velocity => {
                 let velocity: f32 = parse(input)?;

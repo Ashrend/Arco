@@ -1,10 +1,12 @@
 mod atlas;
+mod fit;
 mod text;
 
 use std::{io, path::Path, sync::Arc};
 
 use arcade_presentation::ui::{
-    Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sprite,
+    Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sector,
+    Sprite,
 };
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
@@ -182,6 +184,13 @@ impl UiPass {
                         },
                     );
                 }
+                Paint::Sector {
+                    sector,
+                    width,
+                    color,
+                } => {
+                    self.sector(layout, *sector, *width, *color);
+                }
                 Paint::SkinFill { rect, color } => {
                     self.quad(layout, *rect, WHITE, *color, layout.bounds)
                 }
@@ -228,20 +237,22 @@ impl UiPass {
                     align,
                     font,
                     edit,
+                    fit,
                 } => {
-                    self.label(
-                        queue,
-                        layout,
-                        Label {
-                            rect: *rect,
-                            value,
-                            size: *size,
-                            color: *color,
-                            align: *align,
-                            font: *font,
-                            edit: *edit,
-                        },
-                    );
+                    let label = Label {
+                        rect: *rect,
+                        value,
+                        size: *size,
+                        color: *color,
+                        align: *align,
+                        font: *font,
+                        edit: *edit,
+                    };
+                    if *fit {
+                        self.fitted_label(queue, layout, label);
+                    } else {
+                        self.label(queue, layout, label);
+                    }
                 }
                 Paint::Line {
                     from,
@@ -486,6 +497,56 @@ impl UiPass {
         }
     }
 
+    fn fitted_label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
+        let clip = label.rect.intersect(layout.bounds);
+        if clip.width <= 0. || clip.height <= 0. || label.value.trim().is_empty() {
+            return;
+        }
+        let size = label
+            .font
+            .physical_size(label.size, layout.scale, label.rect.height);
+        let glyphs: Vec<_> = label
+            .value
+            .chars()
+            .map(|character| {
+                let printable = if character.is_whitespace() && character != '\u{3000}' {
+                    ' '
+                } else {
+                    character
+                };
+                (
+                    character,
+                    self.atlas.glyph(queue, printable, size, label.font),
+                )
+            })
+            .collect();
+        let fitted = fit::fit_text(
+            &glyphs,
+            f32::from(size),
+            [clip.width * layout.scale, clip.height * layout.scale],
+        );
+        let [cx, cy] = clip.center();
+        let scale = fitted.scale / layout.scale;
+        let top_baseline = cy + fitted.first_baseline() * scale;
+        for (index, line) in fitted.lines.iter().enumerate() {
+            let baseline = top_baseline + index as f32 * fitted.line_height * scale;
+            let mut x = cx - line.center_offset() * scale;
+            for (_, glyph) in line.glyphs {
+                let metrics = glyph.metrics;
+                if let Some(tile) = glyph.tile {
+                    let rect = Rect::new(
+                        x + metrics.xmin as f32 * scale,
+                        baseline - (metrics.height as f32 + metrics.ymin as f32) * scale,
+                        tile.width as f32 * scale,
+                        tile.height as f32 * scale,
+                    );
+                    self.quad_uv(layout, rect, tile.edges(), label.color, clip);
+                }
+                x += metrics.advance_width * scale;
+            }
+        }
+    }
+
     fn quad(&mut self, layout: &Layout, rect: Rect, tile: Tile, color: Color, clip: Rect) {
         self.quad_uv(layout, rect, tile.uv(), color, clip);
     }
@@ -546,6 +607,37 @@ impl UiPass {
     }
 
     /// Interpolate in device pixels so both the inner and outer curve retain fractional coverage.
+    fn sector(&mut self, layout: &Layout, sector: Sector, width: f32, color: Color) {
+        if sector.outer <= 0. {
+            return;
+        }
+        let outer = sector.outer * layout.scale;
+        let thickness = width * layout.scale;
+        let distance = outer + 1. + (-thickness).max(0.);
+        let [cx, cy] = sector.center;
+        let (sin, cos) = sector.angle.sin_cos();
+        let parameters = [
+            -outer,
+            sector.inner * layout.scale,
+            sector.half_angle.cos(),
+            thickness,
+        ];
+        let color = normalized_color(color);
+        let vertex = |x: f32, y: f32| Vertex {
+            position: clip_point(layout, [cx + x / layout.scale, cy + y / layout.scale]),
+            uv: [cos * x + sin * y, cos * y - sin * x],
+            color,
+            shape: parameters,
+        };
+        let [a, b, c, d] = [
+            vertex(-distance, -distance),
+            vertex(distance, -distance),
+            vertex(distance, distance),
+            vertex(-distance, distance),
+        ];
+        self.vertices.extend([a, b, c, a, c, d]);
+    }
+
     fn rounded(&mut self, layout: &Layout, shape: Shape) {
         self.rounded_around(layout, shape, None);
     }

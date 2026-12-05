@@ -209,6 +209,7 @@ impl Frame {
                 color,
                 align: Align::Center,
                 edit: None,
+                fit: false,
             });
         }
     }

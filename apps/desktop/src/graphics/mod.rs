@@ -550,6 +550,25 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 hash.float(*width);
                 hash.color(*color);
             }
+            Paint::Sector {
+                sector,
+                width,
+                color,
+            } => {
+                hash.word(9);
+                for value in [
+                    sector.center[0],
+                    sector.center[1],
+                    sector.inner,
+                    sector.outer,
+                    sector.angle,
+                    sector.half_angle,
+                    *width,
+                ] {
+                    hash.float(value);
+                }
+                hash.color(*color);
+            }
             Paint::Fill { rect, color } => {
                 hash.word(4);
                 hash.rect(*rect);
@@ -594,6 +613,7 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 align,
                 font,
                 edit,
+                fit,
             } => {
                 hash.word(7);
                 hash.rect(*rect);
@@ -602,6 +622,7 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 hash.color(*color);
                 hash.word(*align as u64);
                 hash.word(*font as u64);
+                hash.word(u64::from(*fit));
                 match edit {
                     Some(EditMark {
                         cursor,

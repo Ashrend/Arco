@@ -1,7 +1,7 @@
 use arcade_chart::{EventId, TimingGroupId};
 use arcade_editor::{NoteAction, PropertyField, ReselectField, Tool};
 
-use super::{Palette, Rect};
+use super::{Palette, Rect, Sector};
 
 pub type Color = [u8; 4];
 pub const WHITE: Color = [242, 241, 245, 255];
@@ -163,6 +163,12 @@ pub enum Paint {
         width: f32,
         color: Color,
     },
+    /// Zero width fills the sector, positive draws an inside outline, and negative adds a shadow.
+    Sector {
+        sector: Sector,
+        width: f32,
+        color: Color,
+    },
     Fill {
         rect: Rect,
         color: Color,
@@ -187,6 +193,7 @@ pub enum Paint {
         align: Align,
         font: Font,
         edit: Option<EditMark>,
+        fit: bool,
     },
     Line {
         from: [f32; 2],
@@ -233,6 +240,7 @@ pub enum SettingsPage {
     Volume,
     Hotkeys,
     Grid,
+    RadialMenu,
     Agent,
     About,
 }
@@ -276,7 +284,52 @@ pub enum TextField {
     EffectVolume,
     AudioDeviceBuffer,
     AudioInputBuffer,
+    Radial(RadialField),
     Songlist(SonglistField),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadialField {
+    Title,
+    Label,
+    Search,
+    Param(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadialAction {
+    Entry(u8),
+    Item(u8),
+    Preview(u8),
+    PreviewState(u8),
+    PreviewActual(bool),
+    PreviewBack,
+    Back,
+    OpenChild,
+    OpenPages,
+    NewPage,
+    Link,
+    RemovePage,
+    AddCommand,
+    ChangeCommand,
+    AddSlot,
+    EnterCommand,
+    ClearEnter,
+    Remove,
+    Move(i8),
+    MoveToPage,
+    Layout,
+    Direction(u8),
+    Condition,
+    Pick(u16),
+    PickerPage(i8),
+    ClosePicker,
+    ItemPage(i8),
+    ParamPage(i8),
+    Apply,
+    Reset,
+    Import,
+    Export,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -414,6 +467,8 @@ pub enum Action {
     IdleCreation,
     ToggleCreation,
     DynamicMenuItem(u16),
+    CloseMarkingMenu,
+    Radial(RadialAction),
     McpToggle,
     McpAutoStart,
     McpCopyEndpoint,
@@ -427,6 +482,7 @@ pub enum Action {
 pub struct Hit {
     pub rect: Rect,
     pub action: Option<Action>,
+    sector: Option<Sector>,
 }
 
 #[derive(Default)]
@@ -531,6 +587,10 @@ impl Frame {
                 | Paint::Thumbnail { rect, .. }
                 | Paint::Shadow { rect, .. }
                 | Paint::Ring { rect, .. } => transform(rect),
+                Paint::Sector { sector, width, .. } => {
+                    sector.scale(scale);
+                    *width *= scale;
+                }
                 Paint::Line {
                     from, to, width, ..
                 } => {
@@ -542,15 +602,17 @@ impl Frame {
         }
         for hit in &mut self.hits[first_hit..] {
             transform(&mut hit.rect);
+            if let Some(sector) = &mut hit.sector {
+                sector.scale(scale);
+            }
         }
     }
 
     pub fn hit(&self, point: [f32; 2]) -> Option<Hit> {
-        self.hits
-            .iter()
-            .rev()
-            .copied()
-            .find(|hit| hit.rect.contains(point))
+        self.hits.iter().rev().copied().find(|hit| {
+            hit.sector
+                .map_or_else(|| hit.rect.contains(point), |sector| sector.contains(point))
+        })
     }
 
     pub fn control_rect(&self, action: Action) -> Option<Rect> {
@@ -628,12 +690,31 @@ impl Frame {
     }
 
     pub fn block(&mut self, rect: Rect) {
-        self.hits.push(Hit { rect, action: None });
+        self.hits.push(Hit {
+            rect,
+            action: None,
+            sector: None,
+        });
     }
     pub fn region(&mut self, rect: Rect, action: Action) {
         self.hits.push(Hit {
             rect,
             action: Some(action),
+            sector: None,
+        });
+    }
+    pub fn sector_region(&mut self, sector: Sector, anchor: Rect, action: Action) {
+        self.hits.push(Hit {
+            rect: anchor,
+            action: Some(action),
+            sector: Some(sector),
+        });
+    }
+    pub fn sector(&mut self, sector: Sector, width: f32, color: Color) {
+        self.emit(Paint::Sector {
+            sector,
+            width,
+            color,
         });
     }
     pub fn fill(&mut self, rect: Rect, color: Color) {
@@ -674,6 +755,7 @@ impl Frame {
             align,
             font: Font::Regular,
             edit: None,
+            fit: false,
         });
     }
     /// Fluent 2 Semibold desktop text for titles, headings, card titles, and primary emphasis.
@@ -696,6 +778,30 @@ impl Frame {
             align,
             font: Font::Semibold,
             edit: None,
+            fit: false,
+        });
+    }
+    /// Center a label, wrapping and scaling it to keep the complete text in its bounds.
+    pub fn fitted_text(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        color: Color,
+        font: Font,
+    ) {
+        if !self.paints() {
+            return;
+        }
+        self.emit(Paint::Label {
+            rect,
+            value: value.into(),
+            size,
+            color,
+            align: Align::Center,
+            font,
+            edit: None,
+            fit: true,
         });
     }
     pub fn line(&mut self, from: [f32; 2], to: [f32; 2], width: f32, color: Color) {
@@ -752,6 +858,7 @@ impl Frame {
                         rect.y += shift;
                     }
                 }
+                Paint::Sector { sector, .. } => sector.center[1] += shift,
                 Paint::Line { from, to, .. } => {
                     from[1] += shift;
                     to[1] += shift;
@@ -761,6 +868,9 @@ impl Frame {
         for hit in &mut self.hits[hit_start..] {
             if hit.rect != bounds {
                 hit.rect.y += shift;
+            }
+            if let Some(sector) = &mut hit.sector {
+                sector.center[1] += shift;
             }
         }
     }
@@ -840,6 +950,7 @@ impl Frame {
                 },
                 font: Font::Regular,
                 edit,
+                fit: false,
             });
         }
         self.control(rect, action, enabled);
@@ -1058,7 +1169,8 @@ impl Frame {
                 | Paint::Label { color, .. }
                 | Paint::Image { color, .. }
                 | Paint::Shadow { color, .. }
-                | Paint::Ring { color, .. } => fade(color),
+                | Paint::Ring { color, .. }
+                | Paint::Sector { color, .. } => fade(color),
                 Paint::Surface { stroke, fill, .. } => {
                     fade(stroke);
                     fade(fill);

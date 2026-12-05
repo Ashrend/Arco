@@ -5,6 +5,7 @@ mod input;
 mod mcp_bridge;
 mod obs_session;
 mod project_commands;
+mod radial_menu;
 mod system;
 mod touch;
 mod ui;
@@ -106,6 +107,7 @@ struct ViewportWindow {
     commands: CommandRegistry,
     radial_menu: RadialMenuModel,
     scripts: ScriptHost,
+    global_menu_tools: Vec<arcade_script::ScriptToolInfo>,
     agent_mode: AgentPermissionMode,
     event_proxy: Option<EventLoopProxy<McpUserEvent>>,
     mcp_bridge: Option<LiveMcpBridge>,
@@ -420,6 +422,7 @@ impl ViewportWindow {
             commands: CommandRegistry::with_builtins(),
             radial_menu: RadialMenuModel::arcade_plus_default(),
             scripts: ScriptHost::new()?,
+            global_menu_tools: Vec::new(),
             agent_mode: preferences.agent_permission(),
             event_proxy,
             mcp_bridge: None,
@@ -439,6 +442,7 @@ impl ViewportWindow {
         };
         viewport.reload_skin()?;
         let _ = viewport.reload_scripts();
+        viewport.load_radial_menu();
         viewport.sync_agent_menu();
         let startup_mcp_port = mcp_port.or_else(|| {
             viewport
@@ -624,9 +628,10 @@ impl ViewportWindow {
 
     fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {
         let mut host = ScriptHost::new()?;
+        let mut global_tools = Vec::new();
         let mut dirs = Vec::new();
         if let Some(config_dir) = self.preferences_path.parent() {
-            dirs.push(config_dir.join("ExternalTools"));
+            dirs.push((config_dir.join("ExternalTools"), true));
         }
         if let Some(project_root) = self
             .chart
@@ -635,16 +640,24 @@ impl ViewportWindow {
             .and_then(|doc| doc.project.as_ref())
             .map(|project| project.root().to_path_buf())
         {
-            dirs.push(project_root.join("ExternalTools"));
+            let directory = project_root.join("ExternalTools");
+            if !dirs.iter().any(|(path, _)| *path == directory) {
+                dirs.push((directory, false));
+            }
         }
-        for dir in dirs {
+        for (dir, global) in dirs {
             let report = host.load_directory(&dir);
+            if global {
+                global_tools = report.loaded;
+            }
             for (path, err) in report.errors {
                 self.write_runtime_log(&format!("脚本加载失败 {} · {err}", path.display()));
             }
         }
         let count = host.tools().len();
         host.sync_to_menu(&mut self.radial_menu);
+        self.global_menu_tools = global_tools;
+        self.close_marking_menu();
         self.scripts = host;
         Ok(count)
     }
@@ -724,6 +737,7 @@ impl ViewportWindow {
     }
 
     pub(super) fn sync_agent_menu(&mut self) {
+        self.close_marking_menu();
         self.radial_menu
             .clear_slot(RadialMenuModel::SLOT_ROOT_AGENT);
         if self.chart.editor.staging().is_some() {

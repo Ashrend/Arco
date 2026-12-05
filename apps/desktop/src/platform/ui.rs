@@ -23,6 +23,7 @@ mod input;
 mod message;
 mod motion;
 mod panels;
+mod radial;
 mod songlist;
 pub(super) use message::Message;
 
@@ -52,6 +53,9 @@ pub(super) struct UiState {
     skin_search: String,
     skin_page: usize,
     menu: Option<MarkingMenu>,
+    menu_items: Vec<super::radial_menu::MenuItem>,
+    menu_joints: Vec<[f32; 2]>,
+    radial: Option<radial::RadialDraft>,
     menu_hover: Option<(Action, Instant)>,
     dynamic_menu_pages: Vec<String>,
     shutter: Option<Shutter>,
@@ -75,7 +79,6 @@ struct MarkingMenu {
     pinned: bool,
     page: MarkingPage,
     entered: Instant,
-    joints: [Option<[f32; 2]>; 3],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -460,6 +463,13 @@ impl ViewportWindow {
         self.ui.menu_hover.map(|(_, at)| at)
     }
 
+    pub(super) fn close_marking_menu(&mut self) {
+        self.ui.menu = None;
+        self.ui.menu_hover = None;
+        self.ui.menu_items.clear();
+        self.ui.menu_joints.clear();
+    }
+
     pub(super) fn update_menu_hover(&mut self, now: Instant) {
         let Some((action, at)) = self.ui.menu_hover else {
             return;
@@ -484,22 +494,24 @@ impl ViewportWindow {
         let Some(item) = self.resolved_menu_item_for_action(menu, action) else {
             return false;
         };
-        let Some(submenu_id) = item.submenu else {
+        let Some(submenu_id) = item.item.submenu else {
             return false;
         };
-        if let Some(invocation) = item.command
+        if !item.availability.is_enabled() {
+            return false;
+        }
+        if let Some(invocation) = item.item.command
             && let Err(error) = self.execute_engine_command(&invocation)
         {
             self.announce(error.to_string());
-            return false;
+            return true;
         }
         let page = MarkingPage::from_page_id(&submenu_id, &mut self.ui.dynamic_menu_pages);
-        if let Some(joint) = menu.joints.iter_mut().find(|joint| joint.is_none()) {
-            *joint = Some(menu.origin);
-        }
+        self.ui.menu_joints.push(menu.origin);
         menu.page = page;
         menu.origin = layout.logical_point(pointer);
         menu.entered = now;
+        self.ui.menu_items = self.resolve_marking_items(menu);
         self.ui.menu = Some(menu);
         self.window.request_redraw();
         true
@@ -623,6 +635,7 @@ impl ViewportWindow {
         self.ui.rebind = None;
         self.ui.fault_count = None;
         self.ui.songlist = None;
+        self.ui.radial = None;
         self.ui.skin_search.clear();
         self.ui.skin_page = 0;
         self.window.set_ime_allowed(false);

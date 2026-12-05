@@ -28,7 +28,10 @@ pub use engine::{
     EngineError, EngineErrorKind, EventPatch, HistoryEntry, NoteFilter, ProposalSummary,
     QueriedEvent, StagingOverlay, StagingSource, Transaction,
 };
-pub use menu::{MenuCondition, MenuNode, RadialMenuModel, ResolvedMenuItem};
+pub use menu::{
+    MenuCondition, MenuEntry, MenuLayout, MenuNode, MenuPage, MenuScript, RadialMenuModel,
+    RadialMenuProfile, ResolvedMenuItem,
+};
 pub use prompt::{CompletedPrompt, InteractivePrompt, PromptKind, PromptStep, PromptValue};
 pub use properties::{Property, PropertyField, PropertyState};
 
