@@ -28,7 +28,7 @@ impl Editor {
         }
         if let [id] = self.selection.as_slice()
             && self
-                .chart
+                .chart()
                 .locate_note(*id)
                 .is_some_and(|note| note.child.is_some())
         {

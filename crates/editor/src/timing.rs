@@ -1,15 +1,11 @@
 use arcade_chart::{EventId, EventKind, Timing, TimingGroupAttributes, TimingGroupId};
 
-use super::{
-    EditError, Editor,
-    batch::valid_time,
-    history::{Edit, GroupEdit},
-};
+use super::{EditError, Editor, Transaction, batch::valid_time};
 
 impl Editor {
     pub fn set_active_group(&mut self, group: Option<TimingGroupId>) -> Result<(), EditError> {
         self.require_idle()?;
-        self.chart
+        self.chart()
             .events_in(group)
             .ok_or(EditError::UnknownTimingGroup)?;
         self.group = group;
@@ -23,19 +19,9 @@ impl Editor {
         &self,
         group: Option<TimingGroupId>,
     ) -> Result<Vec<(EventId, &Timing)>, EditError> {
-        let events = self
-            .chart
-            .events_in(group)
-            .ok_or(EditError::UnknownTimingGroup)?;
-        let mut timings: Vec<_> = events
-            .iter()
-            .filter_map(|event| match &event.kind {
-                EventKind::Timing(timing) => Some((event.id, timing)),
-                _ => None,
-            })
-            .collect();
-        timings.sort_by_key(|(_, timing)| timing.timing);
-        Ok(timings)
+        self.query()
+            .timings_in_group(group)
+            .ok_or(EditError::UnknownTimingGroup)
     }
 
     pub fn add_timing(
@@ -44,19 +30,19 @@ impl Editor {
         timing: Timing,
     ) -> Result<EventId, EditError> {
         self.require_idle()?;
-        self.chart
-            .events_in(group)
-            .ok_or(EditError::UnknownTimingGroup)?;
         validate_timing(&timing)?;
-        let id = self.push_event(group, EventKind::Timing(timing));
-        self.record_addition(id);
-        self.ghost = None;
-        Ok(id)
+        let mut tx = Transaction::new("添加 Timing");
+        tx.create_event(group, EventKind::Timing(timing));
+        let change = self.commit_user_tx(tx)?;
+        Ok(change.created_events[0])
     }
 
     pub fn clone_timing(&mut self, id: EventId) -> Result<EventId, EditError> {
         let (group, timing) = {
-            let note = self.chart.locate_note(id).ok_or(EditError::UnknownEvent)?;
+            let note = self
+                .chart()
+                .locate_note(id)
+                .ok_or(EditError::UnknownEvent)?;
             let EventKind::Timing(timing) = &note.event.kind else {
                 return Err(EditError::UnsupportedSelection);
             };
@@ -68,32 +54,31 @@ impl Editor {
     pub fn edit_timing(&mut self, id: EventId, timing: Timing) -> Result<(), EditError> {
         self.require_idle()?;
         validate_timing(&timing)?;
-        let note = self.chart.locate_note(id).ok_or(EditError::UnknownEvent)?;
-        let EventKind::Timing(before) = &note.event.kind else {
+        let note = self
+            .chart()
+            .locate_note(id)
+            .ok_or(EditError::UnknownEvent)?;
+        let EventKind::Timing(_) = &note.event.kind else {
             return Err(EditError::UnsupportedSelection);
         };
-        if *before != timing {
-            let mut after = note.event.clone();
-            after.kind = EventKind::Timing(timing);
-            self.apply_edits(vec![Edit::replace(note.location, note.event, after)]);
-        }
+        let mut tx = Transaction::new("修改 Timing");
+        tx.replace_event(id, EventKind::Timing(timing));
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 
     pub fn remove_timing(&mut self, id: EventId) -> Result<(), EditError> {
         self.require_idle()?;
-        let note = self.chart.locate_note(id).ok_or(EditError::UnknownEvent)?;
+        let note = self
+            .chart()
+            .locate_note(id)
+            .ok_or(EditError::UnknownEvent)?;
         if !matches!(note.event.kind, EventKind::Timing(_)) {
             return Err(EditError::UnsupportedSelection);
         }
-        if self.timings(note.location.group)?.len() <= 1 {
-            return Err(EditError::LastTiming);
-        }
-        self.apply_edits(vec![Edit {
-            location: note.location,
-            before: Some(note.event.clone()),
-            after: None,
-        }]);
+        let mut tx = Transaction::new("删除 Timing");
+        tx.delete_event(id);
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 
@@ -104,25 +89,19 @@ impl Editor {
             .into_iter()
             .map(|(_, timing)| timing.clone())
             .collect();
-        let index = self.chart.timing_groups().len();
-        let group = self
-            .chart
-            .push_timing_group(TimingGroupAttributes::default());
-        for timing in timings {
-            self.push_event(Some(group), EventKind::Timing(timing));
-        }
-        self.record_group_presence(index, group, true)?;
+        let mut tx = Transaction::new("新建 Timing Group");
+        tx.create_timing_group(TimingGroupAttributes::default(), timings);
+        let change = self.commit_user_tx(tx)?;
+        let group = change.created_groups[0];
         self.set_active_group(Some(group))?;
         Ok(group)
     }
 
     pub fn remove_timing_group(&mut self, id: TimingGroupId) -> Result<(), EditError> {
         self.require_idle()?;
-        let number = self
-            .chart
-            .timing_group_number(id)
-            .ok_or(EditError::UnknownTimingGroup)?;
-        self.record_group_presence(number - 1, id, false)?;
+        let mut tx = Transaction::new("删除 Timing Group");
+        tx.delete_timing_group(id);
+        self.commit_user_tx(tx)?;
         self.prune_selection();
         Ok(())
     }
@@ -133,49 +112,9 @@ impl Editor {
         attributes: TimingGroupAttributes,
     ) -> Result<(), EditError> {
         self.require_idle()?;
-        let before = self
-            .chart
-            .timing_group(group)
-            .ok_or(EditError::UnknownTimingGroup)?
-            .attributes
-            .clone();
-        let mut text = attributes.as_str().bytes();
-        if text.next().is_some_and(|first| {
-            !first.is_ascii_alphabetic()
-                || !text.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        }) {
-            return Err(EditError::InvalidValue);
-        }
-        if before != attributes {
-            self.chart
-                .set_timing_group_attributes(group, attributes.clone());
-            self.history.record_group(GroupEdit::Attributes {
-                group,
-                before,
-                after: attributes,
-            });
-            self.ghost = None;
-        }
-        Ok(())
-    }
-
-    fn record_group_presence(
-        &mut self,
-        index: usize,
-        id: TimingGroupId,
-        added: bool,
-    ) -> Result<(), EditError> {
-        let group = if added {
-            self.chart.timing_group(id).cloned()
-        } else {
-            self.chart.remove_timing_group(id)
-        }
-        .ok_or(EditError::UnknownTimingGroup)?;
-        self.history.record_group(GroupEdit::Presence {
-            index,
-            group,
-            added,
-        });
+        let mut tx = Transaction::new("修改 Timing Group 属性");
+        tx.update_timing_group_attributes(group, attributes);
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 }

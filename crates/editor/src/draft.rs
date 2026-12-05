@@ -3,7 +3,7 @@ use arcade_chart::{
     GroundLane, Hold, LocatedNote, TimingGroupId,
 };
 
-use super::{DraftNote, GroundPoint, Pointer, ReselectField, history::Edit};
+use super::{DraftNote, GroundPoint, Pointer, ReselectField};
 
 pub(super) enum Draft {
     Hold(Hold),
@@ -22,7 +22,11 @@ pub(super) enum ArcStep {
 pub(super) enum Commit {
     Hold(Hold),
     Arc(ArcSpec, Option<ChartTimeMs>),
-    Reselect { edit: Edit, id: EventId },
+    Reselect {
+        selected_id: EventId,
+        event_id: EventId,
+        kind: EventKind,
+    },
 }
 
 impl Draft {
@@ -143,14 +147,14 @@ impl Draft {
             {
                 Some(Commit::Arc(spec.clone(), Some(spec.timing)))
             }
-            Self::Reselect(edit) => Some(Commit::Reselect {
-                edit: Edit {
-                    location: edit.location,
-                    before: Some(edit.original.clone()),
-                    after: Some(edit.candidate(pointer)?),
-                },
-                id: edit.id,
-            }),
+            Self::Reselect(edit) => {
+                let candidate = edit.candidate(pointer)?;
+                Some(Commit::Reselect {
+                    selected_id: edit.id,
+                    event_id: edit.original.id,
+                    kind: candidate.kind,
+                })
+            }
             _ => None,
         }
     }

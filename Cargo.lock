@@ -148,6 +148,8 @@ version = "0.1.0"
 dependencies = [
  "arcade-chart",
  "arcade-playback",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

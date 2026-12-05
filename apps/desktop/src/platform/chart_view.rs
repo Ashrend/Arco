@@ -134,9 +134,32 @@ impl ChartView {
     }
 
     pub fn refresh_timeline(&mut self) {
+        let changes = self.editor.take_changes();
         let revision = self.editor.revision();
         if revision != self.timeline_revision {
-            self.rebuild_timeline();
+            let offset_changed = changes.iter().any(|change| change.offset_changed);
+            if changes.is_empty() || offset_changed {
+                self.rebuild_timeline();
+            } else {
+                let timing_changed = changes.iter().any(|change| change.timing_changed);
+                let scene_changed = changes.iter().any(|change| change.scene_changed);
+                let mut affected_groups = Vec::new();
+                for change in &changes {
+                    for &group in &change.affected_groups {
+                        if !affected_groups.contains(&group) {
+                            affected_groups.push(group);
+                        }
+                    }
+                }
+                self.timeline.refresh(
+                    self.editor.chart(),
+                    timing_changed,
+                    scene_changed,
+                    &affected_groups,
+                );
+                self.timeline_revision = revision;
+                self.score_cache.set(None);
+            }
             if self.is_playing() {
                 self.start_audio(false);
             }
@@ -144,6 +167,7 @@ impl ChartView {
     }
 
     pub(super) fn rebuild_timeline(&mut self) {
+        let _ = self.editor.take_changes();
         self.timeline = timeline_for(
             self.document.as_ref(),
             self.editor.chart(),

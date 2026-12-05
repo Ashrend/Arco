@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use arcade_chart::{
-    ArcCurve, ArcLineType, ArcNote, ChartTimeMs, EventId, EventKind, EventLocation, GroundLane,
-    LocatedNote, TimingGroupId,
+    ArcCurve, ArcLineType, ArcNote, ChartTimeMs, EventId, EventKind, GroundLane, LocatedNote,
+    TimingGroupId,
 };
 
-use super::{EditError, Editor, batch::valid_time, draft, history::Edit};
+use super::{EditError, Editor, Transaction, batch::valid_time, draft};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyField {
@@ -134,7 +134,7 @@ impl Editor {
         let mut mixed = false;
         for id in &self.selection {
             let Some(value) = self
-                .chart
+                .chart()
                 .locate_note(*id)
                 .and_then(|note| field.read(note))
             else {
@@ -154,7 +154,7 @@ impl Editor {
         !self.has_operation()
             && self.property(field) != PropertyState::Unavailable
             && (field != PropertyField::Void || !self.selection.iter().any(|id| {
-                self.chart.locate_note(*id).is_some_and(|note| {
+                self.chart().locate_note(*id).is_some_and(|note| {
                     matches!(&note.event.kind, EventKind::Arc(arc) if arc.spec.line_type == ArcLineType::Designant)
                 })
             }))
@@ -174,8 +174,8 @@ impl Editor {
         }
 
         let selected: HashSet<_> = self.selection.iter().copied().collect();
-        let mut edits = Vec::new();
-        for (location, before) in self.chart.entries() {
+        let mut tx = Transaction::new("修改音符属性");
+        for (_, before) in self.chart().entries() {
             let parent_selected = selected.contains(&before.id);
             let child_selected = matches!(&before.kind, EventKind::Arc(arc)
                 if arc.taps().iter().any(|tap| selected.contains(&tap.id)));
@@ -202,10 +202,10 @@ impl Editor {
                 })?;
             }
             if *before != after {
-                edits.push(Edit::replace(location, before, after));
+                tx.replace_event(before.id, after.kind);
             }
         }
-        self.apply_edits(edits);
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 
@@ -215,7 +215,7 @@ impl Editor {
             return Err(EditError::UnsupportedSelection);
         };
         let parent = self
-            .chart
+            .chart()
             .locate_note(*id)
             .filter(|note| note.child.is_some())
             .ok_or(EditError::UnsupportedSelection)?
@@ -230,7 +230,7 @@ impl Editor {
         let mut found = false;
         for id in &self.selection {
             let Some(note) = self
-                .chart
+                .chart()
                 .locate_note(*id)
                 .filter(|note| note.child.is_none())
             else {
@@ -253,10 +253,10 @@ impl Editor {
             return Err(EditError::UnsupportedSelection);
         }
 
-        let mut edits = Vec::new();
+        let mut tx = Transaction::new("拆分 ArcTap");
         let mut carriers = Vec::new();
         for id in &self.selection {
-            let note = self.chart.locate_note(*id).unwrap();
+            let note = self.chart().locate_note(*id).unwrap();
             let EventKind::Arc(arc) = &note.event.kind else {
                 unreachable!()
             };
@@ -276,56 +276,31 @@ impl Editor {
             }
             let mut after = note.event.clone();
             after.retain_arc_taps(|_| false);
-            edits.push(Edit::replace(note.location, note.event, after));
-        }
-        for edit in &edits {
-            edit.apply(&mut self.chart, true);
+            tx.replace_event(note.event.id, after.kind);
         }
         for (group, spec) in carriers {
             let time = spec.timing;
-            let id = self.push_arc(group, spec, Some(time));
-            edits.push(self.addition(id));
+            tx.create_arc(group, spec, vec![time]);
         }
-        self.history.record(edits);
-        self.ghost = None;
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 
     fn move_selected_to_group(&mut self, group: Option<TimingGroupId>) -> Result<(), EditError> {
-        let first = self
-            .chart
+        self.chart()
             .events_in(group)
-            .ok_or(EditError::UnknownTimingGroup)?
-            .len();
-        let moving: HashSet<_> = self
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.chart
-                    .locate_note(*id)
-                    .is_some_and(|note| note.location.group != group)
-            })
-            .collect();
-        let mut edits = self.removal_edits(&moving);
-        edits.reserve(moving.len());
-        for (offset, id) in self
-            .selection
-            .iter()
-            .filter(|id| moving.contains(id))
-            .enumerate()
-        {
-            let event = self.chart.locate_note(*id).unwrap().event.clone();
-            edits.push(Edit {
-                location: EventLocation {
-                    group,
-                    index: first + offset,
-                },
-                before: None,
-                after: Some(event),
-            });
+            .ok_or(EditError::UnknownTimingGroup)?;
+        let mut tx = Transaction::new("移动音符到 Timing Group");
+        for &id in &self.selection {
+            if self
+                .chart()
+                .locate_note(id)
+                .is_some_and(|note| note.location.group != group)
+            {
+                tx.move_event_group(id, group);
+            }
         }
-        self.apply_edits(edits);
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 }

@@ -274,6 +274,22 @@ impl Chart {
         self.index.len()
     }
 
+    pub fn id_watermarks(&self) -> (u64, usize) {
+        (self.last_event_id, self.last_group_id)
+    }
+
+    /// Restores monotonic ID watermarks after rolling back an aborted transaction.
+    pub fn restore_id_watermarks(&mut self, last_event_id: u64, last_group_id: usize) {
+        debug_assert!(self.index.keys().all(|id| id.0 <= last_event_id));
+        debug_assert!(
+            self.timing_groups
+                .iter()
+                .all(|group| group.id.0 <= last_group_id)
+        );
+        self.last_event_id = last_event_id;
+        self.last_group_id = last_group_id;
+    }
+
     fn group_index(&self, id: TimingGroupId) -> Result<usize, usize> {
         self.timing_groups
             .binary_search_by_key(&id, |group| group.id)

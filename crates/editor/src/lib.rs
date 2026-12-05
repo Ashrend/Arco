@@ -1,7 +1,7 @@
 mod actions;
 mod batch;
 mod draft;
-mod history;
+mod engine;
 mod properties;
 mod timing;
 
@@ -9,13 +9,17 @@ use std::collections::HashSet;
 
 pub use actions::NoteAction;
 use arcade_chart::{
-    ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, Event, EventId, EventKind, GroundLane, Tap,
-    TimingGroupId,
+    ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, EntityLocator, Event, EventId, EventKind,
+    GroundLane, Tap, TimingGroupId,
 };
 use batch::Transfer;
 pub use batch::{EditError, TransferMode};
 use draft::{ArcStep, Draft, Reselect, standalone};
-use history::{Edit, History};
+pub use engine::{
+    ChangeSet, ChartOp, ChartQuery, ChartSummary, DocumentEngine, DryRunReport, EditOrigin,
+    EngineError, EngineErrorKind, EventPatch, HistoryEntry, NoteFilter, ProposalSummary,
+    QueriedEvent, StagingOverlay, StagingSource, Transaction,
+};
 pub use properties::{Property, PropertyField, PropertyState};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -72,13 +76,12 @@ impl DraftPreview<'_> {
 pub struct DraftNote {
     pub group: Option<TimingGroupId>,
     pub event: Event,
-    replaces: Option<EventId>,
+    pub(crate) replaces: Option<EventId>,
     pub only_taps: bool,
 }
 
 pub struct Editor {
-    chart: Chart,
-    history: History,
+    engine: DocumentEngine,
     selection: Vec<EventId>,
     range_anchor: Option<ChartTimeMs>,
     draft: Option<Draft>,
@@ -96,8 +99,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(chart: Chart) -> Self {
         Self {
-            chart,
-            history: History::default(),
+            engine: DocumentEngine::new(chart),
             selection: Vec::new(),
             range_anchor: None,
             draft: None,
@@ -113,45 +115,119 @@ impl Editor {
         }
     }
 
-    pub fn chart(&self) -> &Chart {
-        &self.chart
+    pub fn engine(&self) -> &DocumentEngine {
+        &self.engine
     }
+
+    pub fn query(&self) -> ChartQuery<'_> {
+        self.engine.query()
+    }
+
+    pub fn chart(&self) -> &Chart {
+        self.engine.chart()
+    }
+
     pub fn selection(&self) -> &[EventId] {
         &self.selection
     }
-    pub fn revision(&self) -> u64 {
-        self.history.revision()
+
+    pub fn set_selection(&mut self, ids: impl IntoIterator<Item = EventId>) {
+        self.selection.clear();
+        let chart = self.engine.chart();
+        for id in ids {
+            if chart.contains_id(id) {
+                select_id(&mut self.selection, id);
+            }
+        }
+        self.range_anchor = None;
+        self.ghost = None;
     }
+
+    pub fn revision(&self) -> u64 {
+        self.engine.revision()
+    }
+
     pub fn set_history_capacity(&mut self, size: usize) {
-        self.history.set_capacity(size);
+        self.engine.set_history_capacity(size);
+    }
+
+    pub fn history_entries(&self) -> Vec<HistoryEntry> {
+        self.engine.history_entries()
+    }
+
+    pub fn take_changes(&mut self) -> Vec<ChangeSet> {
+        self.engine.drain_changes()
+    }
+
+    pub fn staging(&self) -> Option<&StagingOverlay> {
+        self.engine.staging()
+    }
+
+    pub fn commit_transaction(&mut self, tx: Transaction) -> Result<ChangeSet, EngineError> {
+        if self.has_operation() {
+            return Err(EditError::OperationInProgress.into());
+        }
+        let change = self.engine.commit(tx)?;
+        self.prune_selection();
+        Ok(change)
+    }
+
+    pub fn dry_run_transaction(&self, tx: &Transaction) -> Result<DryRunReport, EngineError> {
+        self.engine.dry_run(tx)
+    }
+
+    pub fn propose_transaction(
+        &mut self,
+        source: StagingSource,
+        tx: Transaction,
+    ) -> Result<ProposalSummary, EngineError> {
+        if self.has_operation() {
+            return Err(EditError::OperationInProgress.into());
+        }
+        self.engine.propose(source, tx)
+    }
+
+    pub fn accept_proposal(&mut self) -> Result<ChangeSet, EngineError> {
+        if self.has_operation() {
+            return Err(EditError::OperationInProgress.into());
+        }
+        let change = self.engine.accept_proposal()?;
+        self.prune_selection();
+        Ok(change)
+    }
+
+    pub fn reject_proposal(&mut self) -> bool {
+        self.engine.reject_proposal()
     }
 
     pub fn set_audio_offset(&mut self, offset: i32) -> Result<(), EditError> {
         self.require_idle()?;
-        let before = self.chart.audio_offset;
-        let after = ChartTimeMs(i64::from(offset));
-        if before != after {
-            self.chart.audio_offset = after;
-            self.history.record_offset(before, after);
-        }
-        Ok(())
+        let mut tx = Transaction::new("修改音频偏移");
+        tx.set_audio_offset(ChartTimeMs(i64::from(offset)));
+        self.commit_user_tx(tx).map(|_| ())
     }
+
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.engine.can_undo()
     }
+
     pub fn can_redo(&self) -> bool {
-        !self.has_operation() && self.history.can_redo()
+        !self.has_operation() && self.engine.can_redo()
     }
+
     pub fn has_operation(&self) -> bool {
         self.draft.is_some() || self.transfer.is_some()
     }
+
     pub fn group(&self) -> Option<TimingGroupId> {
         self.group
     }
+
     /// The cursor uses the active grid even when it is editing a note from another group.
     pub fn interaction_group(&self) -> Option<TimingGroupId> {
         self.group
     }
+
     pub fn active_tool(&self) -> Tool {
         if self.enabled {
             self.tool
@@ -159,9 +235,11 @@ impl Editor {
             Tool::Select
         }
     }
+
     pub fn creation_enabled(&self) -> bool {
         self.enabled
     }
+
     pub fn creation_arc_options(&self) -> (i32, ArcLineType, ArcCurve) {
         let line = if self.arc_void {
             ArcLineType::Void
@@ -170,18 +248,23 @@ impl Editor {
         };
         (self.arc_color, line, self.arc_curve)
     }
+
     pub fn arc_tap_standalone(&self) -> bool {
         self.single_arc_tap
     }
+
     pub fn range_anchor(&self) -> Option<ChartTimeMs> {
         self.range_anchor
     }
+
     pub fn wall_time(&self) -> Option<ChartTimeMs> {
         self.draft.as_ref()?.wall_time()
     }
+
     pub fn shows_track_cursor(&self) -> bool {
         self.wall_time().is_none() && (self.enabled || self.has_operation())
     }
+
     pub fn wall_follows_track(&self) -> bool {
         matches!(
             self.draft,
@@ -191,6 +274,7 @@ impl Editor {
             })
         ) || self.ghost.as_ref().is_some_and(|note| note.only_taps)
     }
+
     pub fn wants_motion(&self) -> bool {
         self.has_operation() || self.active_tool() == Tool::ArcTap
     }
@@ -199,33 +283,41 @@ impl Editor {
         if let Some(transfer) = &self.transfer {
             return transfer.status();
         }
-        self.draft.as_ref().map_or_else(
-            || match self.active_tool() {
-                Tool::Select => "选择",
-                Tool::Tap => "Tap",
-                Tool::Hold => "Hold",
-                Tool::Arc => "Arc",
-                Tool::ArcTap => {
-                    if self.single_arc_tap {
-                        "单独 ArcTap"
-                    } else {
-                        "附着 ArcTap"
-                    }
+        if let Some(draft) = &self.draft {
+            return draft.status();
+        }
+        if let Some(staging) = self.engine.staging() {
+            return match staging.source {
+                StagingSource::ScriptPreview { .. } => "脚本预览",
+                StagingSource::AgentProposal { .. } => "AI 提议预览",
+            };
+        }
+        match self.active_tool() {
+            Tool::Select => "选择",
+            Tool::Tap => "Tap",
+            Tool::Hold => "Hold",
+            Tool::Arc => "Arc",
+            Tool::ArcTap => {
+                if self.single_arc_tap {
+                    "单独 ArcTap"
+                } else {
+                    "附着 ArcTap"
                 }
-            },
-            Draft::status,
-        )
+            }
+        }
     }
 
     pub fn preview(&self) -> Option<DraftPreview<'_>> {
         if let Some(transfer) = &self.transfer {
             return Some(transfer.preview());
         }
-        let ghost = self.ghost.as_ref()?;
-        Some(DraftPreview {
-            notes: std::slice::from_ref(ghost),
-            hidden: None,
-        })
+        if let Some(ghost) = self.ghost.as_ref() {
+            return Some(DraftPreview {
+                notes: std::slice::from_ref(ghost),
+                hidden: None,
+            });
+        }
+        self.engine.staging().map(StagingOverlay::as_draft_preview)
     }
 
     pub fn activate(&mut self, tool: Tool) {
@@ -272,9 +364,9 @@ impl Editor {
         }
         let next = self
             .group
-            .and_then(|id| self.chart.timing_group_number(id))
+            .and_then(|id| self.chart().timing_group_number(id))
             .unwrap_or_default();
-        self.group = self.chart.timing_groups().get(next).map(|group| group.id);
+        self.group = self.chart().timing_groups().get(next).map(|group| group.id);
         self.ghost = None;
     }
 
@@ -337,7 +429,7 @@ impl Editor {
                 true
             }
             Some(_) => true,
-            None => false,
+            None => self.engine.reject_proposal(),
         }
     }
 
@@ -350,7 +442,7 @@ impl Editor {
             return;
         }
         if let [id] = self.selection.as_slice()
-            && let Some(note) = self.chart.locate_note(*id)
+            && let Some(note) = self.chart().locate_note(*id)
             && let Some(reselect) = Reselect::new(note, *id, field)
         {
             let draft = Draft::Reselect(reselect);
@@ -408,79 +500,78 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
-        if !self.cancel() && self.history.undo(&mut self.chart) {
+        if !self.cancel() && self.engine.undo().is_some() {
             self.prune_selection();
         }
     }
 
     pub fn redo(&mut self) {
-        if self.can_redo() && self.history.redo(&mut self.chart) {
+        if self.can_redo() && self.engine.redo().is_some() {
             self.prune_selection();
         }
     }
 
-    fn prune_selection(&mut self) {
-        self.selection
-            .retain(|id| self.chart.locate_note(*id).is_some());
-        self.group = self
-            .group
-            .filter(|id| self.chart.timing_group(*id).is_some());
+    pub(crate) fn prune_selection(&mut self) {
+        let chart = self.engine.chart();
+        self.selection.retain(|id| chart.contains_id(*id));
+        self.group = self.group.filter(|id| chart.timing_group(*id).is_some());
         self.ghost = None;
     }
 
     pub fn delete_selection(&mut self) {
-        if self.has_operation() {
+        if self.has_operation() || self.selection.is_empty() {
             return;
         }
-        let edits = self.removal_edits(&self.selection.iter().copied().collect());
-        self.apply_edits(edits);
+        let ids: HashSet<_> = self.selection.iter().copied().collect();
+        let mut tx = Transaction::new("删除所选音符");
+        self.push_removal_ops(&ids, &mut tx);
+        let _ = self.commit_user_tx(tx);
         self.selection.clear();
     }
 
-    fn removal_edits(&self, ids: &HashSet<EventId>) -> Vec<Edit> {
-        if ids.is_empty() {
-            return Vec::new();
+    pub(crate) fn push_removal_ops(&self, ids: &HashSet<EventId>, tx: &mut Transaction) {
+        let mut taps = Vec::new();
+        let mut events = Vec::new();
+        for &id in ids {
+            match self.chart().locator(id) {
+                Some(EntityLocator::Event(_)) => events.push(id),
+                Some(EntityLocator::ArcTap { parent, .. }) if !ids.contains(&parent) => {
+                    taps.push(id);
+                }
+                _ => {}
+            }
         }
-        let mut edits = Vec::new();
-        for (location, event) in self.chart.entries() {
-            let after = if ids.contains(&event.id) {
-                None
-            } else if matches!(&event.kind, EventKind::Arc(arc)
-                if arc.taps().iter().any(|tap| ids.contains(&tap.id)))
-            {
-                let mut remaining = event.clone();
-                remaining.retain_arc_taps(|id| !ids.contains(&id));
-                Some(remaining)
-            } else {
-                continue;
-            };
-            edits.push(Edit {
-                location,
-                before: Some(event.clone()),
-                after,
-            });
+        taps.sort();
+        events.sort();
+        for id in taps {
+            tx.delete_arc_tap(id);
         }
-        edits.reverse();
-        edits
+        for id in events {
+            tx.delete_event(id);
+        }
     }
 
-    fn apply_edits(&mut self, edits: Vec<Edit>) {
-        for edit in &edits {
-            edit.apply(&mut self.chart, true);
-        }
-        self.history.record(edits);
+    pub(crate) fn commit_user_tx(&mut self, tx: Transaction) -> Result<ChangeSet, EditError> {
+        let change = self
+            .engine
+            .commit(tx)
+            .map_err(|error| error.to_edit_error())?;
         self.ghost = None;
+        Ok(change)
     }
 
     fn begin_creation(&mut self, point: GroundPoint, pointer: Pointer) {
         match self.active_tool() {
             Tool::Tap => {
-                let tap = Tap {
-                    timing: point.time,
-                    lane: GroundLane::Number(point.lane),
-                };
-                let id = self.push_event(self.group, EventKind::Tap(tap));
-                self.record_addition(id);
+                let mut tx = Transaction::new("创建 Tap");
+                tx.create_event(
+                    self.group,
+                    EventKind::Tap(Tap {
+                        timing: point.time,
+                        lane: GroundLane::Number(point.lane),
+                    }),
+                );
+                let _ = self.commit_user_tx(tx);
             }
             Tool::Hold => {
                 self.draft = Some(Draft::hold(point));
@@ -510,16 +601,9 @@ impl Editor {
             }
             Tool::ArcTap => {
                 if let Some((_, parent, _, time)) = self.attached_target(pointer) {
-                    let note = self.chart.locate_note(parent).unwrap();
-                    let (location, before) = (note.location, note.event.clone());
-                    self.chart.add_arc_tap(parent, time).unwrap();
-                    let after = self.chart.locate_note(parent).unwrap().event.clone();
-                    self.history.record(vec![Edit {
-                        location,
-                        before: Some(before),
-                        after: Some(after),
-                    }]);
-                    self.ghost = None;
+                    let mut tx = Transaction::new("添加附着 ArcTap");
+                    tx.add_arc_tap(parent, time);
+                    let _ = self.commit_user_tx(tx);
                 }
             }
             Tool::Select => unreachable!(),
@@ -537,7 +621,7 @@ impl Editor {
             return None;
         };
         let time = pointer.ground?.time;
-        let target = self.chart.locate_note(*parent)?;
+        let target = self.chart().locate_note(*parent)?;
         let EventKind::Arc(note) = &target.event.kind else {
             return None;
         };
@@ -553,50 +637,44 @@ impl Editor {
     }
 
     fn commit(&mut self, change: draft::Commit) {
-        let id = match change {
-            draft::Commit::Hold(note) => self.push_event(self.group, EventKind::Hold(note)),
-            draft::Commit::Arc(spec, tap) => self.push_arc(self.group, spec, tap),
-            draft::Commit::Reselect { edit, id } => {
-                self.selection.push(id);
-                if edit.before == edit.after {
-                    return;
-                }
-                self.apply_edits(vec![edit]);
+        let mut tx = Transaction::new("视口创建");
+        match change {
+            draft::Commit::Hold(note) => {
+                tx.label = "创建 Hold".into();
+                tx.create_event(self.group, EventKind::Hold(note));
+            }
+            draft::Commit::Arc(spec, tap) => {
+                tx.label = if tap.is_some() {
+                    "创建单独 ArcTap".into()
+                } else {
+                    "创建 Arc".into()
+                };
+                tx.create_arc(self.group, spec, tap.into_iter().collect());
+            }
+            draft::Commit::Reselect {
+                selected_id,
+                event_id,
+                kind,
+            } => {
+                self.selection.push(selected_id);
+                tx.label = "重选音符属性".into();
+                tx.replace_event(event_id, kind);
+                let _ = self.commit_user_tx(tx);
                 return;
             }
+        }
+        let Ok(committed) = self.commit_user_tx(tx) else {
+            return;
         };
-        self.record_addition(id);
-        let selected = match &self.chart.locate_note(id).unwrap().event.kind {
+        let Some(&id) = committed.created_events.first() else {
+            return;
+        };
+        let selected = match &self.chart().locate_note(id).unwrap().event.kind {
             EventKind::Arc(arc) if arc.taps().len() == 1 => arc.taps()[0].id,
             _ => id,
         };
         if !self.selection.contains(&selected) {
             self.selection.push(selected);
-        }
-    }
-
-    fn push_arc(
-        &mut self,
-        group: Option<TimingGroupId>,
-        spec: ArcSpec,
-        tap: Option<ChartTimeMs>,
-    ) -> EventId {
-        match group {
-            Some(group) => self.chart.push_group_arc(group, spec, tap).unwrap(),
-            None => self.chart.push_arc(spec, tap),
-        }
-    }
-
-    fn record_addition(&mut self, id: EventId) {
-        self.history.record(vec![self.addition(id)]);
-    }
-
-    fn addition(&self, id: EventId) -> Edit {
-        let found = self.chart.locate_note(id).unwrap();
-        Edit {
-            location: found.location,
-            before: None,
-            after: Some(found.event.clone()),
         }
     }
 
@@ -611,7 +689,7 @@ impl Editor {
             self.range_anchor = Some(point.time);
         }
         if let Some(id) = pointer.note
-            && self.chart.locate_note(id).is_some_and(|note| {
+            && self.chart().locate_note(id).is_some_and(|note| {
                 matches!(
                     note.event.kind,
                     EventKind::Tap(_) | EventKind::Hold(_) | EventKind::Arc(_)
@@ -641,7 +719,7 @@ impl Editor {
         let range = a.min(b)..=a.max(b);
         let mut holds = Vec::new();
         let mut arcs = Vec::new();
-        for (_, event) in self.chart.entries() {
+        for (_, event) in self.engine.chart().entries() {
             match &event.kind {
                 EventKind::Tap(note) if range.contains(&note.timing) => {
                     select_id(&mut self.selection, event.id)

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use arcade_chart::{Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId};
 use arcade_playback::Timeline;
 
-use super::{DraftNote, DraftPreview, Editor, history::Edit, select_id};
+use super::{DraftNote, DraftPreview, Editor, Transaction, select_id};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferMode {
@@ -191,7 +191,7 @@ impl Editor {
     pub fn begin_transfer(&mut self, mode: TransferMode) -> Result<(), EditError> {
         self.require_idle()?;
         self.transfer = Some(
-            Transfer::new(&self.chart, &self.selection, mode).ok_or(EditError::EmptySelection)?,
+            Transfer::new(self.chart(), &self.selection, mode).ok_or(EditError::EmptySelection)?,
         );
         self.selection.clear();
         self.range_anchor = None;
@@ -208,10 +208,12 @@ impl Editor {
             return false;
         }
         let transfer = self.transfer.take().unwrap();
-        let mut edits = self.removal_edits(&transfer.hidden);
-        for edit in &edits {
-            edit.apply(&mut self.chart, true);
-        }
+        let label = match transfer.mode {
+            TransferMode::Copy => "复制粘贴音符",
+            TransferMode::Cut => "剪切粘贴音符",
+        };
+        let mut tx = Transaction::new(label);
+        self.push_removal_ops(&transfer.hidden, &mut tx);
         for (item, ghost) in transfer.items.into_iter().zip(transfer.ghosts) {
             let Event { id, kind } = ghost.event;
             match item.child {
@@ -219,40 +221,27 @@ impl Editor {
                     let EventKind::Arc(note) = kind else {
                         unreachable!()
                     };
-                    let parent = self.chart.locate_note(id).unwrap();
-                    let location = parent.location;
-                    let before = parent.event.clone();
-                    let child = self.chart.add_arc_tap(id, note.taps()[0].timing).unwrap();
-                    let after = self.chart.locate_note(id).unwrap().event.clone();
-                    edits.push(Edit {
-                        location,
-                        before: Some(before),
-                        after: Some(after),
-                    });
-                    if select_pasted {
-                        select_id(&mut self.selection, child);
-                    }
+                    tx.add_arc_tap(id, note.taps()[0].timing);
                 }
                 None => {
-                    let id = self.push_event(ghost.group, kind);
-                    let edit = self.addition(id);
-                    if select_pasted {
-                        if let EventKind::Arc(note) = &edit.after.as_ref().unwrap().kind {
-                            self.selection.extend(note.taps().iter().map(|tap| tap.id));
-                        }
-                        select_id(&mut self.selection, id);
-                    }
-                    edits.push(edit);
+                    tx.create_event(ghost.group, kind);
                 }
             }
         }
-        self.history.record(edits);
+        let Ok(change) = self.commit_user_tx(tx) else {
+            return false;
+        };
+        if select_pasted {
+            for id in change.created_events {
+                select_id(&mut self.selection, id);
+            }
+        }
         true
     }
 
     pub fn mirror_selection(&mut self) -> Result<(), EditError> {
         self.require_idle()?;
-        self.edit_selected_notes(|kind| match kind {
+        self.edit_selected_notes("镜像所选音符", |kind| match kind {
             EventKind::Tap(note) => note.lane = note.lane.mirrored(),
             EventKind::Hold(note) => note.lane = note.lane.mirrored(),
             EventKind::Arc(note) => {
@@ -280,8 +269,8 @@ impl Editor {
             valid_time(i128::from(next.0))
         };
         let selected: HashSet<_> = self.selection.iter().copied().collect();
-        let mut edits = Vec::new();
-        for (location, before) in self.chart.entries() {
+        let mut tx = Transaction::new("时间对齐所选音符");
+        for (_, before) in self.chart().entries() {
             let parent_selected = selected.contains(&before.id);
             let child_selected = matches!(&before.kind, EventKind::Arc(arc)
                 if arc.taps().iter().any(|tap| selected.contains(&tap.id)));
@@ -334,14 +323,10 @@ impl Editor {
                 _ => continue,
             }
             if *before != after {
-                edits.push(Edit {
-                    location,
-                    before: Some(before.clone()),
-                    after: Some(after),
-                });
+                tx.replace_event(before.id, after.kind);
             }
         }
-        self.apply_edits(edits);
+        self.commit_user_tx(tx)?;
         Ok(())
     }
 
@@ -353,32 +338,24 @@ impl Editor {
         }
     }
 
-    pub(super) fn edit_selected_notes(&mut self, mut transform: impl FnMut(&mut EventKind)) {
+    pub(super) fn edit_selected_notes(
+        &mut self,
+        label: &str,
+        mut transform: impl FnMut(&mut EventKind),
+    ) {
         let selected: HashSet<_> = self.selection.iter().copied().collect();
-        let edits = self
-            .chart
-            .entries()
-            .filter_map(|(location, before)| {
-                if !selected.contains(&before.id) {
-                    return None;
-                }
-                let mut after = before.clone();
-                transform(&mut after.kind);
-                (*before != after).then(|| Edit {
-                    location,
-                    before: Some(before.clone()),
-                    after: Some(after),
-                })
-            })
-            .collect();
-        self.apply_edits(edits);
-    }
-
-    pub(super) fn push_event(&mut self, group: Option<TimingGroupId>, kind: EventKind) -> EventId {
-        match group {
-            Some(group) => self.chart.push_group_event(group, kind).unwrap(),
-            None => self.chart.push_event(kind),
+        let mut tx = Transaction::new(label);
+        for (_, before) in self.chart().entries() {
+            if !selected.contains(&before.id) {
+                continue;
+            }
+            let mut after = before.clone();
+            transform(&mut after.kind);
+            if *before != after {
+                tx.replace_event(before.id, after.kind);
+            }
         }
+        let _ = self.commit_user_tx(tx);
     }
 }
 
