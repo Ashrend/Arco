@@ -11,27 +11,27 @@ pub mod tokens {
     use super::Color;
 
     pub const SCRIM: Color = [12, 10, 18, 96];
-    pub const PANEL_PAD: f32 = 18.;
-    pub const DIALOG_PAD: f32 = 28.;
-    pub const HEADER_HEIGHT: f32 = 58.;
-    pub const ROW_GAP: f32 = 12.;
-    pub const CONTROL_GAP: f32 = 10.;
-    pub const SETTING_CARD_HEIGHT: f32 = 86.;
-    pub const SETTING_CARD_PITCH: f32 = 96.;
-    pub const TOGGLE_WIDTH: f32 = 60.;
-    pub const TOGGLE_HEIGHT: f32 = 30.;
-    pub const FOOTER_MARGIN: f32 = 24.;
-    pub const FOOTER_GAP: f32 = 12.;
-    pub const FOOTER_WIDTH: f32 = 172.;
-    pub const FOOTER_HEIGHT: f32 = 44.;
-    pub const FONT_PAGE_TITLE: f32 = 36.;
-    pub const FONT_DIALOG_TITLE: f32 = 28.;
-    pub const FONT_PANEL_TITLE: f32 = 24.;
-    pub const FONT_CARD_TITLE: f32 = 22.;
-    pub const FONT_BODY: f32 = 20.;
-    pub const FONT_SUBTITLE: f32 = 18.;
-    pub const FONT_BUTTON: f32 = 19.;
-    pub const FONT_CAPTION: f32 = 17.;
+    pub const PANEL_PAD: f32 = 22.;
+    pub const DIALOG_PAD: f32 = 32.;
+    pub const HEADER_HEIGHT: f32 = 66.;
+    pub const ROW_GAP: f32 = 14.;
+    pub const CONTROL_GAP: f32 = 12.;
+    pub const SETTING_CARD_HEIGHT: f32 = 100.;
+    pub const SETTING_CARD_PITCH: f32 = 112.;
+    pub const TOGGLE_WIDTH: f32 = 66.;
+    pub const TOGGLE_HEIGHT: f32 = 34.;
+    pub const FOOTER_MARGIN: f32 = 28.;
+    pub const FOOTER_GAP: f32 = 14.;
+    pub const FOOTER_WIDTH: f32 = 200.;
+    pub const FOOTER_HEIGHT: f32 = 50.;
+    pub const FONT_PAGE_TITLE: f32 = 44.;
+    pub const FONT_DIALOG_TITLE: f32 = 34.;
+    pub const FONT_PANEL_TITLE: f32 = 28.;
+    pub const FONT_CARD_TITLE: f32 = 26.;
+    pub const FONT_BODY: f32 = 24.;
+    pub const FONT_BUTTON: f32 = 22.;
+    pub const FONT_SUBTITLE: f32 = 21.;
+    pub const FONT_CAPTION: f32 = 20.;
 }
 
 /// One option inside a Fluent 2 segmented control or tab strip.
@@ -240,13 +240,13 @@ impl Frame {
     /// top-right subtle `"×"` close button. Returns the inner content rectangle below the header.
     pub fn panel_header(&mut self, panel: Rect, title: &str, show_close: bool) -> Rect {
         let pad = tokens::PANEL_PAD;
-        let title_right = if show_close { 54. } else { pad };
+        let title_right = if show_close { 60. } else { pad };
         self.strong_text(
             Rect::new(
                 panel.x + pad,
-                panel.y + 11.,
+                panel.y + 13.,
                 (panel.width - pad - title_right).max(0.),
-                36.,
+                40.,
             ),
             title,
             tokens::FONT_PANEL_TITLE,
@@ -254,7 +254,7 @@ impl Frame {
             Align::Left,
         );
         if show_close {
-            self.close_button(Rect::new(panel.right() - 48., panel.y + 11., 36., 36.));
+            self.close_button(Rect::new(panel.right() - 56., panel.y + 13., 40., 40.));
         }
         self.fill(
             Rect::new(
@@ -265,7 +265,7 @@ impl Frame {
             ),
             self.colors.stroke,
         );
-        let top_gap = 12.;
+        let top_gap = 14.;
         Rect::new(
             panel.x + pad,
             panel.y + tokens::HEADER_HEIGHT + top_gap,
@@ -276,7 +276,7 @@ impl Frame {
 
     /// Standard Fluent 2 subtle `"×"` close button for panels and dialogs.
     pub fn close_button(&mut self, rect: Rect) {
-        self.subtle_button(rect, Action::Close, "×", 24., false, true);
+        self.subtle_button(rect, Action::Close, "×", 28., false, true);
     }
 
     /// Draws a crisp Semibold section heading caption inside a panel or dialog.
@@ -368,16 +368,16 @@ impl Frame {
             tokens::SETTING_CARD_HEIGHT,
         );
         self.card_section(rect);
-        let text_w = (rect.width - 24. - right_reserve - 16.).max(120.);
+        let text_w = (rect.width - 28. - right_reserve - 20.).max(140.);
         self.strong_text(
-            Rect::new(rect.x + 22., rect.y + 12., text_w, 32.),
+            Rect::new(rect.x + 26., rect.y + 14., text_w, 36.),
             title,
             tokens::FONT_CARD_TITLE,
             self.colors.text,
             Align::Left,
         );
         self.text(
-            Rect::new(rect.x + 22., rect.y + 46., text_w, 26.),
+            Rect::new(rect.x + 26., rect.y + 54., text_w, 30.),
             description,
             tokens::FONT_SUBTITLE,
             self.colors.secondary,
@@ -389,10 +389,10 @@ impl Frame {
     /// Standard right-aligned value control slot inside a `setting_card`.
     pub fn setting_value_rect(&self, card: Rect) -> Rect {
         Rect::new(
-            card.right() - 220.,
-            card.y + (card.height - 42.) * 0.5,
-            198.,
-            42.,
+            card.right() - 252.,
+            card.y + (card.height - 48.) * 0.5,
+            226.,
+            48.,
         )
     }
 
@@ -400,7 +400,7 @@ impl Frame {
     pub fn setting_toggle(&mut self, card: Rect, action: Action, on: bool) {
         self.toggle(
             Rect::new(
-                card.right() - 85.,
+                card.right() - 92.,
                 card.y + (card.height - tokens::TOGGLE_HEIGHT) * 0.5,
                 tokens::TOGGLE_WIDTH,
                 tokens::TOGGLE_HEIGHT,
@@ -467,13 +467,13 @@ impl Frame {
         self.fill(layout.bounds, tokens::SCRIM);
         self.shadow(rect, Elevation::Dialog);
         self.surface(rect);
-        let title_width = rect.width - tokens::DIALOG_PAD * 2. - if show_close { 48. } else { 0. };
+        let title_width = rect.width - tokens::DIALOG_PAD * 2. - if show_close { 56. } else { 0. };
         self.strong_text(
             Rect::new(
                 rect.x + tokens::DIALOG_PAD,
-                rect.y + 14.,
+                rect.y + 16.,
                 title_width.max(0.),
-                44.,
+                48.,
             ),
             title,
             tokens::FONT_DIALOG_TITLE,
@@ -481,10 +481,10 @@ impl Frame {
             Align::Left,
         );
         if show_close {
-            self.close_button(Rect::new(rect.right() - 56., rect.y + 16., 40., 40.));
+            self.close_button(Rect::new(rect.right() - 64., rect.y + 18., 44., 44.));
         }
         self.fill(
-            Rect::new(rect.x + 1., rect.y + 68., rect.width - 2., 1.5),
+            Rect::new(rect.x + 1., rect.y + 78., rect.width - 2., 1.5),
             self.colors.stroke,
         );
     }

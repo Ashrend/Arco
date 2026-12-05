@@ -70,9 +70,9 @@ pub struct Layout {
 }
 
 impl Layout {
-    const RAIL: f32 = 84.;
-    pub const PROPERTIES: f32 = 340.;
-    pub const TIMING: f32 = 392.;
+    const RAIL: f32 = 100.;
+    pub const PROPERTIES: f32 = 400.;
+    pub const TIMING: f32 = 460.;
 
     pub fn new(size: [u32; 2], player: f32) -> Option<Self> {
         Self::desktop(size, player, 1., false, false)
@@ -81,7 +81,7 @@ impl Layout {
     pub fn desktop(
         size: [u32; 2],
         player: f32,
-        dpi: f32,
+        _dpi: f32,
         properties: bool,
         timing: bool,
     ) -> Option<Self> {
@@ -90,23 +90,23 @@ impl Layout {
             return None;
         }
         let player = player.clamp(0., 1.);
-        let desktop = (dpi / 1.5).min(w / 1360.).min(h / 825.);
+        // Scale uniformly against the 1920x1080 reference design canvas so UI proportions,
+        // font legibility, and relative positions stay identical across resolutions and ratios.
+        let desktop = (w / 1920.).min(h / 1080.);
         let scale = desktop + (w / 1920. - desktop) * player;
-        // Match the skin's frame while reserving enough physical pixels for desktop controls.
         let skin_scale = w / 1920.;
-        let skin_width = ((h / skin_scale - 128.) / 0.75).clamp(1720., 1920.);
-        let side_px = (1920. - skin_width) * 0.5 * skin_scale;
-        let right_px = side_px.max(Self::RAIL * desktop);
-        let right_rail = right_px.round() / desktop;
-        let left_rail = right_px.max(52.).round() / desktop;
+        let side_px = (Self::RAIL * desktop).round();
+        let right_rail = side_px / desktop;
+        let left_rail = right_rail;
         let bar_height = (64. * skin_scale.max(desktop)).round() / desktop;
+        let bounds = Rect::new(0., 0., w / scale, h / scale);
         let reserved = left_rail
             + right_rail
             + if properties { Self::PROPERTIES } else { 0. }
             + if timing { Self::TIMING } else { 0. };
-        let fits = (w - reserved * desktop) / dpi >= 640.;
+        let fits = bounds.width - reserved >= 860. && w >= 960.;
         Some(Self {
-            bounds: Rect::new(0., 0., w / scale, h / scale),
+            bounds,
             scale,
             player,
             size,

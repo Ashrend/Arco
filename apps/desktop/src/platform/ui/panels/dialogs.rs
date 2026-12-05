@@ -34,27 +34,27 @@ impl ViewportWindow {
             self.draw_songlist_dialog(frame, layout);
             return;
         }
-        let (title, height): (&str, f32) = match panel {
-            Panel::Obs => ("OBS 快速预览", 476.),
-            Panel::Command => ("工程命令", 224.),
-            Panel::Exit => ("退出", 252.),
-            Panel::DeleteGroup => ("删除时间组", 252.),
-            Panel::Recovery => ("恢复谱面", 296.),
+        let (title, ideal_w, height): (&str, f32, f32) = match panel {
+            Panel::Obs => ("OBS 快速预览", 920., 580.),
+            Panel::Command => ("工程命令", 860., 280.),
+            Panel::Exit => ("退出", 860., 316.),
+            Panel::DeleteGroup => ("删除时间组", 860., 316.),
+            Panel::Recovery => ("恢复谱面", 860., 380.),
             _ => return,
         };
-        let rect = dialog_rect(layout, 760., height);
+        let rect = dialog_rect(layout, ideal_w, height);
         dialog_shell(frame, layout, rect, title);
         let content = Rect::new(
             rect.x + tokens::DIALOG_PAD,
-            rect.y + 84.,
+            rect.y + 100.,
             rect.width - tokens::DIALOG_PAD * 2.,
-            (rect.height - 156.).max(0.),
+            (rect.height - 186.).max(0.),
         );
         self.dialog_content(frame, content, panel);
     }
 
     fn dialog_content(&self, frame: &mut Frame, rect: Rect, panel: Panel) {
-        let line = |row: usize| Rect::new(rect.x, rect.y + row as f32 * 48., rect.width, 38.);
+        let line = |row: usize| Rect::new(rect.x, rect.y + row as f32 * 58., rect.width, 46.);
         let has_chart = self.chart.document.is_some();
         match panel {
             Panel::Obs => {
@@ -188,16 +188,16 @@ impl ViewportWindow {
     }
 
     fn faults_dialog(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = dialog_rect(layout, 760., 244.);
+        let rect = dialog_rect(layout, 860., 310.);
         dialog_header(frame, layout, rect, "设计规则检查");
         let status = self.ui.fault_count.map_or_else(
             || "请点击检查".into(),
             |count| format!("检查完成，共 {count} 个错误"),
         );
         frame.strong_text(
-            Rect::new(rect.x + 28., rect.y + 84., rect.width - 56., 86.),
+            Rect::new(rect.x + 32., rect.y + 100., rect.width - 64., 116.),
             status,
-            24.,
+            28.,
             frame.colors.text,
             Align::Center,
         );

@@ -197,7 +197,7 @@ impl ViewportWindow {
         let Some(draft) = &self.ui.songlist else {
             return;
         };
-        let rect = dialog_rect(layout, 780., 536.);
+        let rect = dialog_rect(layout, 1040., 680.);
         let left = rect.x + tokens::DIALOG_PAD;
         let width = rect.width - tokens::DIALOG_PAD * 2.;
         dialog_header(frame, layout, rect, "曲目表生成设置");
@@ -208,11 +208,11 @@ impl ViewportWindow {
             })
             .collect();
         frame.segmented_control(
-            Rect::new(left, rect.y + 82., width, 42.),
+            Rect::new(left, rect.y + 96., width, 50.),
             &page_items,
             tokens::FONT_BUTTON,
         );
-        let row = |index: usize| Rect::new(left, rect.y + 140. + 48. * index as f32, width, 38.);
+        let row = |index: usize| Rect::new(left, rect.y + 166. + 60. * index as f32, width, 46.);
         let field = |frame: &mut Frame, index, label, field| {
             let value = frame.label_value(|| draft.value(field));
             self.labeled_field(
@@ -285,7 +285,7 @@ impl ViewportWindow {
                     })
                     .collect();
                 frame.segmented_control(
-                    Rect::new(left, row(0).y - 2., width, 42.),
+                    Rect::new(left, row(0).y - 2., width, 50.),
                     &diff_items,
                     tokens::FONT_BUTTON,
                 );

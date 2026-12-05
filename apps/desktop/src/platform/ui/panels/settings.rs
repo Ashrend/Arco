@@ -77,38 +77,38 @@ const PAGES: [(SettingsPage, &str, Sprite); 9] = [
 impl ViewportWindow {
     pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout) {
         let page = self.ui.settings_page;
-        let rect = dialog_rect(layout, 1180., 740.);
+        let rect = dialog_rect(layout, 1440., 880.);
         frame.block(layout.bounds);
         frame.fill(layout.bounds, tokens::SCRIM);
         frame.shadow(rect, Elevation::Dialog);
         frame.surface(rect);
-        let nav_w = (rect.width * 0.22).clamp(216., 256.);
-        let nav = Rect::new(rect.x + 12., rect.y + 12., nav_w, rect.height - 24.);
+        let nav_w = (rect.width * 0.215).clamp(240., 304.);
+        let nav = Rect::new(rect.x + 14., rect.y + 14., nav_w, rect.height - 28.);
         frame.tint(nav, Sprite::Card, frame.colors.surface);
         frame.strong_text(
-            Rect::new(nav.x + 22., nav.y + 18., nav.width - 44., 48.),
+            Rect::new(nav.x + 26., nav.y + 22., nav.width - 52., 54.),
             "设置",
-            34.,
+            42.,
             frame.colors.text,
             Align::Left,
         );
         let mut heading = "";
-        let nav_top = nav.y + 82.;
-        let nav_pitch = ((nav.bottom() - nav_top - 12.) / PAGES.len() as f32).clamp(46., 60.);
-        let nav_row_h = (nav_pitch - 6.).max(40.);
-        let icon_sz = (nav_row_h * 0.50).clamp(22., 28.);
+        let nav_top = nav.y + 96.;
+        let nav_pitch = ((nav.bottom() - nav_top - 14.) / PAGES.len() as f32).clamp(52., 72.);
+        let nav_row_h = (nav_pitch - 8.).max(44.);
+        let icon_sz = (nav_row_h * 0.48).clamp(24., 32.);
         for (i, (item, label, icon)) in PAGES.into_iter().enumerate() {
             let selected = item == page;
             let row = Rect::new(
-                nav.x + 10.,
+                nav.x + 12.,
                 nav_top + i as f32 * nav_pitch,
-                nav.width - 20.,
+                nav.width - 24.,
                 nav_row_h,
             );
             frame.tool_button(row, Action::SettingsPage(item), selected, true);
             frame.tint(
                 Rect::new(
-                    row.x + 16.,
+                    row.x + 18.,
                     row.center()[1] - icon_sz * 0.5,
                     icon_sz,
                     icon_sz,
@@ -120,32 +120,32 @@ impl ViewportWindow {
                     frame.colors.secondary
                 },
             );
-            let label_rect = Rect::new(row.x + 54., row.y, (row.width - 66.).max(0.), row.height);
+            let label_rect = Rect::new(row.x + 64., row.y, (row.width - 76.).max(0.), row.height);
             if selected {
-                frame.strong_text(label_rect, label, 21., frame.colors.accent, Align::Left);
+                frame.strong_text(label_rect, label, 24., frame.colors.accent, Align::Left);
             } else {
-                frame.text(label_rect, label, 21., frame.colors.text, Align::Left);
+                frame.text(label_rect, label, 24., frame.colors.text, Align::Left);
             }
             if selected {
                 heading = label;
             }
         }
-        let body_x = nav.right() + 28.;
+        let body_x = nav.right() + 34.;
         let body = Rect::new(
             body_x,
-            rect.y + 92.,
-            (rect.right() - body_x - 28.).max(240.),
-            (rect.height - 116.).max(200.),
+            rect.y + 106.,
+            (rect.right() - body_x - 34.).max(260.),
+            (rect.height - 134.).max(220.),
         );
         frame.strong_text(
-            Rect::new(body.x, rect.y + 22., (body.width - 64.).max(0.), 50.),
+            Rect::new(body.x, rect.y + 26., (body.width - 72.).max(0.), 58.),
             heading,
             tokens::FONT_PAGE_TITLE,
             frame.colors.text,
             Align::Left,
         );
-        frame.close_button(Rect::new(rect.right() - 56., rect.y + 20., 40., 40.));
-        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 80., 801., 740.);
+        frame.close_button(Rect::new(rect.right() - 66., rect.y + 24., 46., 46.));
+        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 80., 801., 760.);
         let first_paint = frame.paint.len();
         match page {
             SettingsPage::Skin => self.skin_content(frame, layout, legacy),
@@ -157,10 +157,10 @@ impl ViewportWindow {
                     0,
                     "应用主题",
                     "选择编辑器窗口和控件的颜色",
-                    344.,
+                    404.,
                 );
                 frame.segmented_control(
-                    Rect::new(card.right() - 340., card.y + 21., 318., 44.),
+                    Rect::new(card.right() - 404., card.y + 25., 378., 50.),
                     &[
                         SegmentedItem::new(
                             Action::SystemAppearance,
@@ -185,7 +185,7 @@ impl ViewportWindow {
                     1,
                     "云母材质",
                     "为窗口背景添加柔和色差与细纹",
-                    104.,
+                    118.,
                 );
                 toggle(frame, material, Action::ToggleMica, self.preferences.mica);
                 let motion = frame.setting_card_reserved(
@@ -193,7 +193,7 @@ impl ViewportWindow {
                     2,
                     "界面动效",
                     "按钮反馈和窗口打开过渡",
-                    104.,
+                    118.,
                 );
                 toggle(
                     frame,
@@ -262,10 +262,10 @@ impl ViewportWindow {
                     0,
                     "AI 权限模式",
                     "控制 AI Agent 编辑谱面的权限（默认仅提案）",
-                    344.,
+                    404.,
                 );
                 frame.segmented_control(
-                    Rect::new(perm.right() - 340., perm.y + 21., 318., 44.),
+                    Rect::new(perm.right() - 404., perm.y + 25., 378., 50.),
                     &[
                         SegmentedItem::new(
                             Action::AgentMode(0),
@@ -300,10 +300,10 @@ impl ViewportWindow {
                     } else {
                         "仅监听本机 127.0.0.1，支持实时联动与 GPU 预览"
                     },
-                    274.,
+                    324.,
                 );
                 frame.button(
-                    Rect::new(svc.right() - 266., svc.y + 22., 116., 42.),
+                    Rect::new(svc.right() - 318., svc.y + 26., 140., 48.),
                     Action::McpToggle,
                     if running {
                         "停止服务"
@@ -315,7 +315,7 @@ impl ViewportWindow {
                     running,
                 );
                 frame.button(
-                    Rect::new(svc.right() - 140., svc.y + 22., 118., 42.),
+                    Rect::new(svc.right() - 166., svc.y + 26., 140., 48.),
                     Action::McpCopyEndpoint,
                     "复制地址",
                     tokens::FONT_BUTTON,
@@ -327,7 +327,7 @@ impl ViewportWindow {
                     2,
                     "启动时自动开启 MCP",
                     "打开桌面编辑器时自动监听本地 MCP 端口",
-                    104.,
+                    118.,
                 );
                 toggle(
                     frame,
@@ -346,7 +346,7 @@ impl ViewportWindow {
                 let script_count = self.scripts.tools().len();
                 let scripts_sub = format!("已加载 {script_count} 个 ExternalTools Lua 脚本");
                 let scripts_card =
-                    frame.setting_card_reserved(body, 4, "Lua 脚本工具", &scripts_sub, 236.);
+                    frame.setting_card_reserved(body, 4, "Lua 脚本工具", &scripts_sub, 264.);
                 frame.button(
                     value_rect(scripts_card),
                     Action::AgentReloadScripts,
@@ -507,9 +507,9 @@ impl ViewportWindow {
         .into_iter()
         .enumerate()
         {
-            let card = setting_card(frame, body, i, label, description);
+            let card = frame.setting_card_reserved(body, i, label, description, 444.);
             frame.slider(
-                Rect::new(card.right() - 400., card.y + 28., 256., 32.),
+                Rect::new(card.right() - 442., card.y + 32., 284., 36.),
                 Action::VolumeSlider(i as u8),
                 f32::from(value) / 100.,
                 true,
@@ -517,7 +517,7 @@ impl ViewportWindow {
             );
             self.draw_field(
                 frame,
-                Rect::new(card.right() - 126., card.y + 22., 102., 44.),
+                Rect::new(card.right() - 142., card.y + 26., 116., 48.),
                 field,
                 &volume_text(value),
                 true,
@@ -533,8 +533,8 @@ impl ViewportWindow {
                 |status| format!("当前输出 {} · {} Hz", status.api, status.sample_rate),
             )
         });
-        let card = setting_card(frame, body, 2, "音频 API", &device);
-        let api = Rect::new(card.right() - 338., card.y + 22., 314., 44.);
+        let card = frame.setting_card_reserved(body, 2, "音频 API", &device, 368.);
+        let api = Rect::new(card.right() - 366., card.y + 26., 340., 48.);
         let selected = frame.label_value(|| prefs.audio_output.api_label());
         frame.dropdown(api, Action::AudioApi, &selected, true);
 
@@ -549,7 +549,7 @@ impl ViewportWindow {
                 },
             )
         });
-        let card = setting_card(frame, body, 3, "缓冲大小", &buffer);
+        let card = frame.setting_card_reserved(body, 3, "缓冲大小", &buffer, 434.);
         for (i, (name, field, size)) in [
             (
                 "设备缓冲",
@@ -565,17 +565,17 @@ impl ViewportWindow {
         .into_iter()
         .enumerate()
         {
-            let x = card.right() - 398. + i as f32 * 192.;
+            let x = card.right() - 432. + i as f32 * 210.;
             frame.text(
-                Rect::new(x, card.y + 6., 174., 28.),
+                Rect::new(x, card.y + 8., 196., 30.),
                 name,
-                20.,
+                21.,
                 frame.colors.secondary,
                 Align::Left,
             );
             self.draw_left_field(
                 frame,
-                Rect::new(x, card.y + 36., 174., 38.),
+                Rect::new(x, card.y + 42., 196., 44.),
                 field,
                 &frame.label_value(|| size.to_string()),
                 true,
@@ -641,10 +641,10 @@ fn setting_card(
 }
 fn value_rect(card: Rect) -> Rect {
     Rect::new(
-        card.right() - 220.,
-        card.y + (card.height - 42.) * 0.5,
-        198.,
-        42.,
+        card.right() - 252.,
+        card.y + (card.height - 48.) * 0.5,
+        226.,
+        48.,
     )
 }
 fn toggle(frame: &mut Frame, card: Rect, action: Action, on: bool) {

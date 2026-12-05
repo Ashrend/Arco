@@ -829,9 +829,9 @@ impl Frame {
                 );
             }
             self.emit(Paint::Label {
-                rect: rect.inset(6.),
+                rect: rect.inset(8.),
                 value: text.into(),
-                size: 23.,
+                size: 24.,
                 color: self.control_text(enabled, false),
                 align: if left_aligned {
                     Align::Left
@@ -854,11 +854,11 @@ impl Frame {
                 fill: self.control_tint(rect, action, enabled, false),
                 stroke: self.colors.stroke,
             });
-            let text = Rect::new(rect.x + 8., rect.y, rect.width - 33., rect.height);
+            let text = Rect::new(rect.x + 10., rect.y, rect.width - 36., rect.height);
             self.text(
                 text,
                 value,
-                22.,
+                24.,
                 self.control_text(enabled, false),
                 Align::Left,
             );
@@ -948,9 +948,9 @@ impl Frame {
                 self.line([x - 1.5, y + 3.5], [x + 5.5, y - 4.5], 2., self.colors.text);
             }
             self.text(
-                Rect::new(rect.x + 30., rect.y, rect.width - 36., rect.height),
+                Rect::new(rect.x + 32., rect.y, rect.width - 40., rect.height),
                 value,
-                22.,
+                24.,
                 self.colors.text,
                 Align::Left,
             );
@@ -1095,7 +1095,7 @@ impl Frame {
                 self.strong_text(
                     rect.inset(4.),
                     label,
-                    21.,
+                    24.,
                     self.control_text(enabled, primary),
                     Align::Center,
                 );
@@ -1103,7 +1103,7 @@ impl Frame {
                 self.text(
                     rect.inset(4.),
                     label,
-                    21.,
+                    24.,
                     self.control_text(enabled, primary),
                     Align::Center,
                 );

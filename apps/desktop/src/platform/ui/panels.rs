@@ -118,31 +118,31 @@ impl ViewportWindow {
             actions.push((Action::SeparateArcTaps, "分离其上的 Arctap"));
         }
         let rows = visible.len() + actions.len();
-        let top = (120. * layout.bounds.width / 1920. + 6.).max(layout.bar_height);
-        let available = layout.bounds.height - layout.bar_height - top;
+        let top = (120. * layout.bounds.width / 1920. + 10.).max(layout.bar_height);
+        let available = layout.bounds.height - layout.bar_height - top - 8.;
         let height = if layout.properties_docked {
-            available
+            layout.bounds.height - layout.bar_height - top
         } else {
-            (80. + 44. * rows.max(1) as f32).min(available)
+            (tokens::HEADER_HEIGHT + 28. + 52. * rows.max(1) as f32).min(available)
         };
         let panel = Rect::new(layout.left_rail, top, Layout::PROPERTIES, height);
         float_panel(frame, panel, !layout.properties_docked);
         frame.strong_text(
-            Rect::new(panel.x + 18., panel.y + 11., 180., 36.),
+            Rect::new(panel.x + 22., panel.y + 13., 200., 40.),
             "音符属性",
             tokens::FONT_PANEL_TITLE,
             frame.colors.text,
             Align::Left,
         );
         frame.button(
-            Rect::new(panel.right() - 110., panel.y + 11., 92., 36.),
+            Rect::new(panel.right() - 130., panel.y + 13., 108., 40.),
             Action::PinProperties,
             if self.preferences.pin_properties {
                 "取消固定"
             } else {
                 "固定"
             },
-            18.,
+            21.,
             true,
             self.preferences.pin_properties,
         );
@@ -163,7 +163,7 @@ impl ViewportWindow {
         );
         if rows == 0 {
             frame.text(
-                rect.inset(18.),
+                rect.inset(22.),
                 "选择音符以查看属性",
                 tokens::FONT_BODY,
                 frame.colors.secondary,
@@ -171,23 +171,23 @@ impl ViewportWindow {
             );
         }
         for (index, (field, label, reselect, value)) in visible.iter().enumerate() {
-            let y = rect.y + 14. + index as f32 * 44.;
-            if y + 36. > rect.bottom() {
+            let y = rect.y + 16. + index as f32 * 52.;
+            if y + 42. > rect.bottom() {
                 break;
             }
             let edit_allowed = active && editor.property_editable(*field);
             frame.text(
-                Rect::new(rect.x + 14., y, 94., 36.),
+                Rect::new(rect.x + 16., y, 112., 42.),
                 *label,
                 tokens::FONT_BODY,
                 frame.colors.secondary,
                 Align::Right,
             );
             let entry = Rect::new(
-                rect.x + 118.,
+                rect.x + 140.,
                 y,
-                if reselect.is_some() { 160. } else { 204. },
-                36.,
+                if reselect.is_some() { 188. } else { 238. },
+                42.,
             );
             match field {
                 Curve | Color | Void | Group => {
@@ -203,7 +203,7 @@ impl ViewportWindow {
                 ),
             }
             if let Some(reselect) = reselect {
-                let button = Rect::new(entry.right() + 8., y, 36., 36.);
+                let button = Rect::new(entry.right() + 8., y, 42., 42.);
                 frame.button(
                     button,
                     Action::Reselect(*reselect),
@@ -216,15 +216,15 @@ impl ViewportWindow {
             }
         }
         for (index, (action, name)) in actions.into_iter().enumerate() {
-            let y = rect.y + 14. + (visible.len() + index) as f32 * 44.;
-            if y + 36. > rect.bottom() {
+            let y = rect.y + 16. + (visible.len() + index) as f32 * 52.;
+            if y + 42. > rect.bottom() {
                 break;
             }
             frame.button(
-                Rect::new(rect.x + 18., y, 304., 36.),
+                Rect::new(rect.x + 22., y, rect.width - 44., 42.),
                 action,
                 name,
-                tokens::FONT_BODY,
+                tokens::FONT_BUTTON,
                 active,
                 false,
             );
@@ -234,7 +234,7 @@ impl ViewportWindow {
                 .iter()
                 .position(|(candidate, ..)| candidate == &field)
         {
-            let anchor = Rect::new(rect.x + 118., rect.y + 50. + row as f32 * 44., 204., 35.);
+            let anchor = Rect::new(rect.x + 140., rect.y + 58. + row as f32 * 52., 238., 42.);
             let value = visible[row].3.as_str();
             match field {
                 Group => self.group_dropdown(frame, layout, anchor, true),
@@ -276,35 +276,36 @@ impl ViewportWindow {
             if layout.timing_docked {
                 layout.bounds.height
             } else {
-                402.
+                620.
             },
         );
         float_panel(frame, rect, !layout.timing_docked);
-        let x = rect.x + 18.;
+        let x = rect.x + 22.;
+        let inner_w = rect.width - 44.;
         let group = self.chart.editor.group();
         let enabled = self.chart.document.is_some()
             && !self.chart.is_playing()
             && !self.chart.editor.has_operation();
         frame.strong_text(
-            Rect::new(x, rect.y + 11., 190., 36.),
+            Rect::new(x, rect.y + 13., 210., 40.),
             "Timing 编辑",
             tokens::FONT_PANEL_TITLE,
             frame.colors.text,
             Align::Left,
         );
         frame.button(
-            Rect::new(rect.right() - 156., rect.y + 11., 92., 36.),
+            Rect::new(rect.right() - 180., rect.y + 13., 108., 40.),
             Action::PinTiming,
             if self.preferences.pin_timing {
                 "取消固定"
             } else {
                 "固定"
             },
-            18.,
+            21.,
             true,
             self.preferences.pin_timing,
         );
-        let refresh = Rect::new(rect.right() - 54., rect.y + 11., 36., 36.);
+        let refresh = Rect::new(rect.right() - 62., rect.y + 13., 40., 40.);
         frame.icon(refresh, Action::RefreshTiming, Sprite::Refresh, false);
         frame.fill(
             Rect::new(
@@ -315,15 +316,15 @@ impl ViewportWindow {
             ),
             frame.colors.stroke,
         );
-        let y = rect.y + tokens::HEADER_HEIGHT + 12.;
+        let y = rect.y + tokens::HEADER_HEIGHT + 14.;
         frame.text(
-            Rect::new(x, y, 70., 36.),
+            Rect::new(x, y, 82., 42.),
             "时间组",
             tokens::FONT_BODY,
             frame.colors.secondary,
             Align::Left,
         );
-        let dropdown = Rect::new(x + 76., y, 198., 36.);
+        let dropdown = Rect::new(x + 88., y, inner_w - 184., 42.);
         frame.dropdown(
             dropdown,
             Action::TimingGroupOptions,
@@ -331,61 +332,64 @@ impl ViewportWindow {
             enabled,
         );
         frame.button(
-            Rect::new(x + 282., y, 36., 36.),
+            Rect::new(dropdown.right() + 10., y, 42., 42.),
             Action::AddGroup,
             "+",
-            22.,
+            26.,
             enabled,
             false,
         );
         frame.button(
-            Rect::new(x + 322., y, 36., 36.),
+            Rect::new(dropdown.right() + 58., y, 42., 42.),
             group.map_or(Action::Close, Action::RemoveGroup),
             "−",
-            22.,
+            26.,
             enabled && group.is_some(),
             false,
         );
-        let list_top = y + 46.;
-        let list_height = (rect.bottom() - list_top - 16.).max(0.);
-        let list = Rect::new(x, list_top, 356., list_height);
+        let list_top = y + 54.;
+        let list_height = (rect.bottom() - list_top - 22.).max(0.);
+        let list = Rect::new(x, list_top, inner_w, list_height);
         frame.tint(list, Sprite::Control, frame.colors.surface);
-        let row_top = list_top + 8.;
-        let limit = ((list_height - 16. + 8.) / 43.).max(0.) as usize;
+        let row_top = list_top + 10.;
+        let row_h = 42.;
+        let row_pitch = 50.;
+        let limit = ((list_height - 20. + 8.) / row_pitch).max(0.) as usize;
         if let Ok(rows) = self.chart.editor.timings(group) {
             if rows.is_empty() && limit > 0 && enabled {
                 frame.button(
-                    Rect::new(x + 8., row_top, 344., 35.),
+                    Rect::new(x + 10., row_top, inner_w - 20., row_h),
                     Action::AddTiming,
                     "+",
-                    22.,
+                    24.,
                     true,
                     false,
                 );
             }
             let start = self.ui.scroll.min(rows.len().saturating_sub(limit.max(1)));
+            let field_w = (inner_w - 20. - 42. * 2. - 16.).max(120.);
             for (index, &(id, timing)) in rows.iter().skip(start).take(limit).enumerate() {
-                let y = row_top + index as f32 * 43.;
+                let ry = row_top + index as f32 * row_pitch;
                 self.draw_left_field(
                     frame,
-                    Rect::new(x + 8., y, 255., 35.),
+                    Rect::new(x + 10., ry, field_w, row_h),
                     TextField::Timing(id),
                     &timing_text(timing),
                     enabled,
                 );
                 frame.button(
-                    Rect::new(x + 271., y, 35., 35.),
+                    Rect::new(x + 10. + field_w + 8., ry, 42., row_h),
                     Action::RemoveTiming(id),
-                    "X",
-                    20.,
+                    "×",
+                    24.,
                     enabled && rows.len() > 1,
                     false,
                 );
                 frame.button(
-                    Rect::new(x + 314., y, 35., 35.),
+                    Rect::new(x + 10. + field_w + 58., ry, 42., row_h),
                     Action::CloneTiming(id),
                     "+",
-                    20.,
+                    24.,
                     enabled,
                     false,
                 );
@@ -395,14 +399,14 @@ impl ViewportWindow {
             self.group_dropdown(
                 frame,
                 layout,
-                Rect::new(dropdown.x, dropdown.bottom(), dropdown.width, 35.),
+                Rect::new(dropdown.x, dropdown.bottom(), dropdown.width, FLYOUT_ROW),
                 false,
             );
         }
     }
 
     fn draw_groups(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = timing_panel(layout, 360.);
+        let rect = timing_panel(layout, 480.);
         float_panel(frame, rect, true);
         let content = frame.panel_header(rect, "当前时间组", true);
         let x = content.x;
@@ -410,16 +414,16 @@ impl ViewportWindow {
             && !self.chart.is_playing()
             && !self.chart.editor.has_operation();
         let groups = self.enabled_groups();
-        let list_h = (content.height - 46.).max(0.);
-        let capacity = (list_h / 42.).max(0.) as usize;
+        let list_h = (content.height - 56.).max(0.);
+        let capacity = (list_h / 50.).max(0.) as usize;
         let start = self
             .ui
             .scroll
             .min(groups.len().saturating_sub(capacity.max(1)));
         for (row, (id, label)) in groups.iter().skip(start).take(capacity).enumerate() {
-            let y = content.y + row as f32 * 42.;
+            let y = content.y + row as f32 * 50.;
             frame.button(
-                Rect::new(x, y, 76., 36.),
+                Rect::new(x, y, 96., 42.),
                 Action::Group(*id),
                 label,
                 tokens::FONT_BODY,
@@ -438,23 +442,23 @@ impl ViewportWindow {
                     .unwrap_or_default();
                 self.draw_field(
                     frame,
-                    Rect::new(x + 84., y, content.width - 128., 36.),
+                    Rect::new(x + 106., y, content.width - 158., 42.),
                     TextField::GroupAttributes(id),
                     value,
                     enabled,
                 );
                 frame.button(
-                    Rect::new(content.right() - 36., y, 36., 36.),
+                    Rect::new(content.right() - 42., y, 42., 42.),
                     Action::RemoveGroup(id),
                     "−",
-                    22.,
+                    24.,
                     enabled,
                     false,
                 );
             }
         }
         frame.button(
-            Rect::new(x, content.bottom() - 36., content.width, 36.),
+            Rect::new(x, content.bottom() - 44., content.width, 44.),
             Action::AddGroup,
             "+ 新建时间组",
             tokens::FONT_BUTTON,
@@ -543,11 +547,11 @@ impl ViewportWindow {
     }
 
     fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = timing_panel(layout, 548.);
+        let rect = timing_panel(layout, 668.);
         frame.side_panel(rect, false);
         let content = frame.panel_header(rect, "AI 与 MCP", true);
         frame.subtle_button(
-            Rect::new(rect.right() - 122., rect.y + 11., 66., 36.),
+            Rect::new(rect.right() - 142., rect.y + 13., 78., 40.),
             Action::SettingsPage(SettingsPage::Agent),
             "设置",
             tokens::FONT_BUTTON,
@@ -563,11 +567,11 @@ impl ViewportWindow {
             .map_or(self.preferences.mcp_port, |b| b.port());
 
         // 1. Local MCP service card
-        let status_card = col.next(118.);
+        let status_card = col.next(146.);
         frame.card_section(status_card);
-        let mut status_col = FluentColumn::new(status_card.inset(14.), 6.);
-        let title_row = status_col.next(24.);
-        let dot = Rect::new(title_row.x, title_row.center()[1] - 4.5, 9., 9.);
+        let mut status_col = FluentColumn::new(status_card.inset(16.), 8.);
+        let title_row = status_col.next(28.);
+        let dot = Rect::new(title_row.x, title_row.center()[1] - 5., 10., 10.);
         frame.tint(
             dot,
             Sprite::Thumb,
@@ -579,9 +583,9 @@ impl ViewportWindow {
         );
         frame.strong_text(
             Rect::new(
-                title_row.x + 16.,
+                title_row.x + 18.,
                 title_row.y,
-                title_row.width - 16.,
+                title_row.width - 18.,
                 title_row.height,
             ),
             if running {
@@ -598,14 +602,14 @@ impl ViewportWindow {
             Align::Left,
         );
         frame.text(
-            status_col.next(22.),
+            status_col.next(26.),
             format!("http://127.0.0.1:{active_port}/mcp"),
             tokens::FONT_CAPTION,
             frame.colors.secondary,
             Align::Left,
         );
         status_col.skip(2.);
-        let btns = status_col.split_row(36., 2, tokens::CONTROL_GAP);
+        let btns = status_col.split_row(44., 2, tokens::CONTROL_GAP);
         frame.button(
             btns[0],
             Action::McpToggle,
@@ -628,9 +632,9 @@ impl ViewportWindow {
         );
 
         // 2. AI permission mode switcher
-        if col.fits(96.) {
-            frame.section_label(col.next(22.), "AI 权限模式");
-            let seg_rect = col.next(40.);
+        if col.fits(118.) {
+            frame.section_label(col.next(26.), "AI 权限模式");
+            let seg_rect = col.next(48.);
             frame.segmented_control(
                 seg_rect,
                 &[
@@ -658,7 +662,7 @@ impl ViewportWindow {
                 AgentPermissionMode::FullEdit => "允许直接写入谱面（Ctrl+Z 可一步撤销）",
             };
             frame.text(
-                col.next(22.),
+                col.next(26.),
                 mode_hint,
                 tokens::FONT_CAPTION,
                 frame.colors.secondary,
@@ -667,13 +671,13 @@ impl ViewportWindow {
         }
 
         // 3. Pending Ghost proposal card
-        if col.fits(118.) {
-            let proposal_card = col.next(118.);
+        if col.fits(146.) {
+            let proposal_card = col.next(146.);
             frame.card_section(proposal_card);
-            let mut prop_col = FluentColumn::new(proposal_card.inset(14.), 6.);
+            let mut prop_col = FluentColumn::new(proposal_card.inset(16.), 8.);
             let staging = self.chart.editor.staging();
             frame.strong_text(
-                prop_col.next(24.),
+                prop_col.next(28.),
                 if staging.is_some() {
                     "待审幽灵提案"
                 } else {
@@ -698,14 +702,14 @@ impl ViewportWindow {
                 },
             );
             frame.text(
-                prop_col.next(22.),
+                prop_col.next(26.),
                 detail,
                 tokens::FONT_CAPTION,
                 frame.colors.secondary,
                 Align::Left,
             );
             prop_col.skip(2.);
-            let p_btns = prop_col.split_row(36., 2, tokens::CONTROL_GAP);
+            let p_btns = prop_col.split_row(44., 2, tokens::CONTROL_GAP);
             frame.button(
                 p_btns[0],
                 Action::AgentAcceptProposal,
@@ -725,20 +729,20 @@ impl ViewportWindow {
         }
 
         // 4. Lua script tools quick bar
-        if col.fits(54.) {
-            let script_card = col.next(54.);
+        if col.fits(68.) {
+            let script_card = col.next(68.);
             frame.card_section(script_card);
-            let inner = script_card.inset(9.);
+            let inner = script_card.inset(12.);
             let script_count = self.scripts.tools().len();
             frame.text(
-                Rect::new(inner.x + 5., inner.y, inner.width - 118., inner.height),
+                Rect::new(inner.x + 6., inner.y, inner.width - 144., inner.height),
                 format!("Lua 脚本工具 · {script_count} 个"),
                 tokens::FONT_SUBTITLE,
                 frame.colors.secondary,
                 Align::Left,
             );
             frame.button(
-                Rect::new(inner.right() - 104., inner.y, 104., 36.),
+                Rect::new(inner.right() - 126., inner.y, 126., 44.),
                 Action::AgentReloadScripts,
                 "重载脚本",
                 tokens::FONT_BUTTON,
@@ -769,27 +773,29 @@ fn draw_reselect_icon(frame: &mut Frame, [x, y]: [f32; 2]) {
     }
 }
 
-/// Flyout rows keep the 35-unit pitch; the list adds 4 px of padding above and below.
-pub(super) const FLYOUT_ROW: f32 = 35.;
-pub(super) const FLYOUT_PADDING: f32 = 6.;
+/// Flyout rows keep a generous 42-unit pitch; the list adds padding above and below.
+pub(super) const FLYOUT_ROW: f32 = 42.;
+pub(super) const FLYOUT_PADDING: f32 = 8.;
 
 pub(super) fn timing_top(layout: &Layout) -> f32 {
-    layout.bounds.width * (230. / 1920.) + 6.
+    layout.bounds.width * (230. / 1920.) + 10.
 }
 
 fn timing_panel(layout: &Layout, height: f32) -> Rect {
+    let top = timing_top(layout);
+    let max_h = (layout.bounds.height - top - layout.bar_height - 10.).max(260.);
     Rect::new(
         layout.bounds.width - layout.right_rail - Layout::TIMING,
-        timing_top(layout),
+        top,
         Layout::TIMING,
-        height.min(layout.bounds.height - timing_top(layout) - layout.bar_height),
+        height.min(max_h),
     )
 }
 
 fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
-    let width = (row.width * 0.36).clamp(120., 260.);
+    let width = (row.width * 0.34).clamp(150., 310.);
     frame.text(
-        Rect::new(row.x, row.y, (width - 12.).max(0.), row.height),
+        Rect::new(row.x, row.y, (width - 14.).max(0.), row.height),
         label,
         tokens::FONT_BODY,
         frame.colors.secondary,
@@ -804,7 +810,7 @@ fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
 }
 
 fn below(rect: Rect) -> Rect {
-    Rect::new(rect.x, rect.bottom(), rect.width, 35.)
+    Rect::new(rect.x, rect.bottom(), rect.width, FLYOUT_ROW)
 }
 
 fn fit_dropdown(layout: &Layout, anchor: Rect, count: usize) -> Rect {
