@@ -34,9 +34,9 @@ const CONDITIONS: [(&str, MenuCondition); 5] = [
     ("有待审提议", MenuCondition::HasProposal),
 ];
 const DIRECTIONS: [&str; 8] = ["上", "右上", "右", "右下", "下", "左下", "左", "左上"];
-const PICKER_ROWS: usize = 8;
-const ITEM_ROWS: usize = 6;
-const PARAM_ROWS: usize = 3;
+const PICKER_ROWS: usize = 10;
+const ITEM_ROWS: usize = 8;
+const PARAM_ROWS: usize = 2;
 
 #[derive(Clone, Copy)]
 enum Picker {

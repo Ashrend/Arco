@@ -502,29 +502,46 @@ impl UiPass {
         if clip.width <= 0. || clip.height <= 0. || label.value.trim().is_empty() {
             return;
         }
-        let size = label
+        let bounds = [clip.width * layout.scale, clip.height * layout.scale];
+        let initial_size = label
             .font
             .physical_size(label.size, layout.scale, label.rect.height);
-        let glyphs: Vec<_> = label
-            .value
-            .chars()
-            .map(|character| {
-                let printable = if character.is_whitespace() && character != '\u{3000}' {
-                    ' '
-                } else {
-                    character
-                };
-                (
-                    character,
-                    self.atlas.glyph(queue, printable, size, label.font),
-                )
-            })
-            .collect();
-        let fitted = fit::fit_text(
-            &glyphs,
-            f32::from(size),
-            [clip.width * layout.scale, clip.height * layout.scale],
-        );
+        let rasterize = |atlas: &mut Atlas, size: u16, font: Font| -> Vec<(char, atlas::Glyph)> {
+            label
+                .value
+                .chars()
+                .map(|character| {
+                    let printable = if character.is_whitespace() && character != '\u{3000}' {
+                        ' '
+                    } else {
+                        character
+                    };
+                    (character, atlas.glyph(queue, printable, size, font))
+                })
+                .collect()
+        };
+        let mut size = initial_size;
+        let mut font = label.font;
+        let mut glyphs = rasterize(&mut self.atlas, size, font);
+        let mut fitted = fit::fit_text(&glyphs, f32::from(size), bounds);
+        // Re-rasterize at the actual shrunk pixel size so small wheel labels stay crisp
+        // instead of downsampling large glyphs into blurry strokes.
+        if fitted.scale < 0.92 {
+            let target = (f32::from(size) * fitted.scale)
+                .round()
+                .clamp(8., f32::from(size)) as u16;
+            let refined_font = if target <= 11 && font == Font::Semibold {
+                Font::Regular
+            } else {
+                font
+            };
+            if target != size || refined_font != font {
+                size = target;
+                font = refined_font;
+                glyphs = rasterize(&mut self.atlas, size, font);
+                fitted = fit::fit_text(&glyphs, f32::from(size), bounds);
+            }
+        }
         let [cx, cy] = clip.center();
         let scale = fitted.scale / layout.scale;
         let top_baseline = cy + fitted.first_baseline() * scale;

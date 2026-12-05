@@ -21,16 +21,52 @@ fn vertex_main(
 @fragment
 fn fragment_main(vertex: Vertex) -> @location(0) vec4<f32> {
     if vertex.shape.x < 0.0 {
-        let radius = length(vertex.uv);
+        let outer = -vertex.shape.x;
         let inner = vertex.shape.y;
-        var distance = radius + vertex.shape.x;
+        let cosine = vertex.shape.z;
+        let p = vec2<f32>(vertex.uv.x, abs(vertex.uv.y));
+        let radius = length(p);
+        var distance = radius - outer;
         if inner > 0.0 {
             distance = max(distance, inner - radius);
         }
-        let cosine = vertex.shape.z;
         if cosine > -0.9999 {
             let sine = sqrt(max(0.0, 1.0 - cosine * cosine));
-            distance = max(distance, abs(vertex.uv.y) * cosine - vertex.uv.x * sine);
+            if inner > 0.0 {
+                let band = outer - inner;
+                let span_limit = select(inner * 0.45, inner * sine * 0.45, cosine > 0.0);
+                let cr = min(min(6.0, band * 0.32), span_limit);
+                if cr > 0.25 {
+                    let r_out = outer - cr;
+                    let r_in = inner + cr;
+                    let dir = vec2<f32>(cosine, sine);
+                    let n = vec2<f32>(-sine, cosine);
+                    let d_side = dot(p, n) + cr;
+                    let d_inner_sdf = max(max(radius - r_out, r_in - radius), d_side);
+                    if d_inner_sdf <= 0.0 {
+                        distance = d_inner_sdf - cr;
+                    } else {
+                        let t_out = sqrt(max(0.0, r_out * r_out - cr * cr));
+                        let t_in = sqrt(max(0.0, r_in * r_in - cr * cr));
+                        let c_out = dir * t_out - n * cr;
+                        let c_in = dir * t_in - n * cr;
+                        let seg = c_out - c_in;
+                        let proj = clamp(dot(p - c_in, seg) / max(dot(seg, seg), 1e-6), 0.0, 1.0);
+                        var d_ext = length(p - (c_in + seg * proj));
+                        if p.x * c_out.y >= p.y * c_out.x {
+                            d_ext = min(d_ext, abs(radius - r_out));
+                        }
+                        if p.x * c_in.y >= p.y * c_in.x {
+                            d_ext = min(d_ext, abs(radius - r_in));
+                        }
+                        distance = d_ext - cr;
+                    }
+                } else {
+                    distance = max(distance, p.y * cosine - p.x * sine);
+                }
+            } else {
+                distance = max(distance, p.y * cosine - p.x * sine);
+            }
         }
         return shape_color(vertex.color, distance, vertex.shape.w);
     }

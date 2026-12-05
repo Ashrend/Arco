@@ -907,6 +907,42 @@ impl Frame {
         self.control(rect, action, enabled);
     }
 
+    /// Standard Fluent 2 button whose label shrinks/wraps to fit completely without ellipsis.
+    pub fn fitted_button(
+        &mut self,
+        rect: Rect,
+        action: Action,
+        text: &str,
+        size: f32,
+        enabled: bool,
+        active: bool,
+    ) {
+        if self.paints() {
+            self.emit(Paint::Surface {
+                rect,
+                sprite: Sprite::Control,
+                fill: self.control_tint(rect, action, enabled, active),
+                stroke: if active && enabled {
+                    self.colors.accent
+                } else {
+                    self.colors.stroke
+                },
+            });
+            self.fitted_text(
+                rect.inset(5.),
+                text,
+                size,
+                self.control_text(enabled, active),
+                if active {
+                    Font::Semibold
+                } else {
+                    Font::Regular
+                },
+            );
+        }
+        self.control(rect, action, enabled);
+    }
+
     pub fn field(&mut self, rect: Rect, field: TextField, text: &str, enabled: bool) {
         self.input(rect, field, text, None, enabled, false);
     }

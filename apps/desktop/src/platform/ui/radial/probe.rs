@@ -318,8 +318,8 @@ fn check_fitted_wheel(app: &mut ViewportWindow, root: &Path) {
     let layout = app.ui_layout(Instant::now()).unwrap();
     let frame = app.ui_frame(&layout);
     assert_eq!(app.window.inner_size(), PhysicalSize::new(800, 450));
-    assert_fitted_wheel(&frame, chinese, mixed, 124.);
-    assert_eq!(fitted_label_copies(&frame, mixed), 3);
+    assert_fitted_wheel(&frame, chinese, mixed, 186.);
+    assert_eq!(fitted_label_copies(&frame, mixed), 4);
     let scene =
         app.playfield
             .prepare_preview(layout.viewport().unwrap(), None, app.chart.preview());
@@ -344,7 +344,7 @@ fn check_fitted_wheel(app: &mut ViewportWindow, root: &Path) {
     aim(app, command);
     app.ui.menu.as_mut().unwrap().entered = Instant::now() - Duration::from_secs(1);
     let frame = app.ui_frame(&layout);
-    assert_fitted_wheel(&frame, chinese, mixed, 168.);
+    assert_fitted_wheel(&frame, chinese, mixed, 182.);
     assert_eq!(fitted_label_copies(&frame, chinese), 2);
     let scene = app
         .playfield
@@ -373,7 +373,7 @@ fn assert_fitted_wheel(frame: &Frame, chinese: &str, mixed: &str, radius: f32) {
     assert!(fitted_label_copies(frame, chinese) > 0 && fitted_label_copies(frame, mixed) > 0);
     assert!(frame.paint.iter().any(|paint| {
         matches!(paint, Paint::Sector { sector, width, .. }
-            if sector.half_angle == PI && sector.outer == radius && *width == 0.)
+            if sector.half_angle == PI && sector.inner > 0. && sector.outer == radius && *width == 0.)
     }));
 }
 

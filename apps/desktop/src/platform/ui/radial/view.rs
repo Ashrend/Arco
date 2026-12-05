@@ -9,143 +9,110 @@ use super::{
 };
 use crate::platform::ui::panels::wheel::Wheel;
 
+const ENTRY_LABELS: [&str; 3] = ["普通", "点立得", "操作中"];
+
 impl ViewportWindow {
     pub(in crate::platform::ui) fn radial_settings(&self, frame: &mut Frame, body: Rect) {
         let Some(draft) = &self.ui.radial else { return };
-        let work = Rect::new(body.x, body.y + 94., body.width, body.height - 150.);
         if let Some(picker) = draft.picker {
-            self.draw_radial_picker(frame, work, draft, picker);
+            self.draw_radial_picker(frame, body, draft, picker);
             return;
         }
+
+        // Top bar: entry-mode segmented control + all-pages button.
+        let top_h = 44.;
+        let entry_w = (body.width * 0.42).clamp(320., 440.);
         frame.segmented_control(
-            Rect::new(work.x, work.y, work.width * 0.66, 42.),
-            &["普通", "点立得", "操作中"].map(|label| {
-                let index = ["普通", "点立得", "操作中"]
-                    .iter()
-                    .position(|item| *item == label)
-                    .unwrap_or_default();
+            Rect::new(body.x, body.y, entry_w, top_h),
+            &[0, 1, 2].map(|index| {
                 SegmentedItem::new(
                     Action::Radial(R::Entry(index as u8)),
-                    label,
+                    ENTRY_LABELS[index],
                     draft.profile.entries[index] == draft.page,
                 )
             }),
-            21.,
+            20.,
         );
-        button(
+        let pages_w = 138.;
+        if !draft.parents.is_empty() {
+            let trail_x = body.x + entry_w + 16.;
+            let trail_w = (body.right() - pages_w - 16. - trail_x).max(0.);
+            if trail_w > 40. {
+                frame.fitted_text(
+                    Rect::new(trail_x, body.y, trail_w, top_h),
+                    format!("当前子层 · {}", draft.page().title),
+                    19.,
+                    frame.colors.secondary,
+                    Font::Regular,
+                );
+            }
+        }
+        fitted_btn(
             frame,
-            Rect::new(work.x + work.width * 0.68, work.y, work.width * 0.32, 42.),
+            Rect::new(body.right() - pages_w, body.y, pages_w, top_h),
             R::OpenPages,
             "所有页面",
             true,
+            false,
         );
-        let left = Rect::new(work.x, work.y + 54., work.width * 0.32, work.height - 54.);
-        let center = Rect::new(
-            left.right() + 12.,
-            left.y,
-            work.width * 0.34 - 18.,
-            left.height,
-        );
-        let right = Rect::new(
-            center.right() + 12.,
-            left.y,
-            work.right() - center.right() - 12.,
-            left.height,
-        );
-        self.draw_radial_pages(frame, left, draft);
-        self.draw_radial_preview(frame, center, draft);
-        self.draw_radial_item(frame, right, draft);
-        let footer = Rect::new(body.x, body.bottom() - 46., body.width, 44.);
-        let actions = [
+
+        // Two-column Fluent 2 workbench cards.
+        let footer_h = 44.;
+        let work_top = body.y + top_h + 14.;
+        let work_h = (body.bottom() - footer_h - 14. - work_top).max(320.);
+        let col_gap = 16.;
+        let left_w = ((body.width - col_gap) * 0.53).floor();
+        let right_w = (body.width - col_gap - left_w).max(200.);
+        let left_card = Rect::new(body.x, work_top, left_w, work_h);
+        let right_card = Rect::new(left_card.right() + col_gap, work_top, right_w, work_h);
+
+        frame.surface(left_card);
+        frame.surface(right_card);
+        self.draw_radial_preview(frame, left_card.inset(14.), draft);
+        self.draw_radial_editor(frame, right_card.inset(16.), draft);
+
+        // Footer bar: secondary profile actions on the left, primary Apply on the right.
+        let footer_y = body.bottom() - footer_h;
+        let secondary_w = 132.;
+        let secondary_gap = 10.;
+        for (index, (action, title)) in [
             (R::Import, "导入 JSON"),
             (R::Export, "导出 JSON"),
             (R::Reset, "恢复默认"),
-            (R::Apply, "应用"),
-        ];
-        for (index, (action, title)) in actions.into_iter().enumerate() {
-            let width = footer.width / 4.;
-            button(
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fitted_btn(
                 frame,
                 Rect::new(
-                    footer.x + index as f32 * width,
-                    footer.y,
-                    width - 7.,
-                    footer.height,
+                    body.x + index as f32 * (secondary_w + secondary_gap),
+                    footer_y,
+                    secondary_w,
+                    footer_h,
                 ),
                 action,
                 title,
-                action != R::Apply || draft.profile != *self.radial_menu.profile(),
-            );
-        }
-    }
-
-    fn draw_radial_pages(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
-        pair(
-            frame,
-            area,
-            0.,
-            (R::Back, "上一层", !draft.parents.is_empty()),
-            (R::RemovePage, "删除本层", draft.can_remove_page()),
-        );
-        self.radial_input(
-            frame,
-            Rect::new(area.x, area.y + 45., area.width, 39.),
-            RadialField::Title,
-        );
-        let page = draft.page();
-        let start = draft.item_page * ITEM_ROWS;
-        for (index, entry) in page.entries.iter().enumerate().skip(start).take(ITEM_ROWS) {
-            let rect = Rect::new(
-                area.x,
-                area.y + 94. + (index - start) as f32 * 42.,
-                area.width,
-                38.,
-            );
-            let label = if child(entry).is_some() {
-                format!("{} ›", entry_label(entry))
-            } else {
-                entry_label(entry).to_owned()
-            };
-            frame.button(
-                rect,
-                Action::Radial(R::Item(index as u8)),
-                &label,
-                20.,
                 true,
-                draft.selected == index,
+                false,
             );
         }
-        pair(
+        let dirty = draft.profile != *self.radial_menu.profile();
+        let apply_w = 168.;
+        fitted_btn(
             frame,
-            area,
-            349.,
-            (R::ItemPage(-1), "上页", draft.item_page > 0),
-            (
-                R::ItemPage(1),
-                "下页",
-                start + ITEM_ROWS < page.entries.len(),
-            ),
-        );
-        let ready = draft.can_add();
-        pair(
-            frame,
-            area,
-            396.,
-            (R::AddCommand, "添加命令", ready),
-            (R::NewPage, "新建子菜单", ready),
-        );
-        pair(
-            frame,
-            area,
-            440.,
-            (R::Link, "引用子菜单", ready),
-            (R::AddSlot, "添加扩展槽", ready),
+            Rect::new(body.right() - apply_w, footer_y, apply_w, footer_h),
+            R::Apply,
+            "应用更改",
+            dirty,
+            dirty,
         );
     }
 
     fn draw_radial_preview(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        // Two spacious rows for preview mode & editor context so labels never truncate even at 800x450.
         frame.segmented_control(
-            Rect::new(area.x, area.y, area.width, 38.),
+            Rect::new(area.x, area.y, area.width, 34.),
             &[
                 SegmentedItem::new(
                     Action::Radial(R::PreviewActual(false)),
@@ -158,37 +125,36 @@ impl ViewportWindow {
                     draft.preview_actual,
                 ),
             ],
-            20.,
+            19.,
         );
-        let choices = [
-            SegmentedItem::new(
-                Action::Radial(R::PreviewState(0)),
-                "无选区",
-                draft.preview_state == 0,
-            ),
-            SegmentedItem::new(
-                Action::Radial(R::PreviewState(1)),
-                "有选区",
-                draft.preview_state == 1,
-            ),
-            SegmentedItem::new(
-                Action::Radial(R::PreviewState(2)),
-                "操作中",
-                draft.preview_state == 2,
-            ),
-        ];
         frame.segmented_control(
-            Rect::new(area.x, area.y + 45., area.width, 36.),
-            &choices,
+            Rect::new(area.x, area.y + 39., area.width, 32.),
+            &[
+                SegmentedItem::new(
+                    Action::Radial(R::PreviewState(0)),
+                    "无选区",
+                    draft.preview_state == 0,
+                ),
+                SegmentedItem::new(
+                    Action::Radial(R::PreviewState(1)),
+                    "有选区",
+                    draft.preview_state == 1,
+                ),
+                SegmentedItem::new(
+                    Action::Radial(R::PreviewState(2)),
+                    "操作中",
+                    draft.preview_state == 2,
+                ),
+            ],
             18.,
         );
-        let canvas = Rect::new(
-            area.x,
-            area.y + 89.,
-            area.width,
-            (area.height - if draft.preview_actual { 164. } else { 243. }).max(148.),
-        );
-        frame.surface(canvas);
+
+        let bottom_reserve = if draft.preview_actual { 52. } else { 88. };
+        let caption_h = 24.;
+        let canvas_top = area.y + 75.;
+        let canvas_h = (area.bottom() - bottom_reserve - caption_h - 4. - canvas_top).max(160.);
+        let canvas = Rect::new(area.x, canvas_top, area.width, canvas_h);
+
         let items = self.radial_preview(draft);
         let wheel = Wheel::for_preview(&items, canvas);
         let hovered = self
@@ -206,7 +172,7 @@ impl ViewportWindow {
             if items.is_empty() {
                 "无可见项目"
             } else {
-                "菜单预览"
+                "环型预览"
             },
             |item| item.item.label.as_str(),
         );
@@ -216,40 +182,48 @@ impl ViewportWindow {
             if draft.preview_actual {
                 "实际效果"
             } else {
-                "编辑布局"
+                "点击扇区选中"
             },
             255,
         );
+
         let caption = active
             .map(|item| match &item.availability {
                 Availability::Disabled(reason) => reason.as_str(),
-                _ => &item.item.label,
+                _ => item.item.label.as_str(),
             })
-            .or((!draft.preview_actual).then_some("灰色项目在当前情境下不可用"));
+            .or((!draft.preview_actual).then_some("灰色扇区在当前情境下不可用"));
         if let Some(caption) = caption {
             frame.fitted_text(
-                Rect::new(area.x, canvas.bottom() + 2., area.width, 28.),
+                Rect::new(area.x, canvas.bottom() + 2., area.width, caption_h),
                 caption,
                 18.,
                 frame.colors.secondary,
                 Font::Regular,
             );
         }
+
+        let controls_top = area.bottom() - bottom_reserve;
+        frame.fill(
+            Rect::new(area.x, controls_top, area.width, 1.),
+            frame.colors.stroke,
+        );
         if draft.preview_actual {
             if !draft.preview_path.is_empty() {
                 wheel.hub_action(frame, Action::Radial(R::PreviewBack));
             }
-            button(
+            fitted_btn(
                 frame,
-                Rect::new(area.x, canvas.bottom() + 31., area.width, 37.),
+                Rect::new(area.x, controls_top + 14., area.width, 40.),
                 R::PreviewBack,
-                "预览返回",
+                "返回上一层预览",
                 !draft.preview_path.is_empty(),
+                false,
             );
         } else {
             self.draw_directions(
                 frame,
-                Rect::new(area.x, canvas.bottom() + 33., area.width, 120.),
+                Rect::new(area.x, controls_top + 10., area.width, bottom_reserve - 10.),
                 draft,
             );
         }
@@ -257,134 +231,290 @@ impl ViewportWindow {
 
     fn draw_directions(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
         let fits = draft.page().entries.len() <= 8;
-        let enabled = fits && draft.item().is_some();
         let fixed = draft.page().layout == MenuLayout::Fixed;
+        let enabled = fits && draft.item().is_some();
         let current = draft
             .item()
             .and_then(|item| item.direction)
             .filter(|_| fixed);
-        let label = if !fits {
-            "每层最多八个固定位置"
+
+        // Row 1: layout mode toggle + concise contextual hint.
+        let toggle_w = 184.;
+        fitted_btn(
+            frame,
+            Rect::new(area.x, area.y, toggle_w, 34.),
+            R::Layout,
+            if fixed {
+                "布局：固定八向"
+            } else {
+                "布局：自动排列"
+            },
+            fixed || fits,
+            fixed,
+        );
+        let hint = if !fits {
+            "超过 8 项仅支持自动排列"
         } else if enabled {
-            "点选方向，占用的位置会交换"
+            "点选方向可指定或交换槽位"
         } else {
             "添加菜单项后可指定方向"
         };
-        frame.text(
-            Rect::new(area.x, area.y, area.width, 23.),
-            label,
+        let hint_x = area.x + toggle_w + 10.;
+        frame.fitted_text(
+            Rect::new(hint_x, area.y, (area.right() - hint_x).max(0.), 34.),
+            hint,
             17.,
             frame.colors.secondary,
-            Align::Center,
+            Font::Regular,
         );
-        for (index, direction) in [
-            Some(7),
-            Some(0),
-            Some(1),
-            Some(6),
-            None,
-            Some(2),
-            Some(5),
-            Some(4),
-            Some(3),
+
+        // Row 2: single compact row of 8 directional buttons leaving maximum space for the wheel.
+        let row_y = area.y + 40.;
+        let gap_x = 5.;
+        let cell_w = (area.width - gap_x * 7.) / 8.;
+        let cell_h = (area.height - 40.).clamp(30., 36.);
+        let order: [u8; 8] = [7, 0, 1, 2, 3, 4, 5, 6];
+        for (index, slot) in order.into_iter().enumerate() {
+            let rect = Rect::new(
+                area.x + index as f32 * (cell_w + gap_x),
+                row_y,
+                cell_w,
+                cell_h,
+            );
+            let label = DIRECTIONS[usize::from(slot)];
+            let occupied = fixed
+                && draft
+                    .page()
+                    .entries
+                    .iter()
+                    .any(|entry| entry.direction == Some(slot));
+            let text = if occupied && current != Some(slot) {
+                format!("{label}•")
+            } else {
+                label.to_owned()
+            };
+            fitted_btn(
+                frame,
+                rect,
+                R::Direction(slot),
+                &text,
+                enabled,
+                current == Some(slot),
+            );
+        }
+    }
+
+    fn draw_radial_editor(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        // Section 1: Current page header & 2-column item grid.
+        let label_w = 64.;
+        let nav_btn_w = 96.;
+        let gap = 8.;
+        let title_w = (area.width - label_w - nav_btn_w * 2. - gap * 3.).max(100.);
+        frame.fitted_text(
+            Rect::new(area.x, area.y, label_w, 38.),
+            "本层",
+            19.,
+            frame.colors.secondary,
+            Font::Regular,
+        );
+        self.radial_input(
+            frame,
+            Rect::new(area.x + label_w + gap, area.y, title_w, 38.),
+            RadialField::Title,
+        );
+        let back_x = area.x + label_w + gap + title_w + gap;
+        fitted_btn(
+            frame,
+            Rect::new(back_x, area.y, nav_btn_w, 38.),
+            R::Back,
+            "上一层",
+            !draft.parents.is_empty(),
+            false,
+        );
+        fitted_btn(
+            frame,
+            Rect::new(back_x + nav_btn_w + gap, area.y, nav_btn_w, 38.),
+            R::RemovePage,
+            "删除本层",
+            draft.can_remove_page(),
+            false,
+        );
+
+        let page = draft.page();
+        let start = draft.item_page * ITEM_ROWS;
+        let list_y = area.y + 48.;
+        let item_gap_x = 8.;
+        let item_gap_y = 6.;
+        let item_w = (area.width - item_gap_x) * 0.5;
+        let item_h = 36.;
+        let rows_shown = ITEM_ROWS.div_ceil(2);
+        for (offset, entry) in page
+            .entries
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(ITEM_ROWS)
+            .enumerate()
+        {
+            let (slot, (index, entry)) = (offset, entry);
+            let col = (slot % 2) as f32;
+            let row = (slot / 2) as f32;
+            let rect = Rect::new(
+                area.x + col * (item_w + item_gap_x),
+                list_y + row * (item_h + item_gap_y),
+                item_w,
+                item_h,
+            );
+            let label = if child(entry).is_some() {
+                format!("{} ›", entry_label(entry))
+            } else {
+                entry_label(entry).to_owned()
+            };
+            frame.fitted_button(
+                rect,
+                Action::Radial(R::Item(index as u8)),
+                &label,
+                19.,
+                true,
+                draft.selected == index,
+            );
+        }
+        if page.entries.is_empty() {
+            frame.text(
+                Rect::new(area.x, list_y + 20., area.width, 40.),
+                "本层暂无菜单项，请在下方添加",
+                19.,
+                frame.colors.secondary,
+                Align::Center,
+            );
+        }
+
+        let mut cursor_y = list_y + rows_shown as f32 * (item_h + item_gap_y) + 2.;
+        if page.entries.len() > ITEM_ROWS {
+            let page_btn_w = 104.;
+            fitted_btn(
+                frame,
+                Rect::new(area.x, cursor_y, page_btn_w, 32.),
+                R::ItemPage(-1),
+                "上一页",
+                draft.item_page > 0,
+                false,
+            );
+            let total_pages = page.entries.len().div_ceil(ITEM_ROWS);
+            frame.text(
+                Rect::new(
+                    area.x + page_btn_w,
+                    cursor_y,
+                    area.width - page_btn_w * 2.,
+                    32.,
+                ),
+                format!("第 {} / {} 页", draft.item_page + 1, total_pages),
+                17.,
+                frame.colors.secondary,
+                Align::Center,
+            );
+            fitted_btn(
+                frame,
+                Rect::new(area.right() - page_btn_w, cursor_y, page_btn_w, 32.),
+                R::ItemPage(1),
+                "下一页",
+                start + ITEM_ROWS < page.entries.len(),
+                false,
+            );
+            cursor_y += 40.;
+        }
+
+        let ready = draft.can_add();
+        let add_gap = 8.;
+        let add_w = (area.width - add_gap * 3.) / 4.;
+        for (index, (action, title)) in [
+            (R::AddCommand, "添加命令"),
+            (R::NewPage, "新建子菜单"),
+            (R::Link, "引用子菜单"),
+            (R::AddSlot, "添加扩展槽"),
         ]
         .into_iter()
         .enumerate()
         {
-            let width = area.width / 3.;
-            let rect = Rect::new(
-                area.x + (index % 3) as f32 * width,
-                area.y + 24. + (index / 3) as f32 * 32.,
-                width - 4.,
-                29.,
+            fitted_btn(
+                frame,
+                Rect::new(
+                    area.x + index as f32 * (add_w + add_gap),
+                    cursor_y,
+                    add_w,
+                    36.,
+                ),
+                action,
+                title,
+                ready,
+                false,
             );
-            if let Some(slot) = direction {
-                let label = DIRECTIONS[usize::from(slot)];
-                let occupied = fixed
-                    && draft
-                        .page()
-                        .entries
-                        .iter()
-                        .any(|entry| entry.direction == Some(slot));
-                let text = if occupied && current != Some(slot) {
-                    format!("{label} •")
-                } else {
-                    label.to_owned()
-                };
-                frame.button(
-                    rect,
-                    Action::Radial(R::Direction(slot)),
-                    &text,
-                    18.,
-                    enabled,
-                    current == Some(slot),
-                );
-            } else {
-                frame.text(rect, "位置", 17., frame.colors.secondary, Align::Center);
-            }
         }
+
+        // Divider between item list and selected item inspector.
+        let divider_y = cursor_y + 46.;
+        frame.fill(
+            Rect::new(area.x, divider_y, area.width, 1.),
+            frame.colors.stroke,
+        );
+        let detail = Rect::new(
+            area.x,
+            divider_y + 12.,
+            area.width,
+            (area.bottom() - divider_y - 12.).max(0.),
+        );
+        self.draw_radial_item(frame, detail, draft);
     }
 
     fn draw_radial_item(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
-        let fixed = draft.page().layout == MenuLayout::Fixed;
-        button(
-            frame,
-            Rect::new(area.x, area.y, area.width, 40.),
-            R::Layout,
-            if fixed {
-                "布局 · 固定方向"
-            } else {
-                "布局 · 自动"
-            },
-            fixed || draft.page().entries.len() <= 8,
-        );
         let Some(item) = draft.item() else {
             frame.text(
-                Rect::new(area.x, area.y + 56., area.width, 40.),
-                "请先添加菜单项",
-                20.,
+                Rect::new(area.x, area.y + 36., area.width, 40.),
+                "选中左侧轮盘扇区或上方项目以编辑属性",
+                19.,
                 frame.colors.secondary,
                 Align::Center,
             );
             return;
         };
-        self.radial_input(
-            frame,
-            Rect::new(area.x, area.y + 46., area.width, 39.),
-            RadialField::Label,
-        );
-        pair(
-            frame,
-            area,
-            91.,
-            (R::Move(-1), "上移", draft.selected > 0),
-            (
-                R::Move(1),
-                "下移",
-                draft.selected + 1 < draft.page().entries.len(),
-            ),
-        );
-        let direction = item
-            .direction
-            .filter(|_| fixed)
-            .and_then(|slot| DIRECTIONS.get(usize::from(slot)))
-            .copied()
-            .unwrap_or("随列表排列");
-        let half = area.width * 0.5;
-        frame.text(
-            Rect::new(area.x, area.y + 135., half - 4., 39.),
-            format!("位置 · {direction}"),
+
+        // Row 1: Item label + Move Up / Move Down.
+        let label_w = 64.;
+        let move_w = 78.;
+        let gap = 8.;
+        let input_w = (area.width - label_w - move_w * 2. - gap * 3.).max(100.);
+        frame.fitted_text(
+            Rect::new(area.x, area.y, label_w, 38.),
+            "名称",
             19.,
             frame.colors.secondary,
-            Align::Center,
+            Font::Regular,
         );
-        button(
+        self.radial_input(
             frame,
-            Rect::new(area.x + half, area.y + 135., half - 4., 39.),
-            R::Remove,
-            "删除",
-            draft.can_remove_item(),
+            Rect::new(area.x + label_w + gap, area.y, input_w, 38.),
+            RadialField::Label,
         );
+        let move_x = area.x + label_w + gap + input_w + gap;
+        fitted_btn(
+            frame,
+            Rect::new(move_x, area.y, move_w, 38.),
+            R::Move(-1),
+            "上移",
+            draft.selected > 0,
+            false,
+        );
+        fitted_btn(
+            frame,
+            Rect::new(move_x + move_w + gap, area.y, move_w, 38.),
+            R::Move(1),
+            "下移",
+            draft.selected + 1 < draft.page().entries.len(),
+            false,
+        );
+
+        let row2_y = area.y + 46.;
+        let half_w = (area.width - gap) * 0.5;
         let MenuNode::Item {
             command,
             submenu,
@@ -392,15 +522,26 @@ impl ViewportWindow {
             ..
         } = &item.node
         else {
-            button(
+            fitted_btn(
                 frame,
-                Rect::new(area.x, area.y + 179., area.width, 39.),
+                Rect::new(area.x, row2_y, half_w, 38.),
                 R::MoveToPage,
                 "移至页面",
                 draft.can_remove_item(),
+                false,
+            );
+            fitted_btn(
+                frame,
+                Rect::new(area.x + half_w + gap, row2_y, half_w, 38.),
+                R::Remove,
+                "删除此项",
+                draft.can_remove_item(),
+                false,
             );
             return;
         };
+
+        // Row 2: Visibility condition + Move to page + Delete.
         let condition = CONDITIONS.iter().find(|(_, option)| option == when).map_or(
             if matches!(when, MenuCondition::CommandAvailable(_)) {
                 "命令可用"
@@ -409,49 +550,100 @@ impl ViewportWindow {
             },
             |(label, _)| *label,
         );
-        let condition = format!("显示 · {condition}");
-        pair(
+        let condition_text = format!("显示：{condition}");
+        let move_page_w = 118.;
+        let delete_w = 96.;
+        let cond_w = (area.width - move_page_w - delete_w - gap * 2.).max(140.);
+        fitted_btn(
             frame,
-            area,
-            179.,
-            (R::Condition, &condition, draft.can_remove_item()),
-            (R::MoveToPage, "移至页面", draft.can_remove_item()),
+            Rect::new(area.x, row2_y, cond_w, 38.),
+            R::Condition,
+            &condition_text,
+            draft.can_remove_item(),
+            false,
         );
+        fitted_btn(
+            frame,
+            Rect::new(area.x + cond_w + gap, row2_y, move_page_w, 38.),
+            R::MoveToPage,
+            "移至页面",
+            draft.can_remove_item(),
+            false,
+        );
+        fitted_btn(
+            frame,
+            Rect::new(area.right() - delete_w, row2_y, delete_w, 38.),
+            R::Remove,
+            "删除",
+            draft.can_remove_item(),
+            false,
+        );
+
+        // Row 3: Submenu controls or bound command summary + Change Command.
+        let row3_y = row2_y + 46.;
+        let descriptor = self.radial_descriptor(item);
         if submenu.is_some() {
-            pair(
+            fitted_btn(
                 frame,
-                area,
-                224.,
-                (R::OpenChild, "编辑子层", true),
-                if command.is_some() {
-                    (R::ClearEnter, "清除进入动作", true)
-                } else {
-                    (R::EnterCommand, "设置进入动作", true)
-                },
+                Rect::new(area.x, row3_y, half_w, 38.),
+                R::OpenChild,
+                "编辑子层",
+                true,
+                false,
+            );
+            let (action, title) = if command.is_some() {
+                (R::ClearEnter, "清除进入动作")
+            } else {
+                (R::EnterCommand, "设置进入动作")
+            };
+            fitted_btn(
+                frame,
+                Rect::new(area.x + half_w + gap, row3_y, half_w, 38.),
+                action,
+                title,
+                true,
+                false,
             );
         } else {
-            button(
+            let change_w = 136.;
+            let summary_w = (area.width - change_w - gap).max(120.);
+            let summary = descriptor
+                .as_ref()
+                .map(|cmd| format!("动作：{}", cmd.label))
+                .unwrap_or_else(|| {
+                    if item.script.is_some() {
+                        "当前脚本不可用".into()
+                    } else {
+                        "未绑定命令".into()
+                    }
+                });
+            frame.fitted_text(
+                Rect::new(area.x, row3_y, summary_w, 38.),
+                summary,
+                18.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+            fitted_btn(
                 frame,
-                Rect::new(area.x, area.y + 224., area.width, 39.),
+                Rect::new(area.right() - change_w, row3_y, change_w, 38.),
                 R::ChangeCommand,
                 "更换命令",
                 draft.can_remove_item(),
+                false,
             );
         }
-        let Some(descriptor) = self.radial_descriptor(item) else {
-            if item.script.is_some() {
-                frame.text(
-                    Rect::new(area.x, area.y + 266., area.width, 40.),
-                    "当前脚本不可用",
-                    19.,
-                    frame.colors.secondary,
-                    Align::Left,
-                );
-            }
+
+        // Row 4+: Command parameters (if any).
+        let Some(descriptor) = descriptor else {
             return;
         };
+        if descriptor.params.is_empty() {
+            return;
+        }
         let command = &descriptor.detail;
         let offset = draft.param_page * PARAM_ROWS;
+        let params_y = row3_y + 48.;
         for (index, spec) in descriptor
             .params
             .iter()
@@ -459,37 +651,43 @@ impl ViewportWindow {
             .skip(offset)
             .take(PARAM_ROWS)
         {
-            let row = area.y + 272. + (index - offset) as f32 * 58.;
+            let row = params_y + (index - offset) as f32 * 60.;
             let choices = parameter_choices(command, &spec.name);
             let label = if choices.is_empty() {
                 spec.label.clone()
             } else {
                 format!("{} · {}", spec.label, choices.join("/"))
             };
-            frame.text(
+            frame.fitted_text(
                 Rect::new(area.x, row, area.width, 22.),
-                &label,
+                label,
                 16.,
                 frame.colors.secondary,
-                Align::Left,
+                Font::Regular,
             );
             self.radial_input(
                 frame,
-                Rect::new(area.x, row + 23., area.width, 33.),
+                Rect::new(area.x, row + 24., area.width, 32.),
                 RadialField::Param(index as u8),
             );
         }
         if descriptor.params.len() > PARAM_ROWS {
-            pair(
+            let nav_y = (area.bottom() - 34.).max(params_y + PARAM_ROWS as f32 * 60.);
+            fitted_btn(
                 frame,
-                area,
-                448.,
-                (R::ParamPage(-1), "上一组", draft.param_page > 0),
-                (
-                    R::ParamPage(1),
-                    "下一组",
-                    offset + PARAM_ROWS < descriptor.params.len(),
-                ),
+                Rect::new(area.x, nav_y, half_w, 34.),
+                R::ParamPage(-1),
+                "上一组参数",
+                draft.param_page > 0,
+                false,
+            );
+            fitted_btn(
+                frame,
+                Rect::new(area.x + half_w + gap, nav_y, half_w, 34.),
+                R::ParamPage(1),
+                "下一组参数",
+                offset + PARAM_ROWS < descriptor.params.len(),
+                false,
             );
         }
     }
@@ -497,65 +695,100 @@ impl ViewportWindow {
     fn draw_radial_picker(
         &self,
         frame: &mut Frame,
-        area: Rect,
+        body: Rect,
         draft: &RadialDraft,
         picker: Picker,
     ) {
+        let back_w = 136.;
+        let gap = 12.;
         self.radial_input(
             frame,
-            Rect::new(area.x, area.y, area.width * 0.77, 42.),
+            Rect::new(body.x, body.y, (body.width - back_w - gap).max(160.), 44.),
             RadialField::Search,
         );
-        button(
+        fitted_btn(
             frame,
-            Rect::new(area.x + area.width * 0.79, area.y, area.width * 0.21, 42.),
+            Rect::new(body.right() - back_w, body.y, back_w, 44.),
             R::ClosePicker,
             "返回",
             true,
+            false,
         );
+
+        let list_card = Rect::new(
+            body.x,
+            body.y + 56.,
+            body.width,
+            (body.height - 114.).max(200.),
+        );
+        frame.surface(list_card);
+        let inner = list_card.inset(14.);
         let options = self.radial_choices(draft, picker);
         let offset = draft.picker_page * PICKER_ROWS;
+        let row_pitch = (inner.height / PICKER_ROWS as f32).clamp(44., 58.);
+        let row_h = (row_pitch - 6.).max(38.);
         for (index, option) in options.iter().enumerate().skip(offset).take(PICKER_ROWS) {
             let (title, detail) = option.text(draft);
             let text = if detail.is_empty() {
-                title.into()
+                title.to_owned()
             } else {
                 format!("{title}  ·  {detail}")
             };
             let index_on_page = index - offset;
-            frame.button(
+            frame.fitted_button(
                 Rect::new(
-                    area.x,
-                    area.y + 52. + index_on_page as f32 * 51.,
-                    area.width,
-                    46.,
+                    inner.x,
+                    inner.y + index_on_page as f32 * row_pitch,
+                    inner.width,
+                    row_h,
                 ),
                 Action::Radial(R::Pick(index as u16)),
                 &text,
-                22.,
+                21.,
                 true,
                 false,
             );
         }
         if options.is_empty() {
             frame.text(
-                Rect::new(area.x, area.y + 54., area.width, 40.),
+                Rect::new(inner.x, inner.y + 40., inner.width, 44.),
                 "没有匹配的项目",
-                22.,
+                21.,
                 frame.colors.secondary,
                 Align::Center,
             );
         }
-        pair(
+
+        let footer_y = body.bottom() - 44.;
+        let page_btn_w = 160.;
+        fitted_btn(
             frame,
-            area,
-            468.,
-            (R::PickerPage(-1), "上一页", draft.picker_page > 0),
-            (
-                R::PickerPage(1),
-                "下一页",
-                offset + PICKER_ROWS < options.len(),
+            Rect::new(body.x, footer_y, page_btn_w, 44.),
+            R::PickerPage(-1),
+            "上一页",
+            draft.picker_page > 0,
+            false,
+        );
+        let total_pages = options.len().div_ceil(PICKER_ROWS).max(1);
+        frame.text(
+            Rect::new(
+                body.x + page_btn_w,
+                footer_y,
+                body.width - page_btn_w * 2.,
+                44.,
             ),
+            format!("第 {} / {} 页", draft.picker_page + 1, total_pages),
+            19.,
+            frame.colors.secondary,
+            Align::Center,
+        );
+        fitted_btn(
+            frame,
+            Rect::new(body.right() - page_btn_w, footer_y, page_btn_w, 44.),
+            R::PickerPage(1),
+            "下一页",
+            offset + PICKER_ROWS < options.len(),
+            false,
         );
     }
 
@@ -568,8 +801,8 @@ impl ViewportWindow {
             && self.ui_focus_value(field).is_none()
         {
             frame.text(
-                rect.inset(6.),
-                "搜索……",
+                rect.inset(8.),
+                "搜索命令、页面或扩展槽……",
                 20.,
                 frame.colors.secondary,
                 Align::Left,
@@ -578,30 +811,6 @@ impl ViewportWindow {
     }
 }
 
-fn button(frame: &mut Frame, rect: Rect, action: R, title: &str, enabled: bool) {
-    frame.button(rect, Action::Radial(action), title, 19., enabled, false);
-}
-
-fn pair(
-    frame: &mut Frame,
-    rect: Rect,
-    offset: f32,
-    first: (R, &str, bool),
-    second: (R, &str, bool),
-) {
-    let half = rect.width * 0.5;
-    for (index, (action, label, enabled)) in [first, second].into_iter().enumerate() {
-        button(
-            frame,
-            Rect::new(
-                rect.x + index as f32 * half,
-                rect.y + offset,
-                half - 4.,
-                39.,
-            ),
-            action,
-            label,
-            enabled,
-        );
-    }
+fn fitted_btn(frame: &mut Frame, rect: Rect, action: R, title: &str, enabled: bool, active: bool) {
+    frame.fitted_button(rect, Action::Radial(action), title, 19., enabled, active);
 }
