@@ -2,12 +2,13 @@ mod copy;
 mod filter;
 #[cfg(test)]
 mod gameplay_probe;
+mod image_job;
 mod playfield;
 mod selection;
 mod skin;
 mod ui;
 
-use std::{error::Error, io, sync::Arc};
+use std::{error::Error, io, path::PathBuf, sync::Arc};
 
 use arcade_presentation::{
     playfield::{PlayfieldFrame, Viewport},
@@ -17,6 +18,14 @@ use wgpu as gpu;
 use winit::{dpi::PhysicalSize, window::Window};
 
 use playfield::{DEPTH_FORMAT, PlayfieldPass};
+
+use crate::project::{Preferences, SkinAssets};
+pub(crate) use image_job::ImageJob;
+
+pub(crate) struct PreparedSkin {
+    assets: SkinAssets,
+    playfield: skin::Skin,
+}
 
 pub struct Graphics {
     surface: gpu::Surface<'static>,
@@ -77,6 +86,39 @@ impl Graphics {
         self.generation += 1;
         self.force = true;
         Ok(aspect)
+    }
+
+    pub(crate) fn prepare_skin(
+        &self,
+        window: &Arc<Window>,
+        preferences: Preferences,
+        cover: Option<PathBuf>,
+    ) -> io::Result<ImageJob<PreparedSkin>> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let layout = self.playfield.skin_layout().clone();
+        ImageJob::spawn(window, move || {
+            let assets = SkinAssets::load(&preferences);
+            let playfield =
+                skin::Skin::with_assets(&device, &queue, &layout, Some(&assets), cover.as_deref())?;
+            Ok(PreparedSkin { assets, playfield })
+        })
+    }
+
+    pub(crate) fn install_skin(&mut self, skin: PreparedSkin) -> (SkinAssets, Option<f32>) {
+        let aspect = self.playfield.install_skin(skin.playfield);
+        self.generation += 1;
+        (skin.assets, aspect)
+    }
+
+    pub(crate) fn reload_thumbnails(&mut self) {
+        self.ui.reload_thumbnails();
+        self.ui_state = None;
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn thumbnail_ready(&self, slot: u8, source: &Thumbnail) -> bool {
+        self.ui.thumbnail_ready(slot, source)
     }
 
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
@@ -350,7 +392,7 @@ impl Graphics {
 
     pub fn draw(
         &mut self,
-        window: &Window,
+        window: &Arc<Window>,
         frame: &PlayfieldFrame<'_>,
         layout: &Layout,
         ui: &Frame,
@@ -359,6 +401,9 @@ impl Graphics {
 
         if self.depth.is_none() {
             return Ok(DrawStatus::Occluded);
+        }
+        if self.ui.prepare_thumbnails(window, &self.queue, ui) {
+            self.ui_state = None;
         }
         let plan = self.plan(frame, layout, ui);
         if self.is_current(&plan) {

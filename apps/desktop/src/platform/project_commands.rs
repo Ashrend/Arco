@@ -253,7 +253,9 @@ impl ViewportWindow {
         settings.save(&self.preferences_path)?;
         self.preferences = settings;
         self.chart.configure(&self.preferences);
-        if changed_skin {
+        if matches!(name, "background" | "skin-background") {
+            self.request_skin_background()?;
+        } else if changed_skin {
             self.reload_skin()?;
         }
         if matches!(name, "resolution" | "fullscreen") {

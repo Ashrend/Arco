@@ -356,7 +356,8 @@ impl ViewportWindow {
                 open_path(&path)?;
             }
             Action::BackgroundReload => {
-                self.reload_skin()?;
+                self.request_skin_background()?;
+                self.graphics.reload_thumbnails();
                 self.reload_background_catalog();
             }
             Action::ObsAuth => self.run_ui_command(if self.obs.settings().use_password {

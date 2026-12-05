@@ -1,15 +1,19 @@
-use std::{collections::HashMap, io, path::Path};
+use std::{collections::HashMap, io, path::Path, sync::Arc};
 
-use arcade_presentation::ui::{Font, Sprite, Thumbnail};
+use arcade_presentation::ui::{Font, Frame, Paint, Sprite, Thumbnail};
 use fontdue::{FontSettings, Metrics};
 use image::{RgbaImage, imageops::FilterType};
 use wgpu as gpu;
+use winit::window::Window;
+
+use super::super::ImageJob;
 
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
 const GLYPH_ROW: u32 = 1600;
 const THUMBNAIL_ROW: u32 = SIZE - 112;
 const THUMBNAIL_SIZE: [u32; 2] = [144, 108];
+const THUMBNAIL_SLOTS: usize = 4;
 const COVER_SIZE: u32 = 128;
 const COVER: Tile = Tile {
     x: 1,
@@ -62,6 +66,12 @@ pub struct Glyph {
     pub tile: Option<Tile>,
 }
 
+struct PreparedThumbnail {
+    slot: usize,
+    source: Thumbnail,
+    image: Option<RgbaImage>,
+}
+
 pub struct Atlas {
     pub texture: gpu::Texture,
     images: Vec<Tile>,
@@ -72,7 +82,9 @@ pub struct Atlas {
     locale: arcade_presentation::ui::FontLocale,
     desktop_glyphs: HashMap<(char, u16, bool), Glyph>,
     small_commands: Vec<[Tile; 5]>,
-    thumbnails: [Option<(Thumbnail, bool)>; 4],
+    thumbnails: [Option<(Thumbnail, bool)>; THUMBNAIL_SLOTS],
+    thumbnail_job: Option<ImageJob<PreparedThumbnail>>,
+    accept_thumbnail_job: bool,
 }
 
 impl Atlas {
@@ -163,6 +175,8 @@ impl Atlas {
             glyphs: HashMap::new(),
             shelf: Shelf::new(GLYPH_ROW, THUMBNAIL_ROW),
             thumbnails: Default::default(),
+            thumbnail_job: None,
+            accept_thumbnail_job: false,
         };
         atlas.set_cover(queue, None);
         Ok(atlas)
@@ -177,7 +191,7 @@ impl Atlas {
     }
 
     pub fn set_skin(&mut self, queue: &gpu::Queue, root: &Path) {
-        self.thumbnails.fill(None);
+        self.reload_thumbnails();
         for &(sprite, relative, bytes, limit) in IMAGES {
             if !is_customizable(sprite) {
                 continue;
@@ -214,34 +228,73 @@ impl Atlas {
         }
     }
 
-    pub fn thumbnail(&mut self, queue: &gpu::Queue, slot: u8, source: &Thumbnail) -> Option<Tile> {
-        let [width, height] = THUMBNAIL_SIZE;
-        let tile = Tile {
-            x: 1 + u32::from(slot) * (width + 2),
-            y: THUMBNAIL_ROW,
-            width,
-            height,
-        };
-        let entry = self.thumbnails.get_mut(usize::from(slot))?;
-        if let Some((cached, found)) = entry
-            && cached == source
+    pub fn reload_thumbnails(&mut self) {
+        self.thumbnails.fill(None);
+        self.accept_thumbnail_job = false;
+    }
+
+    pub fn prepare_thumbnails(
+        &mut self,
+        window: &Arc<Window>,
+        queue: &gpu::Queue,
+        frame: &Frame,
+    ) -> bool {
+        let mut visible = [None; THUMBNAIL_SLOTS];
+        for paint in &frame.paint {
+            if let Paint::Thumbnail { slot, source, .. } = paint
+                && let Some(entry) = visible.get_mut(usize::from(*slot))
+            {
+                *entry = Some(source);
+            }
+        }
+        let mut changed = false;
+        if let Some(result) = self.thumbnail_job.as_ref().and_then(ImageJob::poll) {
+            self.thumbnail_job = None;
+            match result {
+                Ok(PreparedThumbnail {
+                    slot,
+                    source,
+                    image,
+                }) if self.accept_thumbnail_job && visible[slot] == Some(&source) => {
+                    if let Some(image) = &image {
+                        upload(queue, &self.texture, thumbnail_tile(slot), image.as_raw());
+                        changed = true;
+                    }
+                    self.thumbnails[slot] = Some((source, image.is_some()));
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("背景缩略图加载失败 · {error}"),
+            }
+        }
+        if self.thumbnail_job.is_none()
+            && let Some((slot, source)) =
+                visible.into_iter().enumerate().find_map(|(slot, source)| {
+                    let source = source?;
+                    let cached = self.thumbnails[slot].as_ref().map(|(source, _)| source);
+                    (cached != Some(source)).then(|| (slot, source.clone()))
+                })
         {
-            return found.then_some(tile);
+            match ImageJob::spawn(window, move || {
+                Ok(PreparedThumbnail {
+                    slot,
+                    image: prepare_thumbnail(&source),
+                    source,
+                })
+            }) {
+                Ok(job) => {
+                    self.thumbnail_job = Some(job);
+                    self.accept_thumbnail_job = true;
+                }
+                Err(error) => eprintln!("背景缩略图加载失败 · {error}"),
+            }
         }
-        let image = match source {
-            Thumbnail::Light => decode(assets!("Playfield/Background/BaseLight.png")).ok(),
-            Thumbnail::Conflict => decode(assets!("Playfield/Background/BaseConflict.png")).ok(),
-            Thumbnail::File(path) => crate::project::load_image(path).ok(),
-        };
-        if let Some(image) = &image {
-            let image = image::imageops::thumbnail(image, width, height);
-            let mut canvas = RgbaImage::new(width, height);
-            let [left, top] = [(width - image.width()) / 2, (height - image.height()) / 2];
-            image::imageops::replace(&mut canvas, &image, i64::from(left), i64::from(top));
-            upload(queue, &self.texture, tile, canvas.as_raw());
-        }
-        *entry = Some((source.clone(), image.is_some()));
-        image.is_some().then_some(tile)
+        changed
+    }
+
+    pub fn thumbnail(&self, slot: u8, source: &Thumbnail) -> Option<Tile> {
+        let slot = usize::from(slot);
+        let (cached, found) = self.thumbnails.get(slot)?.as_ref()?;
+        (*found && cached == source).then(|| thumbnail_tile(slot))
     }
 
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
@@ -356,6 +409,30 @@ fn decode(bytes: &[u8]) -> io::Result<RgbaImage> {
     image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map(|image| image.to_rgba8())
         .map_err(io::Error::other)
+}
+
+fn thumbnail_tile(slot: usize) -> Tile {
+    let [width, height] = THUMBNAIL_SIZE;
+    Tile {
+        x: 1 + slot as u32 * (width + 2),
+        y: THUMBNAIL_ROW,
+        width,
+        height,
+    }
+}
+
+fn prepare_thumbnail(source: &Thumbnail) -> Option<RgbaImage> {
+    let image = match source {
+        Thumbnail::Light => decode(assets!("Playfield/Background/BaseLight.png")).ok(),
+        Thumbnail::Conflict => decode(assets!("Playfield/Background/BaseConflict.png")).ok(),
+        Thumbnail::File(path) => crate::project::load_image(path).ok(),
+    }?;
+    let [width, height] = THUMBNAIL_SIZE;
+    let image = image::imageops::thumbnail(&image, width, height);
+    let mut canvas = RgbaImage::new(width, height);
+    let [left, top] = [(width - image.width()) / 2, (height - image.height()) / 2];
+    image::imageops::replace(&mut canvas, &image, i64::from(left), i64::from(top));
+    Some(canvas)
 }
 
 fn fit(image: RgbaImage, limit: u32) -> RgbaImage {

@@ -1,13 +1,14 @@
 mod atlas;
 mod text;
 
-use std::{io, path::Path};
+use std::{io, path::Path, sync::Arc};
 
 use arcade_presentation::ui::{
     Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sprite,
 };
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
+use winit::window::Window;
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -89,6 +90,28 @@ impl UiPass {
 
     pub fn set_skin(&mut self, queue: &gpu::Queue, root: &Path) {
         self.atlas.set_skin(queue, root);
+    }
+
+    pub(super) fn reload_thumbnails(&mut self) {
+        self.atlas.reload_thumbnails();
+    }
+
+    pub(super) fn prepare_thumbnails(
+        &mut self,
+        window: &Arc<Window>,
+        queue: &gpu::Queue,
+        frame: &Frame,
+    ) -> bool {
+        self.atlas.prepare_thumbnails(window, queue, frame)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn thumbnail_ready(
+        &self,
+        slot: u8,
+        source: &arcade_presentation::ui::Thumbnail,
+    ) -> bool {
+        self.atlas.thumbnail(slot, source).is_some()
     }
 
     pub fn render(
@@ -183,7 +206,7 @@ impl UiPass {
                     selected,
                     opacity,
                 } => {
-                    if let Some(tile) = self.atlas.thumbnail(queue, *slot, source) {
+                    if let Some(tile) = self.atlas.thumbnail(*slot, source) {
                         self.quad(
                             layout,
                             *rect,

@@ -16,6 +16,8 @@ use winit::keyboard::KeyCode;
 
 use super::{ChartView, ViewportWindow};
 
+#[cfg(all(test, windows))]
+mod background_probe;
 mod hotkeys;
 mod input;
 mod message;

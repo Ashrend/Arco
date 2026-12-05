@@ -37,7 +37,7 @@ impl ViewportWindow {
         }
         preferences.save(&self.preferences_path)?;
         self.preferences = preferences;
-        self.reload_skin()?;
+        self.request_skin_background()?;
         Ok(())
     }
 

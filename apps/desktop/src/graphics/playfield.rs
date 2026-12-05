@@ -173,8 +173,17 @@ impl PlayfieldPass {
         assets: &crate::project::SkinAssets,
         cover: Option<&std::path::Path>,
     ) -> io::Result<Option<f32>> {
-        self.skin = Skin::with_assets(device, queue, &self.skin_layout, Some(assets), cover)?;
-        Ok(self.skin.background_aspect)
+        let skin = Skin::with_assets(device, queue, &self.skin_layout, Some(assets), cover)?;
+        Ok(self.install_skin(skin))
+    }
+
+    pub(super) fn skin_layout(&self) -> &gpu::BindGroupLayout {
+        &self.skin_layout
+    }
+
+    pub(super) fn install_skin(&mut self, skin: Skin) -> Option<f32> {
+        self.skin = skin;
+        self.skin.background_aspect
     }
 
     /// Draw the staged geometry into the target.

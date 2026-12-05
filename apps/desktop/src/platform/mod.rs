@@ -13,7 +13,7 @@ pub use mcp_bridge::run_headless_mcp;
 
 use std::{
     error::Error,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -38,7 +38,7 @@ use winit::{
     window::{Fullscreen, Window, WindowId},
 };
 
-use crate::graphics::{DrawStatus, Graphics};
+use crate::graphics::{DrawStatus, Graphics, ImageJob, PreparedSkin};
 use crate::project::{Preferences, SkinAssets, config_directory};
 use chart_view::ChartView;
 use mcp_bridge::{LiveMcpBridge, McpUserEvent};
@@ -86,12 +86,20 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+#[derive(Clone, Copy)]
+enum SkinRequest {
+    Current,
+    Superseded,
+    Cancelled,
+}
+
 struct ViewportWindow {
     window: Arc<Window>,
     graphics: Graphics,
     combo_color: [u8; 4],
     messages: std::collections::VecDeque<ui::Message>,
     playfield: Playfield,
+    skin_load: Option<(ImageJob<PreparedSkin>, SkinRequest)>,
     pointer: Option<[f64; 2]>,
     contact: Option<touch::Contact>,
     chart: ChartView,
@@ -405,6 +413,7 @@ impl ViewportWindow {
             graphics,
             combo_color: [120, 60, 120, 191],
             playfield: Playfield::default(),
+            skin_load: None,
             pointer: None,
             contact: None,
             chart,
@@ -549,20 +558,68 @@ impl ViewportWindow {
     }
 
     fn reload_skin(&mut self) -> std::io::Result<()> {
+        if let Some((_, request)) = &mut self.skin_load {
+            *request = SkinRequest::Cancelled;
+        }
         let assets = SkinAssets::load(&self.preferences);
-        let cover = self
-            .chart
+        let cover = self.project_cover().map(Path::to_path_buf);
+        let aspect = self
+            .graphics
+            .set_skin(&assets, cover.as_deref().or(Some(&assets.cover)))?;
+        self.apply_skin(assets, aspect);
+        Ok(())
+    }
+
+    fn project_cover(&self) -> Option<&Path> {
+        self.chart
             .document
             .as_ref()
             .and_then(|doc| doc.project.as_ref())
             .and_then(|project| project.media.cover.as_deref())
-            .or(Some(assets.cover.as_path()));
+    }
+
+    fn request_skin_background(&mut self) -> std::io::Result<()> {
+        if let Some((_, request)) = &mut self.skin_load {
+            *request = SkinRequest::Superseded;
+        } else {
+            let job = self.graphics.prepare_skin(
+                &self.window,
+                self.preferences.clone(),
+                self.project_cover().map(Path::to_path_buf),
+            )?;
+            self.skin_load = Some((job, SkinRequest::Current));
+        }
+        Ok(())
+    }
+
+    fn poll_skin_background(&mut self) {
+        let Some((job, request)) = &self.skin_load else {
+            return;
+        };
+        let Some(result) = job.poll() else {
+            return;
+        };
+        let request = *request;
+        self.skin_load = None;
+        let result = match request {
+            SkinRequest::Current => result.map(|skin| {
+                let (assets, aspect) = self.graphics.install_skin(skin);
+                self.apply_skin(assets, aspect);
+            }),
+            SkinRequest::Superseded => self.request_skin_background(),
+            SkinRequest::Cancelled => Ok(()),
+        };
+        if let Err(error) = result {
+            self.announce(format!("皮肤读取失败 · {error}"));
+        }
+    }
+
+    fn apply_skin(&mut self, assets: SkinAssets, aspect: Option<f32>) {
         self.combo_color = assets.combo_color;
         self.playfield.side = assets.side;
-        self.playfield.track.background_aspect = self.graphics.set_skin(&assets, cover)?;
+        self.playfield.track.background_aspect = aspect;
         self.playfield.note_skin = assets.notes;
         self.chart.set_sounds(assets.sounds);
-        Ok(())
     }
 
     fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {
@@ -862,6 +919,7 @@ impl ViewportWindow {
     }
 
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        self.poll_skin_background();
         if self.window.is_minimized() == Some(true) {
             self.graphics.invalidate();
             return Ok(());
