@@ -433,8 +433,8 @@ pub struct Frame {
     pub material: Option<Sprite>,
     pub paint: Vec<Paint>,
     hits: Vec<Hit>,
-    pointer: Option<[f32; 2]>,
-    down: Option<Action>,
+    pub(super) pointer: Option<[f32; 2]>,
+    pub(super) down: Option<Action>,
     pub feedback: Option<(Action, f32, bool)>,
     hits_only: bool,
 }
@@ -482,7 +482,7 @@ impl Frame {
         }
     }
 
-    fn emit(&mut self, paint: Paint) {
+    pub(super) fn emit(&mut self, paint: Paint) {
         if !self.hits_only {
             self.paint.push(paint);
         }
@@ -695,7 +695,7 @@ impl Frame {
             .filter(|(id, _, released)| *id == action && *released)
             .map_or(0., |(_, amount, _)| amount)
     }
-    fn pressed_rect(&self, rect: Rect, action: Action) -> Rect {
+    pub(super) fn pressed_rect(&self, rect: Rect, action: Action) -> Rect {
         rect.inset(self.pressure(action) * 2.5)
     }
 
@@ -948,7 +948,13 @@ impl Frame {
     }
 
     /// Subtle controls fill only for hover, press and selection; the caller skips disabled ones.
-    fn subtle_tint(&self, rect: Rect, action: Action, enabled: bool, active: bool) -> Color {
+    pub(super) fn subtle_tint(
+        &self,
+        rect: Rect,
+        action: Action,
+        enabled: bool,
+        active: bool,
+    ) -> Color {
         let (fill, pressed) = if active {
             // A selected row keeps its own tint while pressed instead of flashing the neutral grey.
             (

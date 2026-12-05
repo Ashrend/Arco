@@ -2,7 +2,7 @@ use arcade_editor::{
     CommandInvocation, CommandReadContext, NoteAction, ParamValue, RadialMenuModel,
     ResolvedMenuItem, Tool, parse_curve,
 };
-use arcade_presentation::ui::{Action, Align, Frame, Layout, Rect, Sprite};
+use arcade_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
 
 use crate::platform::{
     ViewportWindow,
@@ -37,17 +37,8 @@ impl ViewportWindow {
         let elapsed = menu.entered.elapsed().as_secs_f32() / MENU_FADE.as_secs_f32();
         let alpha = (255. * (1. - (1. - elapsed.clamp(0., 1.)).powi(2))).round() as u8;
         for (rect, action, label) in self.menu_choices(menu) {
-            let mut color = if pointer.is_some_and(|p| rect.contains(p)) {
-                frame.colors.selected
-            } else {
-                frame.colors.layer
-            };
-            color[3] = alpha;
-            frame.tint(rect, Sprite::Control, color);
-            let mut ink = frame.colors.text;
-            ink[3] = alpha;
-            frame.text(rect, &label, 26., ink, Align::Center);
-            frame.region(rect, action);
+            let hovered = pointer.is_some_and(|p| rect.contains(p));
+            frame.flyout_pill(rect, action, &label, 25., hovered, alpha);
         }
     }
 

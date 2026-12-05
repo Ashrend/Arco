@@ -1,20 +1,17 @@
-use arcade_presentation::ui::{Action, Align, Elevation, Frame, Layout, Panel, Rect, TextField};
+use arcade_presentation::ui::{Action, Align, Frame, Layout, Panel, Rect, TextField, tokens};
 
 use super::ViewportWindow;
-
-/// Footer buttons sit at the bottom right: 16 px from the edge, 8 px apart, 120 x 32 px each.
-const FOOTER_MARGIN: f32 = 24.;
-const FOOTER_GAP: f32 = 12.;
-const FOOTER_WIDTH: f32 = 180.;
-const FOOTER_HEIGHT: f32 = 48.;
 
 /// `index` counts from the rightmost button.
 pub(in crate::platform::ui) fn footer_button(rect: Rect, index: usize) -> Rect {
     Rect::new(
-        rect.right() - FOOTER_MARGIN - FOOTER_WIDTH - index as f32 * (FOOTER_WIDTH + FOOTER_GAP),
-        rect.bottom() - FOOTER_MARGIN - FOOTER_HEIGHT,
-        FOOTER_WIDTH,
-        FOOTER_HEIGHT,
+        rect.right()
+            - tokens::FOOTER_MARGIN
+            - tokens::FOOTER_WIDTH
+            - index as f32 * (tokens::FOOTER_WIDTH + tokens::FOOTER_GAP),
+        rect.bottom() - tokens::FOOTER_MARGIN - tokens::FOOTER_HEIGHT,
+        tokens::FOOTER_WIDTH,
+        tokens::FOOTER_HEIGHT,
     )
 }
 
@@ -86,13 +83,12 @@ impl ViewportWindow {
                     &"•".repeat(obs.password.chars().count()),
                     editable && obs.use_password,
                 );
-                frame.button(
+                frame.toggle_row(
                     line(3),
-                    Action::ObsAuth,
                     "启用密码",
-                    23.,
-                    editable,
+                    Action::ObsAuth,
                     obs.use_password,
+                    editable,
                 );
                 let online = self.obs.is_online();
                 frame.button(
@@ -243,15 +239,5 @@ pub(in crate::platform::ui) fn dialog_header(
     rect: Rect,
     title: &str,
 ) {
-    frame.block(layout.bounds);
-    frame.fill(layout.bounds, [12, 10, 18, 90]);
-    frame.shadow(rect, Elevation::Dialog);
-    frame.surface(rect);
-    frame.text(
-        Rect::new(rect.x + 28., rect.y + 6., rect.width - 56., 64.),
-        title,
-        32.,
-        frame.colors.text,
-        Align::Left,
-    );
+    frame.dialog_backdrop(layout, rect, title, true);
 }

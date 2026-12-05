@@ -1,7 +1,8 @@
 use arcade_chart::TimingGroupId;
 use arcade_editor::{Property, PropertyField, PropertyState, ReselectField};
 use arcade_presentation::ui::{
-    Action, Align, Frame, Layout, Panel, Rect, SettingsPage, Sprite, TextField,
+    Action, Align, FluentColumn, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage, Sprite,
+    TextField, tokens,
 };
 use arcade_protocol::AgentPermissionMode;
 
@@ -290,8 +291,7 @@ impl ViewportWindow {
             self.preferences.pin_timing,
         );
         let refresh = Rect::new(x + 324., rect.y + 18., 36., 36.);
-        frame.button(refresh, Action::RefreshTiming, "", 22., true, false);
-        frame.tint(refresh.inset(3.), Sprite::Refresh, frame.colors.text);
+        frame.icon(refresh, Action::RefreshTiming, Sprite::Refresh, false);
         let y = rect.y + 64.;
         frame.text(
             Rect::new(x, y, 72., 34.),
@@ -533,44 +533,30 @@ impl ViewportWindow {
     }
 
     fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
-        let rect = timing_panel(layout, 486.);
-        float_panel(frame, rect, true);
-        let x = rect.x + 16.;
-        let w = rect.width - 32.;
-        frame.text(
-            Rect::new(x, rect.y + 14., 210., 38.),
-            "AI · MCP 快捷菜单",
-            26.,
-            frame.colors.text,
-            Align::Left,
-        );
-        frame.button(
-            Rect::new(rect.right() - 134., rect.y + 16., 76., 34.),
+        let rect = timing_panel(layout, 500.);
+        frame.side_panel(rect, false);
+        let content = frame.panel_header(rect, "AI · MCP 快捷菜单", true);
+        frame.subtle_button(
+            Rect::new(rect.right() - 126., rect.y + 12., 72., 36.),
             Action::SettingsPage(SettingsPage::Agent),
             "设置",
             18.,
-            true,
             false,
-        );
-        frame.button(
-            Rect::new(rect.right() - 50., rect.y + 16., 34., 34.),
-            Action::Close,
-            "×",
-            22.,
             true,
-            false,
         );
 
-        let mut y = rect.y + 62.;
+        let mut col = FluentColumn::new(content, tokens::ROW_GAP);
         let running = self.mcp_bridge.is_some();
         let active_port = self
             .mcp_bridge
             .as_ref()
             .map_or(self.preferences.mcp_port, |b| b.port());
-        let status_card = Rect::new(x, y, w, 92.);
-        frame.tint(status_card, Sprite::Control, frame.colors.surface);
+
+        let status_card = col.next(98.);
+        frame.card_section(status_card);
+        let mut status_col = FluentColumn::new(status_card.inset(12.), 4.);
         frame.text(
-            Rect::new(x + 12., y + 8., w - 24., 26.),
+            status_col.next(24.),
             if running {
                 "本地 MCP 服务 · 运行中"
             } else {
@@ -585,15 +571,15 @@ impl ViewportWindow {
             Align::Left,
         );
         frame.text(
-            Rect::new(x + 12., y + 32., w - 24., 22.),
+            status_col.next(20.),
             format!("http://127.0.0.1:{active_port}/mcp"),
             16.,
             frame.colors.secondary,
             Align::Left,
         );
-        let half = (w - 32.) * 0.5;
+        let btns = status_col.split_row(30., 2, tokens::CONTROL_GAP);
         frame.button(
-            Rect::new(x + 12., y + 56., half, 30.),
+            btns[0],
             Action::McpToggle,
             if running { "停止 MCP" } else { "启动 MCP" },
             18.,
@@ -601,7 +587,7 @@ impl ViewportWindow {
             running,
         );
         frame.button(
-            Rect::new(x + 20. + half, y + 56., half, 30.),
+            btns[1],
             Action::McpCopyEndpoint,
             "复制地址",
             18.,
@@ -609,53 +595,48 @@ impl ViewportWindow {
             false,
         );
 
-        y += 106.;
-        frame.text(
-            Rect::new(x, y, w, 26.),
-            "AI 权限模式",
-            20.,
-            frame.colors.text,
-            Align::Left,
+        frame.section_label(col.next(24.), "AI 权限模式");
+        let seg_rect = col.next(42.);
+        frame.segmented_control(
+            seg_rect,
+            &[
+                SegmentedItem::new(
+                    Action::AgentMode(0),
+                    "只读",
+                    self.agent_mode == AgentPermissionMode::ReadOnly,
+                ),
+                SegmentedItem::new(
+                    Action::AgentMode(1),
+                    "仅提案",
+                    self.agent_mode == AgentPermissionMode::ProposeOnly,
+                ),
+                SegmentedItem::new(
+                    Action::AgentMode(2),
+                    "直接编辑",
+                    self.agent_mode == AgentPermissionMode::FullEdit,
+                ),
+            ],
+            18.,
         );
-        y += 30.;
-        let seg_w = (w - 16.) / 3.;
-        for (idx, (mode, label)) in [
-            (AgentPermissionMode::ReadOnly, "只读"),
-            (AgentPermissionMode::ProposeOnly, "仅提案"),
-            (AgentPermissionMode::FullEdit, "直接编辑"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            frame.button(
-                Rect::new(x + idx as f32 * (seg_w + 8.), y, seg_w, 36.),
-                Action::AgentMode(idx as u8),
-                label,
-                18.,
-                true,
-                self.agent_mode == mode,
-            );
-        }
-        y += 40.;
         let mode_hint = match self.agent_mode {
             AgentPermissionMode::ReadOnly => "仅允许查谱、看图与遮挡检测，禁止修改",
             AgentPermissionMode::ProposeOnly => "默认：修改先以幽灵预览呈现，由你确认",
             AgentPermissionMode::FullEdit => "允许直接写入谱面（Ctrl+Z 可一步撤销）",
         };
         frame.text(
-            Rect::new(x, y, w, 24.),
+            col.next(22.),
             mode_hint,
             15.,
             frame.colors.secondary,
             Align::Left,
         );
 
-        y += 34.;
-        let proposal_card = Rect::new(x, y, w, 102.);
-        frame.tint(proposal_card, Sprite::Control, frame.colors.surface);
+        let proposal_card = col.next(106.);
+        frame.card_section(proposal_card);
+        let mut prop_col = FluentColumn::new(proposal_card.inset(12.), 4.);
         let staging = self.chart.editor.staging();
         frame.text(
-            Rect::new(x + 12., y + 8., w - 24., 26.),
+            prop_col.next(24.),
             if staging.is_some() {
                 "待审幽灵提案"
             } else {
@@ -680,14 +661,15 @@ impl ViewportWindow {
             },
         );
         frame.text(
-            Rect::new(x + 12., y + 34., w - 24., 22.),
-            &detail,
+            prop_col.next(22.),
+            detail,
             16.,
             frame.colors.secondary,
             Align::Left,
         );
+        let p_btns = prop_col.split_row(32., 2, tokens::CONTROL_GAP);
         frame.button(
-            Rect::new(x + 12., y + 62., half, 32.),
+            p_btns[0],
             Action::AgentAcceptProposal,
             "接受提案",
             18.,
@@ -695,7 +677,7 @@ impl ViewportWindow {
             staging.is_some(),
         );
         frame.button(
-            Rect::new(x + 20. + half, y + 62., half, 32.),
+            p_btns[1],
             Action::AgentRejectProposal,
             "拒绝提案",
             18.,
@@ -703,18 +685,18 @@ impl ViewportWindow {
             false,
         );
 
-        y += 114.;
-        if y + 38. <= rect.bottom() - 10. {
+        if col.fits(40.) {
+            let row = col.next(38.);
             let script_count = self.scripts.tools().len();
             frame.text(
-                Rect::new(x, y + 4., w - 116., 30.),
+                Rect::new(row.x, row.y, row.width - 116., row.height),
                 format!("Lua 脚本工具 · {script_count} 个"),
                 18.,
                 frame.colors.secondary,
                 Align::Left,
             );
             frame.button(
-                Rect::new(rect.right() - 124., y, 108., 36.),
+                Rect::new(row.right() - 108., row.y, 108., 36.),
                 Action::AgentReloadScripts,
                 "重载脚本",
                 18.,
@@ -727,12 +709,7 @@ impl ViewportWindow {
 
 /// Pop-up panels are elevated; docked panes sit in the layout and keep only their stroke.
 fn float_panel(frame: &mut Frame, rect: Rect, elevated: bool) {
-    if elevated {
-        frame.flyout(rect);
-    } else {
-        frame.surface(rect);
-        frame.block(rect);
-    }
+    frame.side_panel(rect, !elevated);
 }
 
 fn draw_reselect_icon(frame: &mut Frame, [x, y]: [f32; 2]) {

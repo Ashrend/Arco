@@ -1,7 +1,8 @@
 use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_dropdown};
 use crate::{platform::ui::input::volume_text, project::Appearance};
 use arcade_presentation::ui::{
-    Action, Align, Elevation, Frame, Layout, Rect, SettingsPage, Sprite, TextField,
+    Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
+    tokens,
 };
 use arcade_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
@@ -83,7 +84,7 @@ impl ViewportWindow {
             752.,
         );
         frame.block(layout.bounds);
-        frame.fill(layout.bounds, [12, 10, 18, 106]);
+        frame.fill(layout.bounds, tokens::SCRIM);
         frame.shadow(rect, Elevation::Dialog);
         frame.surface(rect);
         let nav = Rect::new(rect.x + 10., rect.y + 10., 274., rect.height - 20.);
@@ -138,14 +139,7 @@ impl ViewportWindow {
             frame.colors.text,
             Align::Left,
         );
-        frame.button(
-            Rect::new(rect.right() - 62., rect.y + 20., 42., 42.),
-            Action::Close,
-            "×",
-            30.,
-            true,
-            false,
-        );
+        frame.close_button(Rect::new(rect.right() - 62., rect.y + 20., 42., 42.));
         let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 86., 801., 760.);
         let first_paint = frame.paint.len();
         match page {
@@ -154,28 +148,27 @@ impl ViewportWindow {
             SettingsPage::Video => self.video_settings(frame, layout, body),
             SettingsPage::Appearance => {
                 let card = setting_card(frame, body, 0, "应用主题", "选择编辑器窗口和控件的颜色");
-                for (i, (action, name, theme)) in [
-                    (Action::SystemAppearance, "跟随系统", Appearance::System),
-                    (Action::LightAppearance, "浅色", Appearance::Light),
-                    (Action::DarkAppearance, "深色", Appearance::Dark),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    frame.button(
-                        Rect::new(
-                            card.right() - 344. + i as f32 * 106.,
-                            card.y + 22.,
-                            100.,
-                            44.,
+                frame.segmented_control(
+                    Rect::new(card.right() - 344., card.y + 20., 320., 48.),
+                    &[
+                        SegmentedItem::new(
+                            Action::SystemAppearance,
+                            "跟随系统",
+                            self.preferences.appearance == Appearance::System,
                         ),
-                        action,
-                        name,
-                        20.,
-                        true,
-                        self.preferences.appearance == theme,
-                    );
-                }
+                        SegmentedItem::new(
+                            Action::LightAppearance,
+                            "浅色",
+                            self.preferences.appearance == Appearance::Light,
+                        ),
+                        SegmentedItem::new(
+                            Action::DarkAppearance,
+                            "深色",
+                            self.preferences.appearance == Appearance::Dark,
+                        ),
+                    ],
+                    20.,
+                );
                 let material =
                     setting_card(frame, body, 1, "云母材质", "为窗口背景添加柔和色差与细纹");
                 toggle(frame, material, Action::ToggleMica, self.preferences.mica);
@@ -249,28 +242,27 @@ impl ViewportWindow {
                     "AI 权限模式",
                     "控制 AI Agent 编辑谱面的权限（默认仅提案）",
                 );
-                for (i, (mode, label)) in [
-                    (AgentPermissionMode::ReadOnly, "只读"),
-                    (AgentPermissionMode::ProposeOnly, "仅提案"),
-                    (AgentPermissionMode::FullEdit, "直接编辑"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    frame.button(
-                        Rect::new(
-                            perm.right() - 344. + i as f32 * 106.,
-                            perm.y + 22.,
-                            100.,
-                            44.,
+                frame.segmented_control(
+                    Rect::new(perm.right() - 344., perm.y + 20., 320., 48.),
+                    &[
+                        SegmentedItem::new(
+                            Action::AgentMode(0),
+                            "只读",
+                            self.agent_mode == AgentPermissionMode::ReadOnly,
                         ),
-                        Action::AgentMode(i as u8),
-                        label,
-                        20.,
-                        true,
-                        self.agent_mode == mode,
-                    );
-                }
+                        SegmentedItem::new(
+                            Action::AgentMode(1),
+                            "仅提案",
+                            self.agent_mode == AgentPermissionMode::ProposeOnly,
+                        ),
+                        SegmentedItem::new(
+                            Action::AgentMode(2),
+                            "直接编辑",
+                            self.agent_mode == AgentPermissionMode::FullEdit,
+                        ),
+                    ],
+                    20.,
+                );
                 let running = self.mcp_bridge.is_some();
                 let active_port = self
                     .mcp_bridge
@@ -622,31 +614,11 @@ fn setting_card(
     title: &str,
     description: &str,
 ) -> Rect {
-    let rect = Rect::new(body.x, body.y + index as f32 * 99., body.width, 88.);
-    frame.surface_fill(rect, frame.colors.control);
-    frame.text(
-        Rect::new(rect.x + 24., rect.y + 10., 430., 36.),
-        title,
-        25.,
-        frame.colors.text,
-        Align::Left,
-    );
-    frame.text(
-        Rect::new(rect.x + 24., rect.y + 46., 440., 29.),
-        description,
-        19.,
-        frame.colors.secondary,
-        Align::Left,
-    );
-    rect
+    frame.setting_card(body, index, title, description)
 }
 fn value_rect(card: Rect) -> Rect {
     Rect::new(card.right() - 222., card.y + 22., 198., 44.)
 }
 fn toggle(frame: &mut Frame, card: Rect, action: Action, on: bool) {
-    frame.toggle(
-        Rect::new(card.right() - 85., card.y + 29., 60., 30.),
-        action,
-        on,
-    );
+    frame.setting_toggle(card, action, on);
 }

@@ -370,18 +370,21 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
             false,
         );
     }
-    frame.button(
-        Rect::new(
-            right + (rail - 76. * scale) * 0.5,
-            top + 136. * scale,
-            76. * scale,
-            60. * scale,
-        ),
+    let songlist = Rect::new(
+        right + (rail - 76. * scale) * 0.5,
+        top + 136. * scale,
+        76. * scale,
+        60. * scale,
+    );
+    frame.rail_button(
+        songlist,
         Action::Show(Panel::Songlist),
         "曲目表",
-        21. * scale,
-        state.project && !state.full_window,
+        19. * scale,
+        Font::Regular,
+        5. * scale,
         false,
+        state.project && !state.full_window,
     );
     let mcp = Rect::new(
         right + (rail - 76. * scale) * 0.5,
@@ -390,27 +393,16 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         60. * scale,
     );
     let mcp_highlight = state.mcp_active || state.has_proposal;
-    frame.tool_button(
+    frame.rail_button(
         mcp,
         Action::Show(Panel::AgentMcp),
+        if state.has_proposal { "MCP*" } else { "MCP" },
+        18. * scale,
+        Font::Caption,
+        6. * scale,
         mcp_highlight,
         !state.full_window,
     );
-    if frame.paints() {
-        frame.paint.push(Paint::Label {
-            rect: mcp.inset(6. * scale),
-            value: if state.has_proposal { "MCP*" } else { "MCP" }.into(),
-            size: 18. * scale,
-            font: Font::Caption,
-            color: if mcp_highlight {
-                frame.colors.accent
-            } else {
-                frame.colors.text
-            },
-            align: Align::Center,
-            edit: None,
-        });
-    }
 }
 
 fn top_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
@@ -516,17 +508,19 @@ fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     };
     frame.icon(icon(top), Action::Save, Sprite::Save, false);
     let sort = text_button(top + 76. * scale, 36.);
-    frame.tool_button(sort, Action::Sort, false, true);
-    frame.text(
-        sort.inset(5. * scale),
+    frame.rail_button(
+        sort,
+        Action::Sort,
         if state.sort_by_type {
             "按类别"
         } else {
             "按时间"
         },
         19. * scale,
-        frame.colors.text,
-        Align::Center,
+        Font::Regular,
+        5. * scale,
+        false,
+        true,
     );
     frame.icon(
         icon(top + 124. * scale),
@@ -536,22 +530,16 @@ fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     );
 
     let auto = text_button(top + 200. * scale, 60.);
-    frame.tool_button(auto, Action::Auto, state.auto, true);
-    if frame.paints() {
-        frame.paint.push(Paint::Label {
-            rect: auto.inset(8. * scale),
-            value: "AUTO".into(),
-            size: 16. * scale,
-            font: Font::Caption,
-            color: if state.auto {
-                frame.colors.accent
-            } else {
-                frame.colors.text
-            },
-            align: Align::Center,
-            edit: None,
-        });
-    }
+    frame.rail_button(
+        auto,
+        Action::Auto,
+        "AUTO",
+        16. * scale,
+        Font::Caption,
+        8. * scale,
+        state.auto,
+        true,
+    );
     frame.icon(
         icon(top + 276. * scale),
         Action::Folder,
@@ -561,13 +549,15 @@ fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
 
     let bottom_group = bottom - 232. * scale;
     let obs = text_button(bottom_group, 60.);
-    frame.tool_button(obs, Action::Show(Panel::Obs), false, true);
-    frame.text(
-        obs.inset(5. * scale),
+    frame.rail_button(
+        obs,
+        Action::Show(Panel::Obs),
         "OBS",
         19. * scale,
-        frame.colors.text,
-        Align::Center,
+        Font::Regular,
+        5. * scale,
+        false,
+        true,
     );
     frame.icon(
         icon(bottom_group + 76. * scale),

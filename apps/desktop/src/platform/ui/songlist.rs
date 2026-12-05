@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, str::FromStr};
 
 use arcade_presentation::ui::{
-    Action, Align, Frame, Layout, Panel, Rect, SonglistField, SonglistPage, TextField,
+    Action, Align, Frame, Layout, Panel, Rect, SegmentedItem, SonglistField, SonglistPage,
+    TextField,
 };
 
 use super::{
@@ -201,17 +202,13 @@ impl ViewportWindow {
         let left = rect.x + 32.;
         let width = rect.width - 64.;
         dialog_header(frame, layout, rect, "曲目表生成设置");
-        for (index, (page, label)) in PAGES.into_iter().enumerate() {
-            let tab = tab_rect(left, rect.y + 72., width, index, PAGES.len());
-            frame.button(
-                tab,
-                Action::SonglistPage(page),
-                label,
-                23.,
-                true,
-                page == draft.page,
-            );
-        }
+        let page_items: Vec<_> = PAGES
+            .into_iter()
+            .map(|(page, label)| {
+                SegmentedItem::new(Action::SonglistPage(page), label, page == draft.page)
+            })
+            .collect();
+        frame.segmented_control(Rect::new(left, rect.y + 70., width, 44.), &page_items, 22.);
         let row = |index: usize| Rect::new(left, rect.y + 132. + 48. * index as f32, width, 38.);
         let field = |frame: &mut Frame, index, label, field| {
             let value = frame.label_value(|| draft.value(field));
@@ -273,31 +270,32 @@ impl ViewportWindow {
             }
             SonglistPage::Difficulties => {
                 let selected = draft.difficulty.index() as u8;
-                for (index, label) in ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
+                let diff_items: Vec<_> = ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
                     .into_iter()
                     .enumerate()
-                {
-                    let tab = tab_rect(left, row(0).y, width, index, Difficulty::COUNT);
-                    frame.button(
-                        tab,
-                        Action::SonglistDifficulty(index as u8),
-                        label,
-                        22.,
-                        true,
-                        index as u8 == selected,
-                    );
-                }
+                    .map(|(index, label)| {
+                        SegmentedItem::new(
+                            Action::SonglistDifficulty(index as u8),
+                            label,
+                            index as u8 == selected,
+                        )
+                    })
+                    .collect();
+                frame.segmented_control(
+                    Rect::new(left, row(0).y - 3., width, 44.),
+                    &diff_items,
+                    21.,
+                );
                 field(frame, 1, "定级", Rating(selected));
                 field(frame, 2, "谱师", ChartDesigner(selected));
                 field(frame, 3, "曲绘设计", JacketDesigner(selected));
                 if selected == 3 {
-                    frame.button(
+                    frame.toggle_row(
                         row(4),
-                        Action::SonglistInscribed,
                         "设为 Inscribed",
-                        23.,
-                        true,
+                        Action::SonglistInscribed,
                         draft.settings.difficulties[3].inscribed,
+                        true,
                     );
                 }
                 frame.text(
@@ -333,12 +331,6 @@ impl ViewportWindow {
             true,
         );
     }
-}
-
-fn tab_rect(left: f32, y: f32, width: f32, index: usize, count: usize) -> Rect {
-    let gap = 8.;
-    let width = (width - gap * (count - 1) as f32) / count as f32;
-    Rect::new(left + index as f32 * (width + gap), y, width, 38.)
 }
 
 #[cfg(test)]
