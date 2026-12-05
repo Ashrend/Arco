@@ -11,6 +11,9 @@ impl ViewportWindow {
         match self.ui.dropdown {
             Some(Action::Resolution) => RESOLUTIONS.len() - SETTINGS_VISIBLE_ROWS,
             Some(Action::Fps) => FPS_LABELS.len() - SETTINGS_VISIBLE_ROWS,
+            Some(Action::AudioApi) => {
+                (1 + self.ui.audio_apis.len()).saturating_sub(SETTINGS_VISIBLE_ROWS)
+            }
             _ => 0,
         }
     }
@@ -25,7 +28,8 @@ impl ViewportWindow {
         choose: impl Fn(u8) -> Action,
     ) {
         let start = self.ui.scroll.min(self.settings_option_last_row());
-        let rect = fit_dropdown(layout, anchor, SETTINGS_VISIBLE_ROWS);
+        let visible = SETTINGS_VISIBLE_ROWS.min(labels.len());
+        let rect = fit_dropdown(layout, anchor, visible);
         frame.flyout(rect);
         for (row, &label) in labels
             .iter()
@@ -41,17 +45,19 @@ impl ViewportWindow {
             );
             frame.menu_item(entry, choose((start + row) as u8), label, label == selected);
         }
-        frame.scrollbar(
-            Rect::new(
-                rect.right() - 19.,
-                rect.y + FLYOUT_PADDING * 0.5,
-                19.,
-                rect.height - FLYOUT_PADDING,
-            ),
-            Action::SettingsOptionsScroll,
-            start as f32 / self.settings_option_last_row().max(1) as f32,
-            SETTINGS_VISIBLE_ROWS as f32 / labels.len() as f32,
-        );
+        if labels.len() > visible {
+            frame.scrollbar(
+                Rect::new(
+                    rect.right() - 19.,
+                    rect.y + FLYOUT_PADDING * 0.5,
+                    19.,
+                    rect.height - FLYOUT_PADDING,
+                ),
+                Action::SettingsOptionsScroll,
+                start as f32 / self.settings_option_last_row().max(1) as f32,
+                visible as f32 / labels.len() as f32,
+            );
+        }
     }
 }
 const PAGES: [(SettingsPage, &str, Sprite); 8] = [
@@ -59,7 +65,7 @@ const PAGES: [(SettingsPage, &str, Sprite); 8] = [
     (SettingsPage::Video, "视频", Sprite::Camera),
     (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
     (SettingsPage::Skin, "皮肤", Sprite::Skin),
-    (SettingsPage::Volume, "音量", Sprite::Volume),
+    (SettingsPage::Volume, "音频", Sprite::Volume),
     (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
     (SettingsPage::Grid, "网格线", Sprite::Grid),
     (SettingsPage::About, "关于", Sprite::Folder),
@@ -204,49 +210,7 @@ impl ViewportWindow {
                     self.preferences.global_audio_offset.to_string(),
                 );
             }
-            SettingsPage::Volume => {
-                for (i, (label, field, value)) in [
-                    (
-                        "谱面音量",
-                        TextField::MusicVolume,
-                        self.preferences.music_volume,
-                    ),
-                    (
-                        "判定音量",
-                        TextField::EffectVolume,
-                        self.preferences.effect_volume,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let card = setting_card(
-                        frame,
-                        body,
-                        i,
-                        label,
-                        if i == 0 {
-                            "歌曲播放音量"
-                        } else {
-                            "音符判定音效音量"
-                        },
-                    );
-                    frame.slider(
-                        Rect::new(card.right() - 400., card.y + 28., 256., 32.),
-                        Action::VolumeSlider(i as u8),
-                        f32::from(value) / 100.,
-                        true,
-                        false,
-                    );
-                    self.draw_field(
-                        frame,
-                        Rect::new(card.right() - 126., card.y + 22., 102., 44.),
-                        field,
-                        &volume_text(value),
-                        true,
-                    );
-                }
-            }
+            SettingsPage::Volume => self.audio_settings(frame, layout, body),
             SettingsPage::Grid => {
                 for (i, (label, field, value)) in [
                     ("横向网格", TextField::GridX, &self.preferences.grid_x),
@@ -404,6 +368,148 @@ impl ViewportWindow {
                 Action::SelectFps,
             ),
             _ => {}
+        }
+    }
+
+    fn audio_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
+        let prefs = &self.preferences;
+        for (i, (label, description, field, value)) in [
+            (
+                "谱面音量",
+                "歌曲播放音量",
+                TextField::MusicVolume,
+                prefs.music_volume,
+            ),
+            (
+                "判定音量",
+                "音符判定音效音量",
+                TextField::EffectVolume,
+                prefs.effect_volume,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = setting_card(frame, body, i, label, description);
+            frame.slider(
+                Rect::new(card.right() - 400., card.y + 28., 256., 32.),
+                Action::VolumeSlider(i as u8),
+                f32::from(value) / 100.,
+                true,
+                false,
+            );
+            self.draw_field(
+                frame,
+                Rect::new(card.right() - 126., card.y + 22., 102., 44.),
+                field,
+                &volume_text(value),
+                true,
+            );
+        }
+        let status = self.chart.audio_status();
+        let device = frame.label_value(|| {
+            if let Some(error) = self.chart.audio_output_error() {
+                return error.to_owned();
+            }
+            status.map_or_else(
+                || "使用所选 API 的默认输出设备".into(),
+                |status| format!("当前输出 {} · {} Hz", status.api, status.sample_rate),
+            )
+        });
+        let card = setting_card(frame, body, 2, "音频 API", &device);
+        let api = Rect::new(card.right() - 338., card.y + 22., 314., 44.);
+        let selected = frame.label_value(|| prefs.audio_output.api_label());
+        frame.dropdown(api, Action::AudioApi, &selected, true);
+
+        let buffer = frame.label_value(|| {
+            status.map_or_else(
+                || "单位为帧，0 为自动".into(),
+                |status| {
+                    format!(
+                        "有效设备 {} 帧 · PCM 输入 {} 帧",
+                        status.device_frames, status.input_frames
+                    )
+                },
+            )
+        });
+        let card = setting_card(frame, body, 3, "缓冲大小", &buffer);
+        for (i, (name, field, size)) in [
+            (
+                "设备缓冲",
+                TextField::AudioDeviceBuffer,
+                prefs.audio_output.device_frames,
+            ),
+            (
+                "PCM 输入缓冲",
+                TextField::AudioInputBuffer,
+                prefs.audio_output.input_frames,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = card.right() - 398. + i as f32 * 192.;
+            frame.text(
+                Rect::new(x, card.y + 6., 174., 28.),
+                name,
+                20.,
+                frame.colors.secondary,
+                Align::Left,
+            );
+            self.draw_left_field(
+                frame,
+                Rect::new(x, card.y + 36., 174., 38.),
+                field,
+                &frame.label_value(|| size.to_string()),
+                true,
+            );
+        }
+        let force = setting_card(
+            frame,
+            body,
+            4,
+            "强制音画同步",
+            "设备等待 PCM 或恢复期间暂停画面时钟",
+        );
+        toggle(
+            frame,
+            force,
+            Action::ToggleForceAudioSync,
+            prefs.force_audio_sync,
+        );
+        let latency = frame.label_value(|| {
+            status
+                .and_then(|status| {
+                    status.output_latency.map(|delay| {
+                        format!(
+                            "预计出声延迟 {:.1} ms · 欠载 {} 次",
+                            delay.as_secs_f64() * 1000.,
+                            status.underruns
+                        )
+                    })
+                })
+                .unwrap_or_else(|| "使用音频设备报告的预计出声时刻".into())
+        });
+        let card = setting_card(frame, body, 5, "自动补偿输出延迟", &latency);
+        toggle(
+            frame,
+            card,
+            Action::ToggleAutoAudioLatency,
+            prefs.auto_audio_latency,
+        );
+
+        if self.ui.dropdown == Some(Action::AudioApi) {
+            let mut labels = vec!["系统默认".to_owned()];
+            labels.extend(self.ui.audio_apis.iter().map(|api| api.label()));
+            let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+            self.draw_settings_options(
+                frame,
+                layout,
+                below(api),
+                &labels,
+                &selected,
+                Action::SelectAudioApi,
+            );
         }
     }
 }

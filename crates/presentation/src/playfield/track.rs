@@ -1,7 +1,9 @@
+use arcade_chart::GroundLane;
+
 use super::{
-    SkinSide, Texture, Vertex, Viewport,
+    GuideAxis, SkinSide, Texture, Vertex, Viewport,
     camera::Ray,
-    mesh::{Material, strip},
+    mesh::{DIVIDER_HALF_PIXELS, MEASURE_HALF_PIXELS, MINIMUM_HALF_PIXELS, Material, strip},
 };
 
 const LANE_WIDTH: f32 = 4.25;
@@ -83,8 +85,8 @@ pub(super) fn lane_at(x: f64) -> u8 {
     ((x / f64::from(LANE_WIDTH) + 3.0) as u8).min(5)
 }
 
-pub(super) fn lane_center(lane: u8) -> f32 {
-    (f32::from(lane) - 2.5) * LANE_WIDTH
+pub(super) fn lane_center(lane: GroundLane) -> f32 {
+    (lane.arc_x() - 0.5) * (2.0 * LANE_WIDTH)
 }
 
 pub(super) fn draw(
@@ -107,15 +109,20 @@ pub(super) fn draw(
         draw_borders(vertices, side, TRACK_EDGE, border_alpha, style.phase);
     }
     let gray = 120.0 / 255.0;
-    let line = Material::solid([gray, gray, gray, 70.0 / 255.0]);
+    let line = Material {
+        color: [gray, gray, gray, 100.0 / 255.0],
+        ..Material::sprite(Texture::Bar)
+    };
     for &distance in beat_distances {
         // Beatline.prefab is a 1 px sprite at 100 px per world unit. The
         // manager scales its depth by 20 + distance and widens it with the track.
         line.floor_guide(
             vertices,
             [-style.edge(), style.edge()],
-            strip(-distance, (20.0 + distance).abs() * 0.005),
-            0.0,
+            [-distance - (20.0 + distance) * 0.01, -distance],
+            0.01,
+            GuideAxis::Beat,
+            MEASURE_HALF_PIXELS,
         );
     }
     for boundary in [-LANE_WIDTH, 0.0, LANE_WIDTH] {
@@ -244,12 +251,26 @@ fn draw_divider(vertices: &mut Vec<Vertex>, boundary: f32, alpha: f32) {
     // The scene places two bottom-pivot sprites back to back at Unity Z = 3.
     let width = strip(boundary, 0.06);
     let material = tint(Texture::Divider, alpha);
-    material.floor_guide(vertices, width, [-96., 3.], 0.015);
+    material.floor_guide(
+        vertices,
+        width,
+        [-96., 3.],
+        0.015,
+        GuideAxis::Lane,
+        DIVIDER_HALF_PIXELS,
+    );
     Material {
         uv: [[0., 0.], [1., 1.]],
         ..material
     }
-    .floor_guide(vertices, width, [3., 102.], 0.015);
+    .floor_guide(
+        vertices,
+        width,
+        [3., 102.],
+        0.015,
+        GuideAxis::Lane,
+        DIVIDER_HALF_PIXELS,
+    );
 }
 
 fn tint(texture: Texture, alpha: f32) -> Material {
@@ -277,13 +298,22 @@ pub(super) fn draw_cursor(vertices: &mut Vec<Vertex>, style: TrackStyle, cursor:
     if let Some(hit) = cursor {
         let [x, _, z] = hit.position;
         let edge = style.edge();
-        Material::solid(CURSOR).floor(vertices, [-edge, edge], strip(z, 0.05), 0.06);
+        Material::solid(CURSOR).floor_guide(
+            vertices,
+            [-edge, edge],
+            strip(z, 0.05),
+            0.06,
+            GuideAxis::Beat,
+            MINIMUM_HALF_PIXELS,
+        );
         let [left, right] = strip(x, 0.045);
-        Material::solid(CURSOR).floor(
+        Material::solid(CURSOR).floor_guide(
             vertices,
             [left.max(-edge), right.min(edge)],
             [TRACK_END, JUDGMENT_Z],
             0.06,
+            GuideAxis::Lane,
+            MINIMUM_HALF_PIXELS,
         );
     }
 }

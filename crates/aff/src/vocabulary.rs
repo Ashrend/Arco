@@ -23,6 +23,7 @@ pub(crate) const CAMERA_EASINGS: &[(&str, CameraEase)] = &[
     ("qo", CameraEase::QuadraticOut),
     ("reset", CameraEase::Reset),
     ("s", CameraEase::Smooth),
+    ("linear", CameraEase::Linear),
 ];
 
 pub(crate) fn spelling<T: PartialEq>(value: &T, words: &[(&'static str, T)]) -> &'static str {

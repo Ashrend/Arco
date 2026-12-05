@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::project::{
-    Difficulty, Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds,
-    SnapshotKind, WatchUpdate,
+    AudioStatus, Difficulty, Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio,
+    SkinSounds, SnapshotKind, WatchUpdate,
 };
 use arcade_aff::{DecodedChart, SortMode};
 use arcade_chart::{Chart, ChartTimeMs};
@@ -30,6 +30,7 @@ pub(super) struct ChartView {
     phase: f32,
     track_phase_sample: Option<Instant>,
     audio: PreviewAudio,
+    pending_latency_alignment: bool,
     pub sort_mode: SortMode,
     watch: Option<ExternalWatch>,
     last_autosave: Instant,
@@ -82,6 +83,7 @@ impl ChartView {
             phase: 0.0,
             track_phase_sample: None,
             audio: PreviewAudio::default(),
+            pending_latency_alignment: false,
             sort_mode: SortMode::Timing,
             watch: None,
             last_autosave: Instant::now(),
@@ -152,15 +154,20 @@ impl ChartView {
     }
 
     pub fn configure(&mut self, preferences: &Preferences) {
-        let adjust_audio = self.preferences.global_audio_offset != preferences.global_audio_offset;
+        let adjust_audio = self.preferences.global_audio_offset != preferences.global_audio_offset
+            || self.preferences.audio_output != preferences.audio_output
+            || self.preferences.auto_audio_latency != preferences.auto_audio_latency;
         let adjust_timeline = self.preferences.velocity != preferences.velocity;
         let chart_changed = self.editor.revision() != self.timeline_revision;
-        if self.is_playing()
-            && (adjust_audio || self.preferences.playback_sync != preferences.playback_sync)
-        {
+        let adjust_clock = adjust_audio
+            || self.preferences.playback_sync != preferences.playback_sync
+            || self.preferences.force_audio_sync != preferences.force_audio_sync;
+        if self.is_playing() && adjust_clock {
             self.advance(Instant::now());
         }
         self.preferences = preferences.clone();
+        self.audio
+            .configure(&preferences.audio_output, preferences.auto_audio_latency);
         self.audio.set_volumes(
             preferences.music_volume,
             if preferences.auto {
@@ -175,16 +182,25 @@ impl ChartView {
         if adjust_timeline || chart_changed {
             self.rebuild_timeline();
         }
-        if (adjust_audio || chart_changed) && self.is_playing() {
+        if (adjust_clock || chart_changed) && self.is_playing() {
             self.start_audio(false);
         }
     }
 
     pub fn set_sounds(&mut self, sounds: SkinSounds) {
         self.sounds = sounds;
+        self.audio.invalidate_clips();
         if self.is_playing() {
             self.start_audio(false);
         }
+    }
+
+    pub fn audio_status(&self) -> Option<AudioStatus> {
+        self.audio.status()
+    }
+
+    pub fn audio_output_error(&self) -> Option<&str> {
+        self.audio.output_error()
     }
 
     pub fn shutter_sound(&mut self, opens: bool) {
@@ -349,13 +365,25 @@ impl ChartView {
             return;
         }
         let retry = self.audio.should_resume(now);
-        let device = if self.preferences.playback_sync {
+        let follow_device = self.preferences.playback_sync || self.preferences.force_audio_sync;
+        let device = if follow_device || self.pending_latency_alignment {
             self.audio.position().map(ChartTimeMs)
         } else {
             None
         };
+        if device.is_some() {
+            self.pending_latency_alignment = false;
+        }
+        let has_audio = self.is_project();
+        let wait = has_audio
+            && (self.preferences.force_audio_sync
+                || ((follow_device || self.pending_latency_alignment) && self.audio.has_stream()));
+        let device = device.or_else(|| wait.then(|| self.time()));
+        let before = self.time();
         self.transport.advance(now, device, self.timeline.end());
-        if let Some(previous) = self.track_phase_sample.replace(now) {
+        if let Some(previous) = self.track_phase_sample.replace(now)
+            && (!self.preferences.force_audio_sync || !has_audio || self.time() > before)
+        {
             let elapsed = now
                 .saturating_duration_since(previous)
                 .as_secs_f64()
@@ -506,6 +534,7 @@ impl ChartView {
     }
 
     fn start_audio(&mut self, include_start: bool) {
+        self.pending_latency_alignment = false;
         self.transport
             .set_source_zero(ChartTimeMs(-self.source_offset()));
         if let Some(project) = self.document.as_ref().and_then(|doc| doc.project.as_ref()) {
@@ -520,8 +549,9 @@ impl ChartView {
                 effects: project.media.effects.clone(),
                 include_start,
             };
-            if let Err(error) = self.audio.start(request) {
-                eprintln!("无法播放工程音频。{error}");
+            match self.audio.start(request) {
+                Ok(()) => self.pending_latency_alignment = self.preferences.auto_audio_latency,
+                Err(error) => eprintln!("无法播放工程音频。{error}"),
             }
         }
     }

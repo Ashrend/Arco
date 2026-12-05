@@ -20,6 +20,7 @@ pub struct BackgroundChoice {
 
 pub struct SkinAssets {
     pub textures: HashMap<Texture, PathBuf>,
+    colorless: bool,
     pub cover: PathBuf,
     pub ui_root: PathBuf,
     pub sounds: SkinSounds,
@@ -37,6 +38,51 @@ pub struct SkinSounds {
 }
 
 impl SkinAssets {
+    /// Original asset hierarchy under the external Skin root.
+    pub fn gameplay_texture(&self, texture: Texture) -> Option<PathBuf> {
+        use SkinSide::{Conflict, Light};
+        use Texture::*;
+        let file = match texture {
+            Tap(Light) => "img/note.png",
+            Tap(Conflict) => "img/note_dark.png",
+            Hold(Light, false) => "img/note_hold.png",
+            Hold(Light, true) => "img/note_hold_hi.png",
+            Hold(Conflict, false) => "img/note_hold_dark.png",
+            Hold(Conflict, true) => "img/note_hold_dark_hi.png",
+            Flick => "img/arr.png",
+            Bar => "img/grey.png",
+            ArcBody(false) => "img/arc_body.png",
+            ArcBody(true) => "img/arc_body_hi.png",
+            ArcCap => "img/1080/arc_cap.png",
+            HeightIndicator => "img/height_indicator.png",
+            ArcTap(Light) => "models/tap_l.png",
+            ArcTap(Conflict) => "models/tap_d.png",
+            SfxArcTap(Light, false) => "models/sfx_l_note.jpg",
+            SfxArcTap(Light, true) => "models/sfx_l_core.jpg",
+            SfxArcTap(Conflict, false) => "models/sfx_d_note.jpg",
+            SfxArcTap(Conflict, true) => "models/sfx_d_core.jpg",
+            Track(Light) if self.colorless => "img/track_colorless.png",
+            Track(Light) => "img/track.png",
+            Track(Conflict) => "img/track_dark.png",
+            ExtraLane(Light) => "img/track_extralane_light.png",
+            ExtraLane(Conflict) => "img/track_extralane_dark.png",
+            Divider => "img/track_lane_divider.png",
+            CriticalLine if self.colorless => "img/track_critical_line_colorless.png",
+            CriticalLine => "img/track_critical_line.png",
+            ExtraCriticalLine if self.side == Conflict => "img/track_critical_extra_dark.png",
+            ExtraCriticalLine => "img/track_critical_extra_light.png",
+            SkyInputLine => "img/air_input.png",
+            SkyInputLabel => "img/1080/skylabel.png",
+            ParticleNote if self.colorless => "particle/note_colorless.png",
+            ParticleNote if self.side == Conflict => "particle/note_conflict.png",
+            ParticleNote => "particle/note_light.png",
+            ParticleSfxTap => "particle/note_sfx.png",
+            ParticleArc => "particle/particle_arc.png",
+            _ => return None,
+        };
+        Some(self.ui_root.join(file))
+    }
+
     pub fn choices(preferences: &Preferences, kind: &str) -> Vec<String> {
         let spec = read_skin_spec(&skin_folder(preferences));
         collection_names(&spec[kind]).map(str::to_owned).collect()
@@ -247,16 +293,35 @@ impl SkinAssets {
         }
         let note_color = |key| named_color(note, &selected_side, key);
         let theme_color = |key| named_color(theme, &selected_side, key);
-        let model_path = field.join("Note/SfxArcTap/SfxArcTap.obj");
-        let model = fs::read_to_string(&model_path).ok().and_then(|text| {
+        let hit_sound = |legacy: &str, native: &str| {
+            [
+                root.join("Sound").join(legacy),
+                root.join("sfx").join(native),
+                root.join("audio").join(native),
+            ]
+            .into_iter()
+            .find_map(AudioFile::open)
+        };
+        let gameplay_model = match side {
+            SkinSide::Light => "models/sfx_l.obj",
+            SkinSide::Conflict => "models/sfx_d.obj",
+        };
+        let model = [
+            field.join("Note/SfxArcTap/SfxArcTap.obj"),
+            root.join(gameplay_model),
+        ]
+        .into_iter()
+        .find_map(|path| {
+            let text = fs::read_to_string(&path).ok()?;
             let model = SfxMesh::parse(&text);
             if model.is_none() {
-                eprintln!("SFX ArcTap 模型读取失败 · {}", model_path.display());
+                eprintln!("SFX ArcTap 模型读取失败 · {}", path.display());
             }
             model
         });
         Self {
             textures,
+            colorless: selected_side == "colorless",
             cover: root.join("UI/UnknownCover.jpg"),
             ui_root: root.clone(),
             side,
@@ -293,8 +358,8 @@ impl SkinAssets {
                 sfx_model: model,
             },
             sounds: SkinSounds {
-                tap: AudioFile::open(root.join("Sound/Tap.wav")),
-                arc: AudioFile::open(root.join("Sound/Arc.wav")),
+                tap: hit_sound("Tap.wav", "tap.wav"),
+                arc: hit_sound("Arc.wav", "arc.wav"),
                 shutter_open: AudioFile::open(root.join("Sound/ShutterOpen.wav")),
                 shutter_close: AudioFile::open(root.join("Sound/ShutterClose.wav")),
             },

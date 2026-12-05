@@ -1,5 +1,6 @@
 # Build the portable Windows distribution. Run with PowerShell 7 on a native MSVC host.
 #Requires -Version 7.0
+param([string] $GameplayAssets)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Push-Location -LiteralPath $root
@@ -26,10 +27,36 @@ try {
     $dist = Join-Path $root 'dist'
     $app = Join-Path $dist 'Arcade-Go'
     $data = Join-Path $app 'Arcade-Go_Data'
-    $defaultFolders = @('Background', 'Tool')
+    $defaultFolders = @('Background', 'Skin', 'Tool')
     [IO.Directory]::CreateDirectory($data) | Out-Null
     foreach ($folder in $defaultFolders) {
         [IO.Directory]::CreateDirectory((Join-Path $app $folder)) | Out-Null
+    }
+    # An explicit assets directory opts this build into a portable gameplay skin.
+    $skinFiles = @()
+    if ($GameplayAssets) {
+        $skinFiles = @(
+            'audio/tap.wav', 'audio/arc.wav'
+            'img/1080/arc_cap.png', 'img/1080/skylabel.png', 'img/air_input.png'
+            'img/arc_body.png', 'img/arc_body_hi.png', 'img/arr.png'
+            'img/grey.png', 'img/height_indicator.png', 'img/note.png'
+            'img/note_dark.png', 'img/note_hold.png', 'img/note_hold_dark.png'
+            'img/note_hold_dark_hi.png', 'img/note_hold_hi.png', 'img/track.png'
+            'img/track_colorless.png', 'img/track_critical_extra_dark.png', 'img/track_critical_extra_light.png'
+            'img/track_critical_line.png', 'img/track_critical_line_colorless.png', 'img/track_dark.png'
+            'img/track_extralane_dark.png', 'img/track_extralane_light.png', 'img/track_lane_divider.png'
+            'models/sfx_d.mtl', 'models/sfx_d.obj', 'models/sfx_d_core.jpg'
+            'models/sfx_d_note.jpg', 'models/sfx_l.mtl', 'models/sfx_l.obj'
+            'models/sfx_l_core.jpg', 'models/sfx_l_note.jpg', 'models/tap_d.png'
+            'models/tap_l.png', 'particle/note_colorless.png', 'particle/note_conflict.png'
+            'particle/note_light.png', 'particle/note_sfx.png', 'particle/particle_arc.png'
+        )
+        foreach ($name in $skinFiles) {
+            $source = Join-Path $GameplayAssets $name
+            $destination = Join-Path $app "Skin/$name"
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
     }
     Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arcade-go.exe") -Destination (Join-Path $app 'Arcade-Go.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $data 'LICENSE.txt') -Force
@@ -63,6 +90,9 @@ try {
         try {
             foreach ($folder in $defaultFolders) {
                 [void]$archive.CreateEntry("Arcade-Go/$folder/")
+            }
+            foreach ($name in $skinFiles) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app "Skin/$name"), "Arcade-Go/Skin/$name")
             }
             foreach ($name in 'Arcade-Go.exe', 'Arcade-Go_Data/LICENSE.txt', 'Arcade-Go_Data/ThirdPartyNotices.txt') {
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app $name), "Arcade-Go/$name")

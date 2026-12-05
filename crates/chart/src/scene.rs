@@ -15,7 +15,8 @@ pub struct Camera {
     pub translation: [f32; 3],
     pub rotation: [f32; 3],
     pub easing: CameraEase,
-    pub duration: ChartTimeMs,
+    /// Transition duration in milliseconds, including fractional milliseconds.
+    pub duration: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

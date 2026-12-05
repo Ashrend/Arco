@@ -63,12 +63,14 @@ pub struct Layout {
     pub player: f32,
     pub size: [u32; 2],
     pub left_rail: f32,
+    pub right_rail: f32,
+    pub bar_height: f32,
     pub properties_docked: bool,
     pub timing_docked: bool,
 }
 
 impl Layout {
-    pub const RAIL: f32 = 84.;
+    const RAIL: f32 = 84.;
     pub const PROPERTIES: f32 = 340.;
     pub const TIMING: f32 = 392.;
 
@@ -90,10 +92,16 @@ impl Layout {
         let player = player.clamp(0., 1.);
         let desktop = (dpi / 1.5).min(w / 1360.).min(h / 825.);
         let scale = desktop + (w / 1920. - desktop) * player;
-        // Three 12 px CJK glyphs plus the button margins must fit even on compact displays.
-        let left_rail = Self::RAIL.max(52. / desktop);
+        // Match the skin's frame while reserving enough physical pixels for desktop controls.
+        let skin_scale = w / 1920.;
+        let skin_width = ((h / skin_scale - 128.) / 0.75).clamp(1720., 1920.);
+        let side_px = (1920. - skin_width) * 0.5 * skin_scale;
+        let right_px = side_px.max(Self::RAIL * desktop);
+        let right_rail = right_px.round() / desktop;
+        let left_rail = right_px.max(52.).round() / desktop;
+        let bar_height = (64. * skin_scale.max(desktop)).round() / desktop;
         let reserved = left_rail
-            + Self::RAIL
+            + right_rail
             + if properties { Self::PROPERTIES } else { 0. }
             + if timing { Self::TIMING } else { 0. };
         let fits = (w - reserved * desktop) / dpi >= 640.;
@@ -103,6 +111,8 @@ impl Layout {
             player,
             size,
             left_rail,
+            right_rail,
+            bar_height,
             properties_docked: properties && fits,
             timing_docked: timing && fits,
         })
@@ -110,23 +120,13 @@ impl Layout {
 
     pub fn viewport(&self) -> Option<Viewport> {
         let factor = (1. - self.player) * self.scale;
-        let skin_scale = self.size[0] as f32 / 1920.;
-        let h = self.size[1] as f32 / skin_scale;
-        let skin_width = 1720_f32.max((h - 128.).max(1.) / 0.75).min(1920.);
-        let original_x =
-            ((1920. - skin_width) * 0.5 * skin_scale * (1. - self.player)).round() as u32;
-        let left = if self.properties_docked {
-            ((self.left_rail + Self::PROPERTIES) * factor).round() as u32
-        } else {
-            original_x
+        let inset = |rail, docked, panel| {
+            let width: f32 = rail + if docked { panel } else { 0. };
+            (width * factor).round() as u32
         };
-        let right = if self.timing_docked {
-            ((Self::RAIL + Self::TIMING) * factor).round() as u32
-        } else {
-            original_x
-        };
-        let y =
-            (64_f32.min((h - 1.).max(0.) * 0.5) * skin_scale * (1. - self.player)).round() as u32;
+        let left = inset(self.left_rail, self.properties_docked, Self::PROPERTIES);
+        let right = inset(self.right_rail, self.timing_docked, Self::TIMING);
+        let y = (self.bar_height * factor).round() as u32;
         Viewport::new(
             [left, y],
             [

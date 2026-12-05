@@ -43,6 +43,8 @@ pub enum Texture {
     SkyInputLabel,
     Tap(SkinSide),
     Hold(SkinSide, bool),
+    Flick,
+    Bar,
     ArcBody(bool),
     ArcTap(SkinSide),
     SfxArcTap(SkinSide, bool),
@@ -64,6 +66,43 @@ pub struct NoteHit {
     pub parent_arc: Option<EventId>,
 }
 
+/// Which world axes a thin quad runs along and is measured across.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GuideAxis {
+    #[default]
+    None,
+    /// A ground line running along Z, measured across X.
+    Lane,
+    /// A ground line running along X, measured across Z.
+    Beat,
+    /// A wall line running along Y, measured across X.
+    WallLane,
+    /// A wall line running along X, measured across Y.
+    WallBeat,
+}
+
+impl GuideAxis {
+    /// The world axis the quad is measured across.
+    pub(super) fn across(self) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Lane | Self::WallLane => Some(0),
+            Self::WallBeat => Some(1),
+            Self::Beat => Some(2),
+        }
+    }
+}
+
+/// The minimum physical pixel coverage of a thin quad, empty for ordinary geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Guide {
+    pub axis: GuideAxis,
+    /// Signed world-space distance from the guide center.
+    pub offset: f32,
+    /// Smallest half-width in physical pixels.
+    pub minimum: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
@@ -71,8 +110,8 @@ pub struct Vertex {
     pub uv: [f32; 2],
     pub texture: Texture,
     pub screen_space: bool,
-    /// Signed world-space distance from a lane or beat guide center, zero for ordinary geometry.
-    pub guide_offset: f32,
+    /// Set on quads that must keep a minimum width on screen.
+    pub guide: Guide,
     pub note: Option<NoteHit>,
     pub selected: bool,
 }
@@ -143,6 +182,7 @@ impl Preview<'_> {
 #[derive(Default)]
 pub struct Playfield {
     vertices: Vec<Vertex>,
+    ground_foreground: Vec<Vertex>,
     arcs: arcs::ArcGeometry,
     beat_lines: Vec<BeatLine>,
     track_beats: Vec<f32>,
@@ -276,6 +316,7 @@ impl Playfield {
             ground::draw_grid(&mut self.vertices, track.edge(), &self.beat_lines);
             ground::draw_notes(
                 &mut self.vertices,
+                &mut self.ground_foreground,
                 &preview,
                 self.side,
                 self.camera_mode,

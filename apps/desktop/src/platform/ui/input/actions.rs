@@ -29,6 +29,17 @@ impl ViewportWindow {
             Err(error) if error.is::<arcade_aff::DecodeError>() => {
                 self.show_load_error(error.as_ref())
             }
+            Err(error)
+                if matches!(
+                    action,
+                    Action::Show(Panel::Songlist)
+                        | Action::SaveSonglistSettings
+                        | Action::ExportSonglist
+                ) =>
+            {
+                self.messages
+                    .push_back(super::super::Message::error("曲目表", &error.to_string()))
+            }
             Err(error) => self.announce(error.to_string()),
         }
         self.update_pointer_draft();
@@ -83,7 +94,9 @@ impl ViewportWindow {
                 self.ui.exit = true;
             }
             Action::MessageScroll => {}
-            Action::Play => self.toggle_ui_playback(),
+            Action::Play | Action::PlayInPlayer => {
+                self.toggle_ui_playback(action == Action::PlayInPlayer)
+            }
             Action::Open => self.pick_project()?,
             Action::Folder => self.run_ui_command("folder")?,
             Action::Undo => self.chart.editor.undo(),
@@ -126,6 +139,26 @@ impl ViewportWindow {
             Action::ToggleTime => self.ui.chart_clock = !self.ui.chart_clock,
             Action::Rate => self.chart.cycle_rate(),
             Action::Difficulty(number) => self.switch_difficulty(number)?,
+            Action::Show(Panel::Songlist) => self.open_songlist()?,
+            Action::SonglistPage(page) => {
+                if let Some(draft) = &mut self.ui.songlist {
+                    draft.page = page;
+                }
+            }
+            Action::SonglistDifficulty(index) => {
+                if let (Some(draft), Some(difficulty)) =
+                    (&mut self.ui.songlist, Difficulty::new(usize::from(index)))
+                {
+                    draft.difficulty = difficulty;
+                }
+            }
+            Action::SonglistInscribed => {
+                if let Some(draft) = &mut self.ui.songlist {
+                    draft.toggle_inscribed();
+                }
+            }
+            Action::SaveSonglistSettings => self.save_songlist_settings()?,
+            Action::ExportSonglist => self.export_songlist()?,
             Action::Show(panel) => {
                 if self.ui.panel == Some(panel) {
                     self.close_ui_panel();
@@ -236,15 +269,45 @@ impl ViewportWindow {
             } else {
                 "sync on"
             })?,
+            Action::ToggleForceAudioSync => {
+                self.run_ui_command(if self.preferences.force_audio_sync {
+                    "force-audio-sync off"
+                } else {
+                    "force-audio-sync on"
+                })?
+            }
+            Action::ToggleAutoAudioLatency => {
+                self.run_ui_command(if self.preferences.auto_audio_latency {
+                    "auto-audio-latency off"
+                } else {
+                    "auto-audio-latency on"
+                })?
+            }
             Action::TimingGroupOptions
             | Action::PropertyOptions(_)
             | Action::Resolution
             | Action::Fps
+            | Action::AudioApi
             | Action::SkinSelect(_) => {
                 self.ui.dropdown = (self.ui.dropdown != Some(action)).then_some(action);
                 self.ui.scroll = 0;
                 if let Action::SkinSelect(kind @ 1..=2) = action {
                     self.ui.skin_choices = SkinAssets::choices(&self.preferences, skin_kind(kind));
+                }
+                if action == Action::AudioApi && self.ui.dropdown.is_some() {
+                    self.ui.audio_apis = crate::project::audio_api_choices();
+                }
+            }
+            Action::SelectAudioApi(index) => {
+                self.ui.dropdown = None;
+                if index == 0 {
+                    self.run_ui_command("audio-api default")?;
+                } else if let Some(choice) = self.ui.audio_apis.get(usize::from(index - 1)) {
+                    let command = choice.driver.as_ref().map_or_else(
+                        || format!("audio-api {}", choice.api),
+                        |driver| format!("audio-api {}/{driver}", choice.api),
+                    );
+                    self.run_ui_command(&command)?;
                 }
             }
             Action::SelectResolution(index) => {
@@ -338,7 +401,7 @@ impl ViewportWindow {
     fn pick_project(&mut self) -> ProjectResult<()> {
         self.can_replace_document()?;
         if let Some(path) = self
-            .folder_dialog("选择 Arcaea 自制谱工程文件夹")
+            .file_dialog("选择 Arcaea 自制谱工程文件夹")
             .pick_folder()
         {
             let chart = ChartView::open(Some(path))?;
@@ -383,12 +446,6 @@ impl ViewportWindow {
         let notice = self.execute_project_command(command)?;
         self.announce(notice);
         Ok(())
-    }
-
-    fn folder_dialog(&self, title: &str) -> rfd::FileDialog {
-        rfd::FileDialog::new()
-            .set_parent(self.window.as_ref())
-            .set_title(title)
     }
 }
 

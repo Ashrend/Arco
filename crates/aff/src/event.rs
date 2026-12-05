@@ -1,6 +1,6 @@
 use arcade_chart::{
-    ArcSpec, Camera, ChartTimeMs, EventKind, Hold, SceneAction, SceneControl, SceneParameter, Tap,
-    Timing, TimingGroupAttributes,
+    ArcCurve, ArcLineType, ArcSpec, Camera, CameraEase, ChartTimeMs, EventKind, Flick, GroundLane,
+    Hold, SceneAction, SceneControl, SceneParameter, Tap, Timing, TimingGroupAttributes,
 };
 
 use crate::syntax::{Document, EventSyntax, Token, TokenKind};
@@ -90,9 +90,10 @@ pub(crate) fn read(
     let event = match (syntax.name.is_some(), name) {
         (false, _) => reader.read_tap()?,
         (true, "hold") => reader.read_hold()?,
+        (true, "flick") => reader.read_flick()?,
         (true, "timing") => reader.read_timing()?,
         (true, "arc") => return reader.read_arc(),
-        (true, "arctap") => return reader.read_arc_tap(),
+        (true, "arctap" | "at") => return reader.read_arc_tap(),
         (true, "timinggroup") => return reader.read_group(),
         (true, "camera") => reader.read_camera()?,
         (true, "scenecontrol") => reader.read_scene_control()?,
@@ -124,12 +125,10 @@ impl<'source> EventReader<'_, 'source> {
         if !self.exact_arguments(2) {
             return Ok(None);
         }
-        let (Some(timing), Some(lane)) = (self.time(0), self.integer(1)) else {
+        let (Some(timing), Some(lane)) = (self.time(0), self.lane(1)) else {
             return Ok(None);
         };
-        Ok(self
-            .lane(1, lane)
-            .map(|lane| EventKind::Tap(Tap { timing, lane })))
+        Ok(Some(EventKind::Tap(Tap { timing, lane })))
     }
 
     fn read_hold(&mut self) -> Result<Option<EventKind>, Diagnostic> {
@@ -138,18 +137,36 @@ impl<'source> EventReader<'_, 'source> {
         if !self.exact_arguments(3) {
             return Ok(None);
         }
-        let (Some(start), Some(end), Some(lane)) = (self.time(0), self.time(1), self.integer(2))
+        let (Some(start), Some(end), Some(lane)) = (self.time(0), self.time(1), self.lane(2))
         else {
             return Ok(None);
         };
         let (timing, end_timing) = self.ordered_times(start, end);
-        Ok(self.lane(2, lane).map(|lane| {
-            EventKind::Hold(Hold {
-                timing,
-                end_timing,
-                lane,
-            })
-        }))
+        Ok(Some(EventKind::Hold(Hold {
+            timing,
+            end_timing,
+            lane,
+        })))
+    }
+
+    fn read_flick(&mut self) -> Result<Option<EventKind>, Diagnostic> {
+        self.reject_children();
+        self.reject_block()?;
+        if !self.exact_arguments(5) {
+            return Ok(None);
+        }
+        let (Some(timing), [Some(x), Some(y)], [Some(vx), Some(vy)]) = (
+            self.time(0),
+            [1, 2].map(|index| self.float(index)),
+            [3, 4].map(|index| self.float(index)),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(EventKind::Flick(Flick {
+            timing,
+            position: [x, y],
+            velocity: [vx, vy],
+        })))
     }
 
     fn read_timing(&mut self) -> Result<Option<EventKind>, Diagnostic> {
@@ -163,14 +180,6 @@ impl<'source> EventReader<'_, 'source> {
         else {
             return Ok(None);
         };
-        if beats_per_line < 0.0 {
-            self.warn(
-                DiagnosticKind::OutOfRange,
-                self.position(2),
-                "beats per line cannot be negative",
-            );
-            return Ok(None);
-        }
         Ok(Some(EventKind::Timing(Timing {
             timing,
             bpm,
@@ -180,11 +189,11 @@ impl<'source> EventReader<'_, 'source> {
 
     fn read_arc(&mut self) -> Result<Option<ParsedEvent>, Diagnostic> {
         self.reject_block()?;
-        if !(10..=11).contains(&self.arguments.len()) {
+        if !(9..=11).contains(&self.arguments.len()) {
             self.warn(
                 DiagnosticKind::ArgumentCount,
                 self.syntax.opening.position,
-                "arc requires 10 or 11 arguments",
+                "arc requires 9 to 11 arguments",
             );
             return Ok(None);
         }
@@ -192,14 +201,18 @@ impl<'source> EventReader<'_, 'source> {
         let end = self.time(1);
         let start_x = self.float(2);
         let end_x = self.float(3);
-        let curve = self.enum_word(4, ARC_CURVES)?;
+        let curve = self.enum_word(4, ARC_CURVES, ArcCurve::S)?;
         let start_y = self.float(5);
         let end_y = self.float(6);
         let color = self.integer(7);
         let effect = self.word(8);
-        let line_type = self.enum_word(9, ARC_LINES)?;
+        let line_type = if self.arguments.len() >= 10 {
+            self.enum_word(9, ARC_LINES, ArcLineType::Normal)?
+        } else {
+            ArcLineType::Normal
+        };
         let smoothness = if self.arguments.len() == 11 {
-            self.float(10)
+            self.float(10).map(|value| value.max(1.0))
         } else {
             None
         };
@@ -208,20 +221,20 @@ impl<'source> EventReader<'_, 'source> {
             Some(end),
             Some(start_x),
             Some(end_x),
-            Some(curve),
             Some(start_y),
             Some(end_y),
             Some(color),
             Some(effect),
-            Some(line_type),
-        ) = (
-            start, end, start_x, end_x, curve, start_y, end_y, color, effect, line_type,
-        )
+        ) = (start, end, start_x, end_x, start_y, end_y, color, effect)
         else {
             return Ok(None);
         };
-        let (timing, end_timing) = self.ordered_times(start, end);
-        let taps = self.arc_children(timing, end_timing);
+        let (timing, end_timing) = if line_type == ArcLineType::Normal {
+            self.ordered_times(start, end)
+        } else {
+            (start, end)
+        };
+        let taps = self.arc_children(timing.min(end_timing), timing.max(end_timing));
         Ok(Some(ParsedEvent::Arc(
             ArcSpec {
                 timing,
@@ -328,25 +341,27 @@ impl<'source> EventReader<'_, 'source> {
         let timing = self.time(0);
         let translation = [1, 2, 3].map(|index| self.float(index));
         let rotation = [4, 5, 6].map(|index| self.float(index));
-        let easing = self.enum_word(7, CAMERA_EASINGS)?;
-        let duration = self.time(8);
+        let easing = self.enum_word(7, CAMERA_EASINGS, CameraEase::Linear)?;
+        let duration = match self.arguments[8] {
+            Argument::Integer(value) => Some(f64::from(value)),
+            _ => self.float(8).map(f64::from),
+        };
         let (
             Some(timing),
             [Some(move_x), Some(move_y), Some(move_z)],
             [Some(rotate_x), Some(rotate_y), Some(rotate_z)],
-            Some(easing),
             Some(mut duration),
-        ) = (timing, translation, rotation, easing, duration)
+        ) = (timing, translation, rotation, duration)
         else {
             return Ok(None);
         };
-        if duration.0 < 0 {
+        if duration < 0.0 {
             self.warn(
                 DiagnosticKind::OutOfRange,
                 self.position(8),
                 "negative camera duration was set to zero",
             );
-            duration.0 = 0;
+            duration = 0.0;
         }
         Ok(Some(EventKind::Camera(Camera {
             timing,
@@ -445,6 +460,7 @@ impl<'source> EventReader<'_, 'source> {
 
     fn float(&mut self, index: usize) -> Option<f32> {
         match self.arguments[index] {
+            Argument::Integer(value) => Some(value as f32),
             Argument::Float(value) => Some(value),
             Argument::Invalid => None,
             _ => {
@@ -469,25 +485,30 @@ impl<'source> EventReader<'_, 'source> {
         &mut self,
         index: usize,
         choices: &[(&str, T)],
-    ) -> Result<Option<T>, Diagnostic> {
-        // The reference dereferences a failed word conversion for these fields.
+        fallback: T,
+    ) -> Result<T, Diagnostic> {
         let word = self.word(index).ok_or_else(|| {
             read_failure(
                 self.position(index),
                 "the reference reader fails when this enum argument is not a word",
             )
         })?;
-        let value = choices
+        if let Some(value) = choices
             .iter()
-            .find_map(|&(name, value)| (word == name).then_some(value));
-        if value.is_none() {
-            self.warn(
-                DiagnosticKind::ArgumentValue,
-                self.position(index),
-                format!("invalid {} argument {} value {word}", self.name, index + 1),
-            );
+            .find_map(|&(name, value)| (word == name).then_some(value))
+        {
+            return Ok(value);
         }
-        Ok(value)
+        self.warn(
+            DiagnosticKind::ArgumentValue,
+            self.position(index),
+            format!(
+                "invalid {} argument {} value {word}, using the default",
+                self.name,
+                index + 1
+            ),
+        );
+        Ok(fallback)
     }
 
     fn wrong_type(&mut self, index: usize, expected: &str) {
@@ -498,16 +519,24 @@ impl<'source> EventReader<'_, 'source> {
         );
     }
 
-    fn lane(&mut self, index: usize, lane: i32) -> Option<u8> {
-        if (0..=5).contains(&lane) {
-            return Some(lane as u8);
+    fn lane(&mut self, index: usize) -> Option<GroundLane> {
+        match self.arguments[index] {
+            Argument::Integer(lane @ 0..=5) => Some(GroundLane::Number(lane as u8)),
+            Argument::Float(position) => Some(GroundLane::Position(position)),
+            Argument::Integer(_) => {
+                self.warn(
+                    DiagnosticKind::OutOfRange,
+                    self.position(index),
+                    "lane must be between 0 and 5",
+                );
+                None
+            }
+            Argument::Word => {
+                self.wrong_type(index, "an integer lane or a decimal position");
+                None
+            }
+            Argument::Invalid => None,
         }
-        self.warn(
-            DiagnosticKind::OutOfRange,
-            self.position(index),
-            "lane must be between 0 and 5",
-        );
-        None
     }
 
     fn ordered_times(

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::{ArcLineType, ChartTimeMs, EventId, EventKind};
+use arcade_chart::{ArcLineType, ChartTimeMs, EventId, EventKind, GroundLane};
 use arcade_playback::SceneFrame;
 
 use super::{
@@ -30,6 +30,7 @@ struct Hit {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Emitter {
     Hold(u8),
+    PositionedHold(EventId),
     Arc(EventId),
 }
 
@@ -101,7 +102,7 @@ impl JudgmentEffects {
                 .and_then(|id| preview.chart.timing_group(id))
                 .is_some_and(|group| group.attributes.no_input());
             let long = match &event.kind {
-                EventKind::Tap(note) if !no_input && note.lane <= 5 => {
+                EventKind::Tap(note) if !no_input && note.lane.is_valid() => {
                     tap(
                         vertices,
                         note.timing,
@@ -110,17 +111,32 @@ impl JudgmentEffects {
                     );
                     None
                 }
+                EventKind::Flick(note) if !no_input => {
+                    tap(
+                        vertices,
+                        note.timing,
+                        super::ground::flick_center(note.position, 0.0),
+                        false,
+                    );
+                    None
+                }
                 EventKind::Hold(note)
                     if preview.auto_judge
                         && !no_input
-                        && note.lane <= 5
+                        && note.lane.is_valid()
                         && note.timing <= chart_time
                         && note.end_timing >= chart_time =>
                 {
-                    let lane = &mut hold_lanes[usize::from(note.lane)];
-                    let spawn = !*lane;
-                    *lane = true;
-                    spawn.then_some((Emitter::Hold(note.lane), [lane_center(note.lane), 0.0, 0.0]))
+                    let emitter = match note.lane {
+                        GroundLane::Number(number) => {
+                            if std::mem::replace(&mut hold_lanes[usize::from(number)], true) {
+                                continue;
+                            }
+                            Emitter::Hold(number)
+                        }
+                        GroundLane::Position(_) => Emitter::PositionedHold(event.id),
+                    };
+                    Some((emitter, [lane_center(note.lane), 0.0, 0.0]))
                 }
                 EventKind::Arc(note) => {
                     let spec = &note.spec;

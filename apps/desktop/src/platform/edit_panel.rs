@@ -1,4 +1,4 @@
-use arcade_chart::{ArcCurve, ChartTimeMs};
+use arcade_chart::{ArcCurve, ChartTimeMs, GroundLane};
 use arcade_editor::{EditError, NoteAction, Property, PropertyField};
 
 use super::chart_view::ChartView;
@@ -31,7 +31,14 @@ const CURVES: [(&str, ArcCurve); 8] = [
 pub(super) fn property_value(value: Property, chart: &ChartView) -> String {
     match value {
         Property::Timing(time) | Property::EndTiming(time) => time.0.to_string(),
-        Property::Lane(lane) => lane.to_string(),
+        Property::Lane(GroundLane::Number(lane)) => lane.to_string(),
+        Property::Lane(GroundLane::Position(x)) => {
+            let mut value = x.to_string();
+            if !value.contains('.') {
+                value.push_str(".0");
+            }
+            value
+        }
         Property::StartPosition([x, y]) | Property::EndPosition([x, y]) => format!("{x:.2},{y:.2}"),
         Property::Curve(curve) => CURVES
             .iter()
@@ -57,7 +64,11 @@ pub(super) fn parse_property(
     Ok(match field {
         Timing => Property::Timing(ChartTimeMs(parse(text)?)),
         EndTiming => Property::EndTiming(ChartTimeMs(parse(text)?)),
-        Lane => Property::Lane(parse(text)?),
+        Lane => Property::Lane(if text.contains('.') {
+            GroundLane::Position(parse(text)?)
+        } else {
+            GroundLane::Number(parse(text)?)
+        }),
         StartPosition | EndPosition => {
             let (x, y) = text.split_once(',').ok_or(EditError::InvalidValue)?;
             let point = [parse(x)?, parse(y)?];

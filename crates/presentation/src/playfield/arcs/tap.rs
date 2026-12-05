@@ -26,11 +26,7 @@ pub(super) struct Appearance {
 
 pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&SfxMesh>) {
     let [x, _, z] = spec.position;
-    let shadow_alpha = if spec.alpha == 1.0 {
-        125.0 / 255.0
-    } else {
-        spec.alpha * 0.7843
-    };
+    let shadow_alpha = spec.alpha * (70.0 / 240.0);
     vertices.object([x, 0.028, z], |vertices| {
         Material {
             // ArcTap.prefab supplies the default shadow tint. ArcArcTap.Alpha applies the fade.
@@ -41,7 +37,7 @@ pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&
                 Texture::ArcTapShadow
             })
         }
-        .floor(vertices, strip(x, 2.125 * spec.width), strip(z, 0.6), 0.028);
+        .floor(vertices, strip(x, 2.125 * spec.width), strip(z, 0.6), 0.06);
     });
     vertices.object(spec.position, |vertices| {
         if spec.sfx {
@@ -65,7 +61,7 @@ pub(super) fn fall_direction(attributes: Option<&TimingGroupAttributes>) -> [f32
 
 fn draw_box(vertices: &mut Vec<Vertex>, spec: &Appearance) {
     let [x, y, z] = spec.position;
-    let x = strip(x, 2.23125 * spec.width);
+    let x = strip(x, 2.125 * spec.width);
     // The prefab scales a centered Unity cube, whose origin is Model.localPosition.
     let y = strip(y, 0.3);
     let z = strip(z, 0.6);

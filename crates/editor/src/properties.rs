@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use arcade_chart::{
-    ArcCurve, ArcLineType, ArcNote, ChartTimeMs, EventId, EventKind, EventLocation, LocatedNote,
-    TimingGroupId,
+    ArcCurve, ArcLineType, ArcNote, ChartTimeMs, EventId, EventKind, EventLocation, GroundLane,
+    LocatedNote, TimingGroupId,
 };
 
 use super::{EditError, Editor, batch::valid_time, draft, history::Edit};
@@ -66,7 +66,7 @@ impl PropertyField {
 pub enum Property {
     Timing(ChartTimeMs),
     EndTiming(ChartTimeMs),
-    Lane(u8),
+    Lane(GroundLane),
     StartPosition([f32; 2]),
     EndPosition([f32; 2]),
     Curve(ArcCurve),
@@ -98,7 +98,7 @@ impl Property {
                 }
                 valid_time(i128::from(time.0))?;
             }
-            Self::Lane(lane) if lane > 5 => return Err(EditError::InvalidValue),
+            Self::Lane(lane) if !lane.is_valid() => return Err(EditError::InvalidValue),
             Self::StartPosition(point) | Self::EndPosition(point)
                 if point.into_iter().any(|coord| !coord.is_finite()) =>
             {

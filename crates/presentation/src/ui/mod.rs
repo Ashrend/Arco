@@ -8,5 +8,5 @@ pub use editor::{EditorHud, editor_hud, welcome_card};
 pub use layout::{Layout, Rect};
 pub use widgets::{
     Action, Align, Color, EditMark, Elevation, Font, Frame, Hit, Paint, Panel, RADIUS_CARD,
-    RADIUS_CONTROL, SettingsPage, Sprite, TextField, Thumbnail,
+    RADIUS_CONTROL, SettingsPage, SonglistField, SonglistPage, Sprite, TextField, Thumbnail,
 };

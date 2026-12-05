@@ -9,7 +9,7 @@ pub use transport::{OutputTiming, PlaybackRate, Transport};
 
 use std::collections::HashMap;
 
-use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind, TimingGroupId};
+use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind, GroundLane, TimingGroupId};
 
 pub use scene::{CameraFrame, SceneFrame};
 pub use score::Score;
@@ -30,7 +30,7 @@ pub struct Timeline {
 pub struct GroundTap {
     pub id: EventId,
     pub time: ChartTimeMs,
-    pub lane: u8,
+    pub lane: GroundLane,
     pub group: Option<TimingGroupId>,
 }
 
@@ -63,7 +63,7 @@ impl Timeline {
             )
             .map(|event| match &event.kind {
                 EventKind::Hold(note) => note.end_timing,
-                EventKind::Arc(note) => note.spec.end_timing,
+                EventKind::Arc(note) => note.spec.timing.max(note.spec.end_timing),
                 _ => event.kind.timing(),
             })
             .max()
@@ -74,7 +74,7 @@ impl Timeline {
                 let EventKind::Tap(tap) = &event.kind else {
                     return None;
                 };
-                if tap.lane > 5
+                if !tap.lane.is_valid()
                     || location.group.is_some_and(|group| {
                         chart.timing_group(group).unwrap().attributes.no_input()
                     })
@@ -121,6 +121,11 @@ impl Timeline {
 
     pub fn score_at(&self, time: ChartTimeMs) -> Score {
         self.judge.at(time)
+    }
+
+    /// Total scoring points, including each eligible long-note judgment.
+    pub fn total_notes(&self) -> u64 {
+        self.judge.total()
     }
 
     /// Whether the Arc begins its own chain and renders a start head.

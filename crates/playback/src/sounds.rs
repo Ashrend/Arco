@@ -5,7 +5,8 @@ use std::sync::Arc;
 pub enum HitSound {
     Tap,
     Arc,
-    ArcTap(String),
+    ArcTap,
+    Custom(String),
 }
 
 #[derive(Clone, Debug)]
@@ -31,9 +32,9 @@ pub(super) fn schedule(chart: &Chart) -> Arc<[SoundCue]> {
             EventKind::Arc(a) => {
                 let arc_tap = || {
                     if a.spec.effect.ends_with("_wav") {
-                        HitSound::ArcTap(a.spec.effect.clone())
+                        HitSound::Custom(a.spec.effect.clone())
                     } else {
-                        HitSound::Arc
+                        HitSound::ArcTap
                     }
                 };
                 if a.spec.is_sized_tap() {

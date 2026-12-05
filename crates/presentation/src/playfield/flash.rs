@@ -17,7 +17,7 @@ impl LongFlashes {
         }
     }
 
-    pub fn opacity(&mut self, id: EventId, period: u8) -> f32 {
+    pub fn brightness(&mut self, id: EventId, period: u8) -> f32 {
         // Unity increments FlashCount on renderer updates, independent of chart
         // speed. Pointer hit tests and other readbacks must not advance it.
         if self.advance {

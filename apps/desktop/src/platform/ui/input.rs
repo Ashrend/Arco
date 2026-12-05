@@ -417,11 +417,12 @@ impl ViewportWindow {
                     let [x, y] = layout.logical_point(p);
                     layout.timing_docked
                         && (layout.bounds.width
-                            - arcade_presentation::ui::Layout::RAIL
+                            - layout.right_rail
                             - arcade_presentation::ui::Layout::TIMING
-                            ..layout.bounds.width - arcade_presentation::ui::Layout::RAIL)
+                            ..layout.bounds.width - layout.right_rail)
                             .contains(&x)
-                        && (super::panels::timing_top(&layout)..layout.bounds.height - 64.)
+                        && (super::panels::timing_top(&layout)
+                            ..layout.bounds.height - layout.bar_height)
                             .contains(&y)
                 })
     }
@@ -457,7 +458,7 @@ impl ViewportWindow {
             self.ui.scroll = self.ui.scroll.saturating_add_signed(-(steps as isize)).min(
                 if self.ui.panel == Some(Panel::Hotkeys) {
                     Self::hotkey_last_row()
-                } else if self.ui.panel == Some(Panel::Settings) {
+                } else if matches!(self.ui.panel, Some(Panel::Settings | Panel::Volume)) {
                     self.settings_option_last_row()
                 } else {
                     100_000
@@ -704,6 +705,13 @@ impl ViewportWindow {
             TextField::SkinSearch => self.ui.skin_search.clone(),
             TextField::MusicVolume => volume_text(preferences.music_volume),
             TextField::EffectVolume => volume_text(preferences.effect_volume),
+            TextField::AudioDeviceBuffer => preferences.audio_output.device_frames.to_string(),
+            TextField::AudioInputBuffer => preferences.audio_output.input_frames.to_string(),
+            TextField::Songlist(field) => self
+                .ui
+                .songlist
+                .as_ref()
+                .map_or_else(String::new, |draft| draft.value(field)),
             TextField::Command => String::new(),
         }
     }
@@ -719,7 +727,15 @@ impl ViewportWindow {
         if input.dirty
             && let Err(error) = self.apply_field(input.field, &input.text)
         {
-            self.announce(error.to_string());
+            if matches!(
+                input.field,
+                TextField::AudioDeviceBuffer | TextField::AudioInputBuffer
+            ) {
+                self.messages
+                    .push_back(super::Message::error("音频设置", &error.to_string()));
+            } else {
+                self.announce(error.to_string());
+            }
         }
         self.chart.refresh_timeline();
     }
@@ -727,6 +743,11 @@ impl ViewportWindow {
     fn apply_field(&mut self, field: TextField, input: &str) -> ProjectResult<()> {
         let input = input.trim();
         match field {
+            TextField::Songlist(field) => {
+                if let Some(draft) = &mut self.ui.songlist {
+                    draft.edit(field, input);
+                }
+            }
             TextField::Command => return self.run_ui_command(input),
             TextField::SkinSearch => return Ok(()),
             TextField::Time => self.seek_displayed_time(i64::from(parse::<i32>(input)?)),
@@ -806,6 +827,8 @@ impl ViewportWindow {
                     TextField::Rating => "rating",
                     TextField::UndoLimit => "undo",
                     TextField::GlobalOffset => "global-offset",
+                    TextField::AudioDeviceBuffer => "audio-device-buffer",
+                    TextField::AudioInputBuffer => "audio-input-buffer",
                     TextField::ObsHost => "obs-host",
                     TextField::ObsPort => "obs-port",
                     TextField::ObsPassword => "obs-password",
@@ -846,6 +869,8 @@ fn is_dropdown(action: Action) -> bool {
             | Action::PropertyOptions(_)
             | Action::Resolution
             | Action::Fps
+            | Action::AudioApi
+            | Action::SelectAudioApi(_)
             | Action::SkinSelect(_)
             | Action::Group(_)
             | Action::PropertyGroup(_)

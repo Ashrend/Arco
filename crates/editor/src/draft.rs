@@ -1,6 +1,6 @@
 use arcade_chart::{
     ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, Event, EventId, EventKind, EventLocation,
-    Hold, LocatedNote, TimingGroupId,
+    GroundLane, Hold, LocatedNote, TimingGroupId,
 };
 
 use super::{DraftNote, GroundPoint, Pointer, ReselectField, history::Edit};
@@ -30,7 +30,7 @@ impl Draft {
         Self::Hold(Hold {
             timing: point.time,
             end_timing: point.time,
-            lane: point.lane,
+            lane: GroundLane::Number(point.lane),
         })
     }
 
@@ -269,8 +269,8 @@ impl Reselect {
         }
         match (&mut event.kind, self.field) {
             (EventKind::Tap(note), Timing) => note.timing = pointer.ground?.time,
-            (EventKind::Tap(note), Lane) => note.lane = pointer.ground?.lane,
-            (EventKind::Hold(note), Lane) => note.lane = pointer.ground?.lane,
+            (EventKind::Tap(note), Lane) => note.lane = GroundLane::Number(pointer.ground?.lane),
+            (EventKind::Hold(note), Lane) => note.lane = GroundLane::Number(pointer.ground?.lane),
             (EventKind::Hold(note), Timing) => {
                 note.timing = pointer
                     .ground

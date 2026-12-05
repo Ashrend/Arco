@@ -10,6 +10,13 @@ pub(crate) struct ArcRelationships {
 struct Member {
     chain: usize,
     has_head: bool,
+    judge_links: JudgeLinks,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct JudgeLinks {
+    pub incoming: bool,
+    pub outgoing: bool,
 }
 
 impl ArcRelationships {
@@ -29,18 +36,26 @@ impl ArcRelationships {
         // downstream member and unites the chains in either direction.
         let mut parent: Vec<_> = (0..arcs.len()).collect();
         let mut has_heads = vec![true; arcs.len()];
+        let mut judge_links = vec![JudgeLinks::default(); arcs.len()];
         for (index, &(_, spec, _)) in arcs.iter().enumerate() {
-            let lower = spec.timing.0.saturating_sub(10);
-            let upper = spec.timing.0.saturating_add(10);
-            let low = arcs.partition_point(|(_, other, _)| other.end_timing.0 <= lower);
-            let high = arcs.partition_point(|(_, other, _)| other.end_timing.0 < upper);
-            for (other_index, &(_, other, _)) in arcs.iter().enumerate().take(high).skip(low) {
-                let joins = (other.end_position[0] - spec.start_position[0]).abs() < 0.1
-                    && (other.end_position[1] - spec.start_position[1]).abs() < 0.01;
-                if index == other_index
+            let lower = spec.timing.0.saturating_sub(9);
+            let upper = spec.timing.0.saturating_add(9);
+            let low = arcs.partition_point(|(_, other, _)| other.end_timing.0 < lower);
+            let high = arcs.partition_point(|(_, other, _)| other.end_timing.0 <= upper);
+            for (offset, &(_, other, _)) in arcs[low..high].iter().enumerate() {
+                let other_index = low + offset;
+                if index == other_index {
+                    continue;
+                }
+                let dx = (other.end_position[0] - spec.start_position[0]).abs();
+                let dy = (other.end_position[1] - spec.start_position[1]).abs();
+                if dx < 0.1 && dy == 0.0 && other.line_type == spec.line_type {
+                    judge_links[index].incoming = true;
+                    judge_links[other_index].outgoing = true;
+                }
+                if !(dx < 0.1 && dy < 0.01)
                     || (other.line_type == ArcLineType::Normal)
                         != (spec.line_type == ArcLineType::Normal)
-                    || !joins
                 {
                     continue;
                 }
@@ -60,6 +75,7 @@ impl ArcRelationships {
                 Member {
                     chain,
                     has_head: has_heads[index],
+                    judge_links: judge_links[index],
                 },
             );
             if spec.line_type == ArcLineType::Normal
@@ -88,6 +104,12 @@ impl ArcRelationships {
 
     pub fn has_head(&self, id: EventId) -> bool {
         self.members.get(&id).is_none_or(|member| member.has_head)
+    }
+
+    pub(super) fn judge_links(&self, id: EventId) -> JudgeLinks {
+        self.members
+            .get(&id)
+            .map_or_else(JudgeLinks::default, |member| member.judge_links)
     }
 
     pub fn is_judging(&self, id: EventId, start: ChartTimeMs, now: ChartTimeMs) -> bool {

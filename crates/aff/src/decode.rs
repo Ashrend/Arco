@@ -143,9 +143,9 @@ fn read_header<'source>(
             }
             "TimingPointDensityFactor" => {
                 if let Some(factor) =
-                    parse_single(trim_number_input(value)).filter(|factor| *factor > 0.0)
+                    parse_single(trim_number_input(value)).filter(|factor| factor.is_finite())
                 {
-                    chart.timing_point_density_factor = factor;
+                    chart.timing_point_density_factor = factor.max(0.0);
                     true
                 } else {
                     false
@@ -166,10 +166,8 @@ fn read_header<'source>(
                 position,
                 if key == "AudioOffset" {
                     "AudioOffset 的值不是整数，此行会被忽略"
-                } else if parse_single(trim_number_input(value)).is_some() {
-                    "TimingPointDensityFactor 的值不是正数，此行会被忽略"
                 } else {
-                    "TimingPointDensityFactor 的值不是浮点数，此行会被忽略"
+                    "TimingPointDensityFactor 的值不是有限浮点数，此行会被忽略"
                 },
             ));
         }

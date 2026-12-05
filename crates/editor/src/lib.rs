@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 pub use actions::NoteAction;
 use arcade_chart::{
-    ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, Event, EventId, EventKind, Tap,
+    ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, Event, EventId, EventKind, GroundLane, Tap,
     TimingGroupId,
 };
 use batch::Transfer;
@@ -477,7 +477,7 @@ impl Editor {
             Tool::Tap => {
                 let tap = Tap {
                     timing: point.time,
-                    lane: point.lane,
+                    lane: GroundLane::Number(point.lane),
                 };
                 let id = self.push_event(self.group, EventKind::Tap(tap));
                 self.record_addition(id);

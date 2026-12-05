@@ -9,6 +9,7 @@ pub struct TimingGroupAttributes {
     text: String,
     no_input: bool,
     fading_holds: bool,
+    trace_col: bool,
     angle_x: i32,
     angle_y: i32,
 }
@@ -23,6 +24,7 @@ impl TimingGroupAttributes {
             match part {
                 "noinput" => attributes.no_input = true,
                 "fadingholds" => attributes.fading_holds = true,
+                _ if part.starts_with("tracecol") => attributes.trace_col = true,
                 _ => {
                     if let Some(angle) = angle(part, "anglex") {
                         attributes.angle_x = angle;
@@ -45,6 +47,10 @@ impl TimingGroupAttributes {
 
     pub fn fading_holds(&self) -> bool {
         self.fading_holds
+    }
+
+    pub fn trace_col(&self) -> bool {
+        self.trace_col
     }
 
     pub fn angle_x(&self) -> i32 {

@@ -2,13 +2,17 @@ use arcade_chart::{ChartTimeMs, Event, EventKind, TimingGroupAttributes, TimingG
 use arcade_playback::{BeatLine, SceneFrame, ScrollMap};
 
 use super::{
-    CameraMode, NoteHit, Preview, SkinSide, Texture, Vertex,
+    CameraMode, GuideAxis, NoteHit, Preview, SkinSide, Texture, Vertex,
     flash::LongFlashes,
-    mesh::{Material, selected_tint, strip},
+    mesh::{MINIMUM_HALF_PIXELS, Material, selected_tint, strip},
     track::lane_center,
 };
 
 const NOTE_HALF_WIDTH: f32 = 2.47 * 1.53 * 0.5;
+
+pub(super) fn approach_opacity(now: ChartTimeMs, note: ChartTimeMs) -> f32 {
+    ((9000.0 - note.0.saturating_sub(now.0) as f32) / 1000.0).clamp(0.0, 1.0)
+}
 
 pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine]) {
     let colors = [
@@ -29,25 +33,32 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
             [-edge, edge],
             strip(-line.distance, half_width),
             0.025,
+            GuideAxis::Beat,
+            MINIMUM_HALF_PIXELS,
         );
     }
 }
 
 pub(super) fn draw_notes(
     vertices: &mut Vec<Vertex>,
+    foreground: &mut Vec<Vertex>,
     preview: &Preview<'_>,
     side: SkinSide,
     camera: CameraMode,
     scene: &SceneFrame,
     flashes: &mut LongFlashes,
 ) {
+    let mut layers = Layers {
+        holds: vertices,
+        foreground,
+    };
     let style = Style {
         side,
         camera,
         is_draft: false,
     };
     draw_group(
-        vertices,
+        &mut layers,
         preview,
         style,
         None,
@@ -60,7 +71,7 @@ pub(super) fn draw_notes(
             continue;
         }
         draw_group(
-            vertices,
+            &mut layers,
             preview,
             style,
             Some(group.id),
@@ -81,7 +92,7 @@ pub(super) fn draw_notes(
             .and_then(|id| preview.chart.timing_group(id))
             .map(|group| &group.attributes);
         draw_group(
-            vertices,
+            &mut layers,
             preview,
             Style {
                 is_draft: true,
@@ -93,6 +104,12 @@ pub(super) fn draw_notes(
             flashes,
         );
     }
+    layers.holds.append(layers.foreground);
+}
+
+struct Layers<'a> {
+    holds: &'a mut Vec<Vertex>,
+    foreground: &'a mut Vec<Vertex>,
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +120,7 @@ struct Style {
 }
 
 fn draw_group(
-    vertices: &mut Vec<Vertex>,
+    layers: &mut Layers<'_>,
     preview: &Preview<'_>,
     Style {
         side,
@@ -129,7 +146,7 @@ fn draw_group(
         });
         match &event.kind {
             EventKind::Tap(note)
-                if note.lane <= 5 && preview.note_visible(note.timing, no_input) =>
+                if note.lane.is_valid() && preview.note_visible(note.timing, no_input) =>
             {
                 let distance = scroll.distance(now, note.timing) as f32;
                 if !(-100.0..100.0).contains(&distance) {
@@ -141,21 +158,24 @@ fn draw_group(
                     2.0
                 };
                 let length = 0.64 * depth_scale;
-                let alpha = (100.0 - distance).min(10.0) / 10.0;
+                let alpha = approach_opacity(now, note.timing);
+                if alpha == 0.0 {
+                    continue;
+                }
                 Material {
                     color: selected_tint(if is_draft { alpha * 0.65 } else { alpha }, selected),
                     note: hit,
                     ..Material::sprite(Texture::Tap(side))
                 }
                 .floor(
-                    vertices,
+                    layers.foreground,
                     strip(lane_center(note.lane), NOTE_HALF_WIDTH),
                     [-distance - length, -distance],
-                    0.085,
+                    0.04,
                 );
             }
             EventKind::Hold(note)
-                if note.lane <= 5 && preview.note_visible(note.end_timing, no_input) =>
+                if note.lane.is_valid() && preview.note_visible(note.end_timing, no_input) =>
             {
                 let judging = preview.auto_judge && !no_input && note.timing <= now;
                 let span = hold_span(
@@ -174,30 +194,72 @@ fn draw_group(
                     note.timing
                 };
                 if let Some(bounds) = span {
-                    let opacity = if judging && !is_draft {
-                        flashes.opacity(event.id, 4)
+                    let brightness = if judging && !is_draft {
+                        flashes.brightness(event.id, 4)
                     } else if !judging && fade_after < now {
                         0.5
                     } else {
                         1.0
                     };
-                    let alpha = (220.0 / 255.0) * opacity;
+                    let alpha =
+                        approach_opacity(now, note.timing) * if is_draft { 0.65 } else { 1.0 };
+                    if alpha == 0.0 {
+                        continue;
+                    }
+                    let mut color = selected_tint(alpha, selected);
+                    for channel in &mut color[..3] {
+                        *channel *= brightness;
+                    }
                     Material {
-                        color: selected_tint(if is_draft { alpha * 0.65 } else { alpha }, selected),
+                        color,
                         note: hit,
                         ..Material::sprite(Texture::Hold(side, selected || judging))
                     }
                     .floor(
-                        vertices,
+                        layers.holds,
                         strip(lane_center(note.lane), NOTE_HALF_WIDTH),
                         bounds,
-                        0.070,
+                        0.03,
+                    );
+                }
+            }
+            EventKind::Flick(note) if preview.note_visible(note.timing, no_input) => {
+                let distance = scroll.distance(now, note.timing) as f32;
+                let alpha = approach_opacity(now, note.timing);
+                if (-100.0..100.0).contains(&distance) && alpha > 0.0 {
+                    Material {
+                        note: hit,
+                        color: selected_tint(alpha * if is_draft { 0.65 } else { 1.0 }, selected),
+                        ..Material::sprite(Texture::Flick)
+                    }
+                    .quad(
+                        layers.foreground,
+                        flick_quad(note.position, note.velocity, -distance),
                     );
                 }
             }
             _ => {}
         }
     }
+}
+
+pub(super) fn flick_center([x, y]: [f32; 2], z: f32) -> [f32; 3] {
+    [x * 8.5 - 4.25, y * 5.5 + 0.02, z]
+}
+
+fn flick_quad(position: [f32; 2], [dx, dy]: [f32; 2], z: f32) -> [[f32; 3]; 4] {
+    // The source sprite points up. atan2 also gives a vertical arrow for zero velocity.
+    let [x, y, z] = flick_center(position, z);
+    let (sin, cos) = dx.atan2(dy).sin_cos();
+    let half_w = 82.0 * 3.0 / 200.0;
+    let half_h = 99.0 * 4.0 / 200.0;
+    [
+        [-half_w, -half_h],
+        [-half_w, half_h],
+        [half_w, half_h],
+        [half_w, -half_h],
+    ]
+    .map(|[u, v]| [x + u * cos + v * sin, y - u * sin + v * cos, z])
 }
 
 fn hold_span(

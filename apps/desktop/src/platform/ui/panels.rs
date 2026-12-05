@@ -113,8 +113,8 @@ impl ViewportWindow {
             actions.push((Action::SeparateArcTaps, "分离其上的 Arctap"));
         }
         let rows = visible.len() + actions.len();
-        let top = (120. * layout.bounds.width / 1920. + 6.).max(64.);
-        let available = layout.bounds.height - 64. - top;
+        let top = (120. * layout.bounds.width / 1920. + 6.).max(layout.bar_height);
+        let available = layout.bounds.height - layout.bar_height - top;
         let height = if layout.properties_docked {
             available
         } else {
@@ -515,7 +515,7 @@ impl ViewportWindow {
         frame.input(rect, field, text, mark, enabled, true);
     }
 
-    fn labeled_field(
+    pub(super) fn labeled_field(
         &self,
         frame: &mut Frame,
         row: Rect,
@@ -564,10 +564,10 @@ pub(super) fn timing_top(layout: &Layout) -> f32 {
 
 fn timing_panel(layout: &Layout, height: f32) -> Rect {
     Rect::new(
-        layout.bounds.width - Layout::RAIL - Layout::TIMING,
+        layout.bounds.width - layout.right_rail - Layout::TIMING,
         timing_top(layout),
         Layout::TIMING,
-        height.min(layout.bounds.height - timing_top(layout) - 64.),
+        height.min(layout.bounds.height - timing_top(layout) - layout.bar_height),
     )
 }
 

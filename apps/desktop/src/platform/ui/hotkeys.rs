@@ -80,7 +80,7 @@ const BINDINGS: &[Binding] = &[
         CONTROL,
         Act(Note(NoteAction::SnapTiming))
     ),
-    binding!("play", "暂停/播放", Enter, 0, Act(Play)),
+    binding!("play", "播放 / 停止", KeyQ, 0, Act(Play)),
     binding!(
         "hold-play",
         "仅在按下时播放",
@@ -101,7 +101,7 @@ const BINDINGS: &[Binding] = &[
     binding!("hold", "Hold模式", Digit2, 0, Act(Create(Tool::Hold))),
     binding!("arc", "Arc模式", Digit3, 0, Act(Create(Tool::Arc))),
     binding!("arctap", "ArcTap模式", Digit4, 0, Act(Create(Tool::ArcTap))),
-    binding!("arc-line", "切换Arc虚实", KeyQ, 0, Act(ToggleArcLine)),
+    binding!("arc-line", "切换Arc虚实", KeyQ, SHIFT, Act(ToggleArcLine)),
     binding!("arc-color", "切换Arc颜色", KeyW, 0, Act(ToggleArcColor)),
     binding!("arc-curve", "切换Arc曲线类型", KeyE, 0, Act(CycleArcCurve)),
     binding!(
@@ -193,6 +193,7 @@ const BINDINGS: &[Binding] = &[
     binding!("ending", "跳转到结尾", End, 0, Limit(true)),
     binding!(MULTIPLE, "多选", ControlLeft, 0, SelectionModifier),
     binding!(RANGE, "段落选择", ShiftLeft, 0, SelectionModifier),
+    binding!("player-play", "整窗播放", Enter, 0, Act(PlayInPlayer)),
 ];
 
 const HOTKEY_VISIBLE_ROWS: usize = 12;
@@ -226,7 +227,10 @@ const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
             "reselect-lane",
         ],
     ),
-    ("播放控制", &["hold-preview", "hold-play", "play"]),
+    (
+        "播放控制",
+        &["hold-preview", "hold-play", "play", "player-play"],
+    ),
     (
         "时间跳转",
         &[

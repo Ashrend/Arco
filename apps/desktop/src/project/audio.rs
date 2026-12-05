@@ -1,9 +1,11 @@
 mod device;
 mod pcm;
+mod resample;
 mod stretch;
 
-use super::{AudioFile, ProjectResult};
-use device::{MusicStream, Volume};
+use super::{AudioFile, AudioOutputSettings, ProjectResult};
+pub use device::{AudioApiChoice, AudioStatus, audio_api_choices, available_audio_apis};
+use device::{MusicStream, Volume, device_buffer, output_device};
 pub(crate) use pcm::PlaybackRequest;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 use std::{
@@ -23,29 +25,61 @@ pub struct PreviewAudio {
     stream: Option<MixerDeviceSink>,
     failed: Arc<AtomicBool>,
     retry_at: Option<Instant>,
+    settings: AudioOutputSettings,
+    compensate: bool,
+    clips: Arc<pcm::ClipCache>,
+    last_status: Option<AudioStatus>,
+    last_error: Option<String>,
 }
 impl PreviewAudio {
+    pub fn configure(&mut self, settings: &AudioOutputSettings, compensate: bool) {
+        if self.settings != *settings {
+            self.settings.clone_from(settings);
+            self.stream = None;
+            self.failed = Arc::default();
+            self.last_status = None;
+            self.last_error = None;
+        }
+        self.compensate = compensate;
+    }
+
+    pub fn invalidate_clips(&mut self) {
+        self.clips = Arc::default();
+    }
+
     pub fn start(&mut self, request: PlaybackRequest) -> ProjectResult<()> {
         self.stop();
-        match MusicStream::start(request, self.volume.clone()) {
+        self.last_status = None;
+        match MusicStream::start(
+            request,
+            &self.settings,
+            self.compensate,
+            self.volume.clone(),
+            self.clips.clone(),
+        ) {
             Ok(stream) => {
                 self.music = Some(stream);
+                self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 self.retry_at = Some(Instant::now() + Duration::from_secs(1));
+                self.last_error = Some(err.to_string());
                 Err(err)
             }
         }
     }
     pub fn stop(&mut self) {
-        self.music = None;
+        if let Some(music) = self.music.take() {
+            self.last_status = Some(music.status());
+        }
         self.retry_at = None;
     }
     pub fn should_resume(&mut self, now: Instant) -> bool {
         if self.music.as_ref().is_some_and(MusicStream::failed) {
-            self.music = None;
+            self.stop();
             self.retry_at = Some(now + Duration::from_secs(1));
+            self.last_error = Some("音频输出中断，正在等待设备恢复".into());
         }
         self.retry_at.is_some_and(|at| now >= at)
     }
@@ -53,7 +87,19 @@ impl PreviewAudio {
         self.music
             .as_mut()
             .filter(|stream| !stream.failed())
-            .map(MusicStream::chart_time)
+            .and_then(MusicStream::chart_time)
+    }
+    pub fn has_stream(&self) -> bool {
+        self.music.is_some()
+    }
+    pub fn status(&self) -> Option<AudioStatus> {
+        self.music
+            .as_ref()
+            .map(MusicStream::status)
+            .or(self.last_status)
+    }
+    pub fn output_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
     pub fn set_volumes(&self, music: u8, effects: u8) {
         self.volume.music.store(music, Ordering::Relaxed);
@@ -85,7 +131,12 @@ impl PreviewAudio {
         }
         if self.stream.is_none() {
             let failed = Arc::clone(&self.failed);
-            let mut stream = DeviceSinkBuilder::from_default_device()?
+            let (_, device) = output_device(&self.settings)?;
+            let default = device.default_output_config()?;
+            use cpal::traits::DeviceTrait;
+            let frames = device_buffer(&default, self.settings.device_frames);
+            let mut stream = DeviceSinkBuilder::from_device(device)?
+                .with_buffer_size(cpal::BufferSize::Fixed(frames))
                 .with_error_callback(move |_| failed.store(true, Ordering::Release))
                 .open_sink_or_fallback()?;
             stream.log_on_drop(false);

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use arcade_chart::{
-    ArcLineType, ArcNote, Camera, Chart, ChartTimeMs, Event, EventKind, SceneAction, SceneParameter,
+    ArcLineType, ArcNote, Camera, Chart, ChartTimeMs, Event, EventKind, GroundLane, SceneAction,
+    SceneParameter,
 };
 
 use crate::number;
@@ -59,6 +60,15 @@ fn write_events(
                 format!("hold({timing},{end},{lane});\r\n")
             }
             EventKind::Arc(event) => write_arc(event, timing)?,
+            EventKind::Flick(event) => {
+                let [x, y] = event
+                    .position
+                    .map(|value| precise_decimal(value, "flick position"));
+                let [vx, vy] = event
+                    .velocity
+                    .map(|value| precise_decimal(value, "flick velocity"));
+                format!("flick({timing},{},{},{},{});\r\n", x?, y?, vx?, vy?)
+            }
             EventKind::Camera(event) => write_camera(event, timing)?,
             EventKind::SceneControl(event) => write_scene(&event.action, timing)?,
         };
@@ -69,7 +79,17 @@ fn write_events(
 }
 
 fn write_camera(camera: &Camera, timing: i32) -> Result<String, EncodeError> {
-    let duration = int32(camera.duration, "camera duration")?;
+    let duration = camera.duration;
+    if !duration.is_finite() || duration < 0.0 || duration > f64::from(f32::MAX) {
+        return Err(EncodeError {
+            field: "camera duration",
+        });
+    }
+    let duration = if duration.fract() == 0.0 && duration <= f64::from(i32::MAX) {
+        (duration as i32).to_string()
+    } else {
+        precise_decimal(duration as f32, "camera duration")?
+    };
     let easing = vocabulary::spelling(&camera.easing, CAMERA_EASINGS);
     let mut output = format!("camera({timing}");
     for value in camera.translation.into_iter().chain(camera.rotation) {
@@ -182,13 +202,13 @@ fn write_arc(event: &ArcNote, timing: i32) -> Result<String, EncodeError> {
 
 fn write_headers(chart: &Chart, output: &mut String) -> Result<(), EncodeError> {
     let factor = chart.timing_point_density_factor;
-    if factor.is_nan() || factor <= 0.0 {
+    if !factor.is_finite() {
         return Err(EncodeError {
             field: "TimingPointDensityFactor",
         });
     }
     if factor != 1.0 {
-        let value = number::general(factor);
+        let value = number::general(factor.max(0.0));
         output.push_str(&format!("TimingPointDensityFactor:{value}\r\n"));
     }
     let mut seen = HashSet::from(["AudioOffset", "TimingPointDensityFactor"]);
@@ -211,6 +231,7 @@ fn rank(event: &EventKind) -> u8 {
         EventKind::Arc(_) => 4,
         EventKind::Camera(_) => 5,
         EventKind::SceneControl(_) => 6,
+        EventKind::Flick(_) => 7,
     }
 }
 
@@ -218,10 +239,23 @@ fn int32(value: ChartTimeMs, field: &'static str) -> Result<i32, EncodeError> {
     i32::try_from(value.0).map_err(|_| EncodeError { field })
 }
 
-fn lane(value: u8) -> Result<u8, EncodeError> {
-    (value <= 5)
-        .then_some(value)
-        .ok_or(EncodeError { field: "lane" })
+fn lane(value: GroundLane) -> Result<String, EncodeError> {
+    match value {
+        GroundLane::Number(value @ 0..=5) => Ok(value.to_string()),
+        GroundLane::Position(value) => precise_decimal(value, "lane"),
+        GroundLane::Number(_) => Err(EncodeError { field: "lane" }),
+    }
+}
+
+fn precise_decimal(value: f32, field: &'static str) -> Result<String, EncodeError> {
+    if !value.is_finite() {
+        return Err(EncodeError { field });
+    }
+    let mut output = value.to_string();
+    if !output.contains('.') {
+        output.push_str(".0");
+    }
+    Ok(output)
 }
 
 fn decimal(value: f32, field: &'static str) -> Result<String, EncodeError> {

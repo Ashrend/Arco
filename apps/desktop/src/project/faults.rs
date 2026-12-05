@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fmt::Write, path::PathBuf};
 
-use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind};
+use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind, GroundLane};
 
 use super::{Project, ProjectResult, write_atomic};
 
@@ -92,7 +92,13 @@ fn scan(chart: &Chart) -> Faults {
     }
     faults.classes[2] = duplicates(
         taps.iter()
-            .map(|(id, note)| (*id, note.timing, note.lane))
+            .map(|(id, note)| {
+                let lane = match note.lane {
+                    GroundLane::Number(number) => (false, u32::from(number)),
+                    GroundLane::Position(x) => (true, if x == 0.0 { 0 } else { x.to_bits() }),
+                };
+                (*id, note.timing, lane)
+            })
             .rev(),
     );
     faults.classes[3] = duplicates(arc_taps.into_iter().rev());

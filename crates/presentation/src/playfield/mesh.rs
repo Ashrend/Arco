@@ -1,4 +1,12 @@
-use super::{NoteHit, Texture, Vertex};
+use super::{Guide, GuideAxis, NoteHit, Texture, Vertex};
+
+/// A pixel centre lies at most half a pixel from any line, so this half-width reaches every
+/// pixel a line crosses.
+pub(super) const MINIMUM_HALF_PIXELS: f32 = 0.65;
+/// The divider skin paints only the middle half of its quad, so the quad needs twice the width.
+pub(super) const DIVIDER_HALF_PIXELS: f32 = 1.3;
+/// Measure bands stay twice as wide as the editor grid line drawn inside them.
+pub(super) const MEASURE_HALF_PIXELS: f32 = 1.3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Material {
@@ -52,7 +60,7 @@ impl Material {
             uv: uv[index],
             texture: self.texture,
             screen_space: self.screen_space,
-            guide_offset: 0.,
+            guide: Guide::default(),
             note: self.note,
             selected: false,
         }));
@@ -70,18 +78,18 @@ impl Material {
         );
     }
 
-    pub fn floor_guide(self, vertices: &mut Vec<Vertex>, x: [f32; 2], z: [f32; 2], y: f32) {
+    pub fn floor_guide(
+        self,
+        vertices: &mut Vec<Vertex>,
+        x: [f32; 2],
+        z: [f32; 2],
+        y: f32,
+        axis: GuideAxis,
+        minimum: f32,
+    ) {
         let start = vertices.len();
         self.floor(vertices, x, z, y);
-        let (axis, span) = if self.texture == Texture::Divider {
-            (0, x)
-        } else {
-            (2, z)
-        };
-        let center = (span[0] + span[1]) * 0.5;
-        for vertex in &mut vertices[start..] {
-            vertex.guide_offset = vertex.position[axis] - center;
-        }
+        stamp_guide(&mut vertices[start..], axis, minimum);
     }
 
     pub fn wall(self, vertices: &mut Vec<Vertex>, x: [f32; 2], y: [f32; 2], z: f32) {
@@ -94,6 +102,40 @@ impl Material {
                 [x[1], y[0], z],
             ],
         );
+    }
+
+    pub fn wall_guide(
+        self,
+        vertices: &mut Vec<Vertex>,
+        x: [f32; 2],
+        y: [f32; 2],
+        z: f32,
+        axis: GuideAxis,
+        minimum: f32,
+    ) {
+        let start = vertices.len();
+        self.wall(vertices, x, y, z);
+        stamp_guide(&mut vertices[start..], axis, minimum);
+    }
+}
+
+/// Records how far each vertex of a thin quad sits from its centre across `axis`.
+fn stamp_guide(vertices: &mut [Vertex], axis: GuideAxis, minimum: f32) {
+    let Some(index) = axis.across() else {
+        return;
+    };
+    let mut span = [f32::MAX, f32::MIN];
+    for vertex in vertices.iter() {
+        span[0] = span[0].min(vertex.position[index]);
+        span[1] = span[1].max(vertex.position[index]);
+    }
+    let center = (span[0] + span[1]) * 0.5;
+    for vertex in vertices.iter_mut() {
+        vertex.guide = Guide {
+            axis,
+            offset: vertex.position[index] - center,
+            minimum,
+        };
     }
 }
 

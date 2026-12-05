@@ -1,15 +1,15 @@
 use std::io;
 
-use arcade_presentation::playfield::{PlayfieldFrame, Texture, Vertex};
+use arcade_presentation::playfield::{GuideAxis, PlayfieldFrame, Texture, Vertex};
 use wgpu as gpu;
 
 use super::{selection::SelectionPass, skin::Skin};
 
 pub const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 
-type GpuVertex = [f32; 11];
+type GpuVertex = [f32; 12];
 const VERTEX_ATTRIBUTES: [gpu::VertexAttribute; 4] =
-    gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x2];
+    gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3];
 
 pub struct PlayfieldPass {
     pipeline: gpu::RenderPipeline,
@@ -20,10 +20,9 @@ pub struct PlayfieldPass {
     camera_buffer: gpu::Buffer,
     vertex_buffer: gpu::Buffer,
     staging: Vec<GpuVertex>,
-    /// Geometry, guides and camera the GPU buffers currently hold, so an unchanged scene is not
-    /// sent again.
+    /// Geometry and camera the GPU buffers currently hold, so an unchanged scene is not sent
+    /// again.
     sent: Vec<Vertex>,
-    guides: bool,
     camera: [[f32; 4]; 5],
     skin: Skin,
     skin_layout: gpu::BindGroupLayout,
@@ -159,7 +158,6 @@ impl PlayfieldPass {
             vertex_buffer: create_vertex_buffer(device, (64 * size_of::<GpuVertex>()) as u64),
             staging: Vec::new(),
             sent: Vec::new(),
-            guides: false,
             camera: [[0.; 4]; 5],
             skin,
             skin_layout,
@@ -295,10 +293,9 @@ impl PlayfieldPass {
         device: &gpu::Device,
         queue: &gpu::Queue,
         frame: &PlayfieldFrame<'_>,
-        editor_guides: bool,
     ) -> bool {
         let mut changed = false;
-        if frame.vertices != self.sent.as_slice() || self.guides != editor_guides {
+        if frame.vertices != self.sent.as_slice() {
             self.staging.clear();
             self.staging.extend(frame.vertices.iter().map(|vertex| {
                 let [x, y, z] = vertex.position;
@@ -306,14 +303,14 @@ impl PlayfieldPass {
                 let [u, v] = vertex.uv;
                 let kind = if vertex.screen_space {
                     1.
-                } else if editor_guides && vertex.guide_offset != 0. {
-                    if vertex.texture == Texture::Divider {
-                        2.
-                    } else {
-                        3.
-                    }
                 } else {
-                    0.
+                    match vertex.guide.axis {
+                        GuideAxis::None => 0.,
+                        GuideAxis::Lane => 2.,
+                        GuideAxis::Beat => 3.,
+                        GuideAxis::WallLane => 4.,
+                        GuideAxis::WallBeat => 5.,
+                    }
                 };
                 [
                     x,
@@ -326,7 +323,8 @@ impl PlayfieldPass {
                     u,
                     v,
                     kind,
-                    vertex.guide_offset,
+                    vertex.guide.offset,
+                    vertex.guide.minimum,
                 ]
             }));
             let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
@@ -339,7 +337,6 @@ impl PlayfieldPass {
             }
             self.sent.clear();
             self.sent.extend_from_slice(frame.vertices);
-            self.guides = editor_guides;
             changed = true;
         }
         let [width, height] = frame.viewport.size();

@@ -31,6 +31,10 @@ impl ViewportWindow {
             self.faults_dialog(frame, layout);
             return;
         }
+        if panel == Panel::Songlist {
+            self.draw_songlist_dialog(frame, layout);
+            return;
+        }
         let (title, height): (&str, f32) = match panel {
             Panel::Obs => ("OBS 快速预览", 490.),
             Panel::Command => ("工程命令", 232.),

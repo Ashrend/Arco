@@ -27,6 +27,10 @@ pub(in crate::platform) struct Message {
 }
 
 impl Message {
+    pub(super) fn error(title: &'static str, body: &str) -> Self {
+        Self::new(Kind::Diagnostics, title, body)
+    }
+
     fn new(kind: Kind, title: &'static str, body: &str) -> Self {
         let mut rows = Vec::new();
         for line in body.trim_start_matches('\u{feff}').lines() {

@@ -17,14 +17,26 @@ fn vertex_main(
     @location(0) position: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) guide: vec2<f32>,
+    // kind, signed distance from the guide centre, smallest half-width in physical pixels.
+    @location(3) guide: vec3<f32>,
 ) -> FragmentInput {
     let point = vec4<f32>(position, 1.0);
     var clip = select(camera.transform * point, point, guide.x == 1.);
     if guide.x >= 2. && clip.w > 0.0001 {
-        let lane = guide.x == 2.;
-        let across = select(camera.transform[2], camera.transform[0], lane);
-        let along = select(camera.transform[0], camera.transform[2], lane);
+        // 2: across X along Z, 3: across Z along X, 4: across X along Y, 5: across Y along X.
+        var across = camera.transform[0];
+        var along = camera.transform[2];
+        if guide.x == 3. {
+            across = camera.transform[2];
+            along = camera.transform[0];
+        }
+        if guide.x == 4. {
+            along = camera.transform[1];
+        }
+        if guide.x == 5. {
+            across = camera.transform[1];
+            along = camera.transform[0];
+        }
         let center = clip - across * guide.y;
         let half_view = 0.5 * camera.viewport.xy;
         // Project the strip tangent and measure width perpendicular to it in physical pixels.
@@ -32,9 +44,7 @@ fn vertex_main(
         if center.w > 0.0001 && dot(tangent,tangent) > 0.000001 {
             let normal = normalize(vec2<f32>(-tangent.y, tangent.x));
             let offset = dot(normal, (across.xy*center.w-center.xy*across.w)*half_view) * guide.y / (clip.w*center.w);
-            // The skin's divider has transparent padding on both sides of its painted center.
-            let minimum = select(0.65, 1.3, lane);
-            let extra = max(0., minimum - abs(offset)) * sign(offset);
+            let extra = max(0., guide.z - abs(offset)) * sign(offset);
             clip = vec4<f32>(clip.xy + normal * extra * clip.w / half_view, clip.zw);
         }
     }

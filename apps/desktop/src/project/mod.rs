@@ -6,6 +6,7 @@ mod obs;
 mod recovery;
 mod settings;
 mod skin;
+mod songlist;
 
 use std::{
     error::Error,
@@ -16,14 +17,19 @@ use std::{
 
 use arcade_aff::DecodedChart;
 pub(crate) use audio::PlaybackRequest;
-pub use audio::PreviewAudio;
+pub use audio::{
+    AudioApiChoice, AudioStatus, PreviewAudio, audio_api_choices, available_audio_apis,
+};
 pub use media::load_image;
 pub use media::{AudioFile, ProjectMedia};
 pub use metadata::{Difficulty, ProjectMetadata};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
-pub use settings::{Appearance, Preferences, config_directory, parse_resolution};
+pub use settings::{
+    Appearance, AudioOutputSettings, Preferences, config_directory, parse_resolution,
+};
 pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, background_folder, resolve_background};
+pub use songlist::SonglistSettings;
 
 pub type ProjectResult<T> = Result<T, Box<dyn Error>>;
 

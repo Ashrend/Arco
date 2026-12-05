@@ -1,5 +1,7 @@
 mod copy;
 mod filter;
+#[cfg(test)]
+mod gameplay_probe;
 mod playfield;
 mod selection;
 mod skin;
@@ -49,7 +51,6 @@ pub enum DrawStatus {
 #[derive(Clone, Copy, PartialEq)]
 struct SceneState {
     viewport: Viewport,
-    guides: bool,
     size: [u32; 2],
     filter: (bool, bool),
     generation: u64,
@@ -185,13 +186,9 @@ impl Graphics {
     }
     /// Stage the scene and work out what the next frame has to redraw.
     fn plan(&mut self, frame: &PlayfieldFrame<'_>, layout: &Layout, ui: &Frame) -> FramePlan {
-        let guides = layout.player < 1.;
-        let moved = self
-            .playfield
-            .stage(&self.device, &self.queue, frame, guides);
+        let moved = self.playfield.stage(&self.device, &self.queue, frame);
         let state = SceneState {
             viewport: frame.viewport,
-            guides,
             size: [self.config.width, self.config.height],
             filter: self.filter_settings,
             generation: self.generation,

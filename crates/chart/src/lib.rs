@@ -22,17 +22,55 @@ pub struct Timing {
     pub beats_per_line: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GroundLane {
+    Number(u8),
+    /// The normalized horizontal coordinate written as a decimal in AFF.
+    Position(f32),
+}
+
+impl GroundLane {
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Number(lane) => lane <= 5,
+            Self::Position(x) => x.is_finite(),
+        }
+    }
+
+    /// Horizontal position in Arc coordinates.
+    pub fn arc_x(self) -> f32 {
+        match self {
+            Self::Number(lane) => (f32::from(lane) - 1.5) / 2.0,
+            Self::Position(x) => 2.0 * x - 0.5,
+        }
+    }
+
+    pub fn mirrored(self) -> Self {
+        match self {
+            Self::Number(lane) => Self::Number(5 - lane.min(5)),
+            Self::Position(x) => Self::Position(1.0 - x),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tap {
     pub timing: ChartTimeMs,
-    pub lane: u8,
+    pub lane: GroundLane,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hold {
     pub timing: ChartTimeMs,
     pub end_timing: ChartTimeMs,
-    pub lane: u8,
+    pub lane: GroundLane,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flick {
+    pub timing: ChartTimeMs,
+    pub position: [f32; 2],
+    pub velocity: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +129,7 @@ pub enum EventKind {
     Tap(Tap),
     Hold(Hold),
     Arc(ArcNote),
+    Flick(Flick),
     Camera(Camera),
     SceneControl(SceneControl),
 }
@@ -102,6 +141,7 @@ impl EventKind {
             Self::Tap(event) => event.timing,
             Self::Hold(event) => event.timing,
             Self::Arc(event) => event.spec.timing,
+            Self::Flick(event) => event.timing,
             Self::Camera(event) => event.timing,
             Self::SceneControl(event) => event.timing,
         }

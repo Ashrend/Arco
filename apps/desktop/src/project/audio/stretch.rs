@@ -54,13 +54,19 @@ impl<I: Iterator<Item = f32>> Stretch<I> {
                 let mut power = 0.;
                 for frame in (0..self.hop).step_by(8) {
                     let i = frame * self.channels;
-                    let a = f64::from(self.tail[i]);
-                    let b = f64::from(self.window[offset * self.channels + i]);
-                    dot += a * b;
-                    power += b * b;
+                    for channel in 0..self.channels {
+                        let a = f64::from(self.tail[i + channel]);
+                        let b = f64::from(self.window[offset * self.channels + i + channel]);
+                        dot += a * b;
+                        power += b * b;
+                    }
                 }
                 let score = dot / (power + 1e-12).sqrt();
-                if score > best_score {
+                let nominal_offset = nominal - low;
+                if score > best_score
+                    || (score == best_score
+                        && offset.abs_diff(nominal_offset) < best.abs_diff(nominal_offset))
+                {
                     best = offset;
                     best_score = score;
                 }

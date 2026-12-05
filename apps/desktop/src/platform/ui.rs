@@ -21,6 +21,7 @@ mod input;
 mod message;
 mod motion;
 mod panels;
+mod songlist;
 pub(super) use message::Message;
 
 #[derive(Default)]
@@ -32,6 +33,7 @@ pub(super) struct UiState {
     startup: Option<Instant>,
     button_motion: Option<motion::ButtonMotion>,
     settings_page: arcade_presentation::ui::SettingsPage,
+    audio_apis: Vec<crate::project::AudioApiChoice>,
     focus: Option<input::TextInput>,
     clipboard: Option<arboard::Clipboard>,
     pressed: Option<Action>,
@@ -39,6 +41,7 @@ pub(super) struct UiState {
     chart_clock: bool,
     playback: Transition,
     held: Option<HeldPlayback>,
+    ignore_held_playback: bool,
     scroll_repeat: Option<hotkeys::ScrollRepeat>,
     dropdown: Option<Action>,
     scroll: usize,
@@ -52,6 +55,7 @@ pub(super) struct UiState {
     confirm_group: Option<arcade_chart::TimingGroupId>,
     exit: bool,
     fault_count: Option<usize>,
+    songlist: Option<songlist::SonglistDraft>,
     rebind: Option<u8>,
     held_keys: HashSet<KeyCode>,
 }
@@ -249,7 +253,8 @@ impl ViewportWindow {
             chrome_opacity: 1. - 0.38 * startup * startup,
             chart_loaded: self.chart.document.is_some(),
             project: project.is_some(),
-            playing: self.ui.playback.player,
+            playing: self.chart.is_playing(),
+            full_window: self.ui.playback.player,
             pressed: self.ui.pressed,
             density: self.chart.grid_density,
             clock: if self.ui.chart_clock {
@@ -470,7 +475,7 @@ impl ViewportWindow {
         self.window.set_ime_allowed(false);
     }
 
-    pub(super) fn toggle_ui_playback(&mut self) {
+    fn toggle_ui_playback(&mut self, full_window: bool) {
         if self.chart.document.is_none() {
             self.announce("请先加载谱面".into());
             return;
@@ -480,16 +485,26 @@ impl ViewportWindow {
             self.chart.pause(now);
             self.ui.playback.set(false, now);
             self.ui.held = None;
+            self.ui.ignore_held_playback = true;
         } else {
-            self.close_ui_panel();
+            if full_window {
+                self.close_ui_panel();
+            }
             self.chart.toggle_playback(now);
-            self.chart.editor.select_creation_tool(Tool::Select);
-            self.ui.playback.set(true, now);
+            if full_window {
+                self.chart.editor.select_creation_tool(Tool::Select);
+            }
+            self.ui.playback.set(full_window, now);
         }
         self.window.request_redraw();
     }
 
     fn sync_held_playback(&mut self, rollback: Option<bool>, now: Instant) {
+        if self.ui.ignore_held_playback {
+            // An explicit stop takes priority until the held preview keys are released.
+            self.ui.ignore_held_playback = rollback.is_some();
+            return;
+        }
         match (self.ui.held.as_mut(), rollback) {
             (Some(held), Some(rollback)) => held.rollback = rollback,
             (None, Some(rollback))
@@ -570,9 +585,16 @@ impl ViewportWindow {
         self.ui.scroll = 0;
         self.ui.rebind = None;
         self.ui.fault_count = None;
+        self.ui.songlist = None;
         self.ui.skin_search.clear();
         self.ui.skin_page = 0;
         self.window.set_ime_allowed(false);
+    }
+
+    fn file_dialog(&self, title: &str) -> rfd::FileDialog {
+        rfd::FileDialog::new()
+            .set_parent(self.window.as_ref())
+            .set_title(title)
     }
 
     pub(super) fn take_ui_exit(&mut self) -> bool {
@@ -655,7 +677,7 @@ pub(super) fn cursor_information(
     let height = lines.lines().count() as f32 * 27. + 18.;
     let x = layout.bounds.width
         - if layout.timing_docked {
-            Layout::RAIL + Layout::TIMING + 280.
+            layout.right_rail + Layout::TIMING + 280.
         } else {
             640.
         };

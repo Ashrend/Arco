@@ -1,12 +1,15 @@
 use super::super::{AudioFile, ProjectResult, SkinSounds};
-use super::stretch::Stretch;
+use super::{resample, stretch::Stretch};
 use arcade_playback::{HitSound, OutputTiming, PlaybackRate, SoundCue};
-use rodio::{Decoder, Source, source::UniformSourceIterator};
+use rodio::{Decoder, Source};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::Cursor,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -32,6 +35,27 @@ pub(super) struct Mix {
 const TAP: &[u8] = include_bytes!("../../../../../assets/skins/Arcade-Go/Sound/Tap.wav");
 const ARC: &[u8] = include_bytes!("../../../../../assets/skins/Arcade-Go/Sound/Arc.wav");
 
+type Clip = Arc<[f32]>;
+type ClipKey = (u32, u16, HitSound);
+
+#[derive(Default)]
+pub(super) struct ClipCache(Mutex<HashMap<ClipKey, Clip>>);
+
+impl ClipCache {
+    fn load(&self, sound: HitSound, request: &PlaybackRequest, hz: u32, channels: u16) -> Clip {
+        let key = (hz, channels, sound);
+        if let Some(clip) = self.0.lock().unwrap().get(&key).cloned() {
+            return clip;
+        }
+        let clip = load_sound(&key.2, request, hz, channels).unwrap_or_else(|error| {
+            eprintln!("谱面音效解码失败。{error}");
+            Arc::from([])
+        });
+        self.0.lock().unwrap().insert(key, clip.clone());
+        clip
+    }
+}
+
 struct Voice {
     samples: Arc<[f32]>,
     index: usize,
@@ -46,13 +70,20 @@ pub(super) struct PcmMixer {
     frame: u64,
     end: u64,
     cue: usize,
+    last_hit_ms: [Option<i64>; 2],
     request: PlaybackRequest,
     voices: Vec<Voice>,
-    clips: HashMap<HitSound, Arc<[f32]>>,
+    clips: HashMap<HitSound, (Clip, Option<usize>)>,
 }
 
 impl PcmMixer {
-    pub fn open(request: PlaybackRequest, hz: u32, channels: u16) -> ProjectResult<Self> {
+    pub fn open(
+        request: PlaybackRequest,
+        hz: u32,
+        channels: u16,
+        cache: &ClipCache,
+        stopped: &AtomicBool,
+    ) -> ProjectResult<Self> {
         let mut source = Decoder::try_from(File::open(&request.music.path)?)?;
         let duration = request.music.duration.as_millis() as i64;
         let music: Box<dyn Iterator<Item = f32> + Send> = if request.source_ms >= duration {
@@ -61,9 +92,8 @@ impl PcmMixer {
             if request.source_ms > 0 {
                 source.try_seek(Duration::from_millis(request.source_ms as u64))?;
             }
-            let uniform = UniformSourceIterator::new(source, channels.try_into()?, hz.try_into()?);
             Box::new(Stretch::new(
-                uniform,
+                resample::convert(source, channels, hz),
                 usize::from(channels),
                 hz,
                 request.rate,
@@ -74,6 +104,26 @@ impl PcmMixer {
                 || (!request.include_start && cue.time.0 == request.chart_ms)
         });
         let timing = OutputTiming::new(request.rate, request.source_ms);
+        let mut clips = HashMap::new();
+        let unique: HashSet<_> = request.cues[cue..].iter().map(|cue| &cue.sound).collect();
+        for sound in unique {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let (asset, group) = match sound {
+                HitSound::Arc => (HitSound::Arc, Some(0)),
+                HitSound::Tap => (HitSound::Tap, Some(1)),
+                HitSound::ArcTap => (HitSound::Arc, Some(1)),
+                HitSound::Custom(name) if request.effects.contains_key(name) => {
+                    (sound.clone(), None)
+                }
+                HitSound::Custom(_) => (HitSound::Arc, Some(1)),
+            };
+            clips.insert(
+                sound.clone(),
+                (cache.load(asset, &request, hz, channels), group),
+            );
+        }
         Ok(Self {
             timing,
             first_music_frame: timing.first_music_frame(hz),
@@ -83,9 +133,10 @@ impl PcmMixer {
             hz,
             frame: 0,
             cue,
+            last_hit_ms: [None; 2],
             request,
             voices: Vec::new(),
-            clips: HashMap::new(),
+            clips,
         })
     }
     /// Runs on the decoder thread. Returns whole interleaved frames, bounded by chart end.
@@ -101,17 +152,19 @@ impl PcmMixer {
                 {
                     break;
                 }
-                let sound = cue.sound.clone();
                 self.cue += 1;
-                if !self.clips.contains_key(&sound) {
-                    let clip = self.load_sound(&sound).unwrap_or_else(|error| {
-                        eprintln!("谱面音效解码失败。{error}");
-                        Arc::from([])
-                    });
-                    self.clips.insert(sound.clone(), clip);
-                }
-                let samples = &self.clips[&sound];
-                if !samples.is_empty() {
+                if let Some((samples, group)) = self.clips.get(&cue.sound)
+                    && !samples.is_empty()
+                {
+                    if let Some(group) = group {
+                        // Cues are chronological. Of the last six accepted time keys, only
+                        // the newest can be closest. Seeking starts a fresh mixer and history.
+                        let last = &mut self.last_hit_ms[*group];
+                        if last.is_some_and(|ms| cue.time.0.saturating_sub(ms) <= 9) {
+                            continue;
+                        }
+                        *last = Some(cue.time.0);
+                    }
                     self.voices.push(Voice {
                         samples: samples.clone(),
                         index: 0,
@@ -135,29 +188,30 @@ impl PcmMixer {
         }
         frames * self.channels
     }
-    fn load_sound(&self, sound: &HitSound) -> ProjectResult<Arc<[f32]>> {
-        let (file, fallback) = match sound {
-            HitSound::Tap => (self.request.sounds.tap.as_ref(), TAP),
-            HitSound::Arc => (self.request.sounds.arc.as_ref(), ARC),
-            HitSound::ArcTap(key) => (
-                self.request
-                    .effects
-                    .get(key)
-                    .or(self.request.sounds.arc.as_ref()),
-                ARC,
-            ),
-        };
-        let channels = (self.channels as u16).try_into()?;
-        let hz = self.hz.try_into()?;
-        if let Some(file) = file
-            && let Ok(input) = File::open(&file.path)
+}
+
+fn load_sound(
+    sound: &HitSound,
+    request: &PlaybackRequest,
+    hz: u32,
+    channels: u16,
+) -> ProjectResult<Arc<[f32]>> {
+    let sounds = &request.sounds;
+    let (files, fallback) = match sound {
+        HitSound::Tap => ([sounds.tap.as_ref(), None], TAP),
+        HitSound::Arc | HitSound::ArcTap => ([sounds.arc.as_ref(), None], ARC),
+        HitSound::Custom(key) => ([request.effects.get(key), sounds.arc.as_ref()], ARC),
+    };
+    for file in files.into_iter().flatten() {
+        if let Ok(input) = File::open(&file.path)
             && let Ok(source) = Decoder::try_from(input)
         {
-            return Ok(UniformSourceIterator::new(source, channels, hz).collect());
+            return Ok(resample::convert(source, channels, hz).collect());
         }
-        Ok(
-            UniformSourceIterator::new(Decoder::try_from(Cursor::new(fallback))?, channels, hz)
-                .collect(),
-        )
     }
+    Ok(resample::convert(Decoder::try_from(Cursor::new(fallback))?, channels, hz).collect())
 }
+
+#[cfg(test)]
+#[path = "pcm_checks.rs"]
+mod checks;

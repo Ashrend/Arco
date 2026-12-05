@@ -43,9 +43,8 @@ impl ProjectMedia {
         let (difficulty_audio, audio) = [(true, key.as_str()), (false, "base")]
             .into_iter()
             .find_map(|(specific, key)| {
-                ["ogg", "mp3", "wav"]
-                    .into_iter()
-                    .find_map(|extension| AudioFile::open(root.join(format!("{key}.{extension}"))))
+                audio_paths(root, key)
+                    .find_map(AudioFile::open)
                     .map(|audio| (specific, audio))
             })
             .ok_or_else(|| {
@@ -56,15 +55,7 @@ impl ProjectMedia {
             })?;
         let cover = [key.as_str(), "base"]
             .into_iter()
-            .flat_map(|stem| {
-                [
-                    format!("1080_{stem}.jpg"),
-                    format!("{stem}.jpg"),
-                    format!("1080_{stem}_256.jpg"),
-                    format!("{stem}_256.jpg"),
-                ]
-            })
-            .map(|file| root.join(file))
+            .flat_map(|stem| cover_paths(root, stem))
             .find(|path| load_image(path).is_ok());
         Ok(Self {
             audio,
@@ -95,6 +86,32 @@ impl ProjectMedia {
             }
         }
     }
+}
+
+pub(super) fn difficulty_overrides(root: &Path, difficulty: Difficulty) -> (bool, bool) {
+    let stem = difficulty.index().to_string();
+    (
+        audio_paths(root, &stem).any(|path| path.is_file()),
+        cover_paths(root, &stem)
+            .into_iter()
+            .any(|path| path.is_file()),
+    )
+}
+
+fn audio_paths<'a>(root: &'a Path, stem: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    ["ogg", "mp3", "wav"]
+        .into_iter()
+        .map(move |extension| root.join(format!("{stem}.{extension}")))
+}
+
+fn cover_paths(root: &Path, stem: &str) -> [PathBuf; 4] {
+    [
+        format!("1080_{stem}.jpg"),
+        format!("{stem}.jpg"),
+        format!("1080_{stem}_256.jpg"),
+        format!("{stem}_256.jpg"),
+    ]
+    .map(|file| root.join(file))
 }
 
 pub fn load_image(path: &Path) -> image::ImageResult<image::RgbaImage> {

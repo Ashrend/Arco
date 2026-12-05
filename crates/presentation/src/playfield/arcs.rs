@@ -195,17 +195,13 @@ impl ArcDraw<'_> {
         }
         let origin = world(spec.start_position, -distance);
         let current = shape.at_judgment();
+        let brightness = if judging {
+            flashes.brightness(self.id, 5)
+        } else {
+            1.0
+        };
         let material = Material {
-            color: [
-                1.0,
-                1.0,
-                1.0,
-                if judging {
-                    flashes.opacity(self.id, 5)
-                } else {
-                    1.0
-                },
-            ],
+            color: [brightness, brightness, brightness, 1.0],
             note: (!self.ghost).then_some(NoteHit {
                 id: self.id,
                 parent_arc: None,
@@ -262,8 +258,7 @@ impl ArcDraw<'_> {
                     }
                 };
                 if let Some(point) = head {
-                    let mut color = self.color(spec.start_position[1]);
-                    color[3] *= material.color[3];
+                    let color = tint(self.color(spec.start_position[1]), material.color);
                     let material = Material { color, ..material };
                     let center = [point[0] - origin[0], point[1] - origin[1], point[2]];
                     vertices.head(center, |vertices| {
@@ -276,8 +271,8 @@ impl ArcDraw<'_> {
                     && (!trim || now <= spec.timing)
                 {
                     let [x, y, z] = origin;
-                    let mut color = self.color(spec.start_position[1]);
-                    color[3] *= ((100.0 - distance) / 10.0).min(1.0) * material.color[3];
+                    let mut color = tint(self.color(spec.start_position[1]), material.color);
+                    color[3] *= ((100.0 - distance) / 10.0).min(1.0);
                     vertices.object([x, (y - 0.45) * 0.5, z], |vertices| {
                         Material {
                             color,
@@ -323,8 +318,8 @@ impl ArcDraw<'_> {
         }
         let [low, high] = segment.heights;
         let color_at = |fraction| {
-            let mut color = self.color(low + (high - low) * fraction);
-            color[3] *= fade * material.color[3];
+            let mut color = tint(self.color(low + (high - low) * fraction), material.color);
+            color[3] *= fade;
             color
         };
         let gray = 90.0 / 255.0;
@@ -436,11 +431,18 @@ impl ArcDraw<'_> {
         {
             self.draw_connections(vertices, time, [x, y - 0.5]);
         }
-        if self.group_hidden || !self.preview.note_visible(time, self.no_input) {
+        let age = self.preview.time.0.saturating_sub(time.0);
+        let snap = self.preview.auto_judge && !self.no_input && (1..10).contains(&age);
+        if self.group_hidden || (!snap && !self.preview.note_visible(time, self.no_input)) {
             return;
         }
-        let distance = self.scroll.distance(self.preview.time, time) as f32;
-        if !(-100.0..100.0).contains(&distance) {
+        let distance = if snap {
+            0.0
+        } else {
+            self.scroll.distance(self.preview.time, time) as f32
+        };
+        let alpha = super::ground::approach_opacity(self.preview.time, time);
+        if alpha == 0.0 || !(-100.0..100.0).contains(&distance) {
             return;
         }
         let position = [
@@ -455,7 +457,7 @@ impl ArcDraw<'_> {
                 side: self.side,
                 width,
                 position,
-                alpha: ((100.0 - distance) / 10.0).min(1.0) * if self.ghost { 0.65 } else { 1.0 },
+                alpha: (240.0 / 255.0) * alpha * if self.ghost { 0.65 } else { 1.0 },
                 sfx: self.note.spec.effect.ends_with("_wav"),
                 designant: (self.note.spec.line_type == ArcLineType::Designant)
                     .then_some(self.skin.tap_designant.unwrap_or([1.0, 0.2, 0.4, 0.0])),
@@ -528,8 +530,8 @@ impl ArcDraw<'_> {
                 std::array::from_fn(|axis| low[axis] + (high[axis] - low[axis]) * ratio)
             }
         };
-        color[3] = if self.is_void() {
-            0.85 * (125.0 / 255.0)
+        color[3] = if spec.line_type == ArcLineType::Void {
+            125.0 / 255.0
         } else {
             225.0 / 255.0
         };
@@ -553,6 +555,10 @@ fn draw_start_head(
         [ridge, right, tip],
         [[0., 1.], [1., 0.], [1., 0.]],
     );
+}
+
+fn tint(color: [f32; 4], light: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|axis| color[axis] * light[axis])
 }
 
 fn arc_color(spec: &ArcSpec) -> [f32; 4] {

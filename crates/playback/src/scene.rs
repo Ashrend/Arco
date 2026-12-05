@@ -156,7 +156,7 @@ impl SceneTimeline {
             let fraction = if elapsed <= 0.0 {
                 0.0
             } else {
-                f64::from(progress(elapsed, cue.duration.0 as f64))
+                f64::from(progress(elapsed, cue.duration))
             };
             let ratio = match cue.easing {
                 CameraEase::QuadraticIn => fraction.powi(3),

@@ -211,6 +211,7 @@ pub enum Panel {
     Volume,
     Hotkeys,
     Faults,
+    Songlist,
     Obs,
     Command,
     Exit,
@@ -267,11 +268,44 @@ pub enum TextField {
     SkinSearch,
     MusicVolume,
     EffectVolume,
+    AudioDeviceBuffer,
+    AudioInputBuffer,
+    Songlist(SonglistField),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SonglistPage {
+    #[default]
+    Song,
+    Resources,
+    Titles,
+    Difficulties,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SonglistField {
+    Id,
+    Index,
+    Pack,
+    Purchase,
+    Bpm,
+    Version,
+    Side,
+    Background,
+    InverseBackground,
+    PreviewStart,
+    PreviewEnd,
+    Date,
+    Title(u8),
+    Rating(u8),
+    ChartDesigner(u8),
+    JacketDesigner(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Play,
+    PlayInPlayer,
     Open,
     Folder,
     Undo,
@@ -328,6 +362,10 @@ pub enum Action {
     MessageScroll,
     ToggleFullscreen,
     ToggleSync,
+    ToggleForceAudioSync,
+    ToggleAutoAudioLatency,
+    AudioApi,
+    SelectAudioApi(u8),
     Resolution,
     Fps,
     SelectResolution(u8),
@@ -353,6 +391,11 @@ pub enum Action {
     ObsDisconnect,
     ObsStop,
     FaultCheck,
+    SonglistPage(SonglistPage),
+    SonglistDifficulty(u8),
+    SonglistInscribed,
+    SaveSonglistSettings,
+    ExportSonglist,
     Hotkey(u8),
     HotkeyScroll,
     ResetHotkeys,

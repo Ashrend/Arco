@@ -23,6 +23,28 @@ impl Appearance {
     }
 }
 
+/// Zero requests the automatic size. Both sizes are in PCM frames, across all channels.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct AudioOutputSettings {
+    pub api: Option<String>,
+    pub driver: Option<String>,
+    pub device_frames: u32,
+    pub input_frames: u32,
+}
+
+impl AudioOutputSettings {
+    pub const FRAME_RANGE: std::ops::RangeInclusive<u32> = 32..=16_384;
+
+    pub fn api_label(&self) -> String {
+        match (&self.api, &self.driver) {
+            (Some(api), Some(driver)) => format!("{api} · {driver}"),
+            (Some(api), None) => api.clone(),
+            (None, _) => "系统默认".into(),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
@@ -42,6 +64,9 @@ pub struct Preferences {
     pub velocity: u32,
     pub undo_buffer_size: usize,
     pub playback_sync: bool,
+    pub force_audio_sync: bool,
+    pub auto_audio_latency: bool,
+    pub audio_output: AudioOutputSettings,
     pub auto: bool,
     pub global_audio_offset: i32,
     pub chart_sort_mode: u8,
@@ -77,6 +102,9 @@ impl Default for Preferences {
             velocity: 30,
             undo_buffer_size: 200,
             playback_sync: false,
+            force_audio_sync: false,
+            auto_audio_latency: true,
+            audio_output: AudioOutputSettings::default(),
             auto: false,
             global_audio_offset: 0,
             chart_sort_mode: 0,
@@ -107,6 +135,17 @@ impl Preferences {
         settings.velocity = settings.velocity.clamp(30, 195);
         settings.music_volume = settings.music_volume.min(100);
         settings.effect_volume = settings.effect_volume.min(100);
+        for frames in [
+            &mut settings.audio_output.device_frames,
+            &mut settings.audio_output.input_frames,
+        ] {
+            if *frames != 0 {
+                *frames = (*frames).clamp(
+                    *AudioOutputSettings::FRAME_RANGE.start(),
+                    *AudioOutputSettings::FRAME_RANGE.end(),
+                );
+            }
+        }
         if parse_resolution(&settings.screen_resolution).is_none() {
             settings.screen_resolution = Self::default().screen_resolution;
         }

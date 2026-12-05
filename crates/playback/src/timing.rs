@@ -367,7 +367,13 @@ impl ScrollMap {
             });
         }
         for (index, point) in self.points.iter().enumerate() {
-            if point.bpm == 0.0 || point.beats_per_line == 0.0 {
+            if point.beats_per_line <= 0.0 {
+                if index == 0 && point.time == ChartTimeMs(0) {
+                    add(point.time);
+                }
+                continue;
+            }
+            if point.bpm == 0.0 {
                 add(point.time);
                 continue;
             }

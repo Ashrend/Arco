@@ -1,8 +1,8 @@
 use super::{
-    TrackStyle, Vertex,
+    GuideAxis, TrackStyle, Vertex,
     arcs::world,
     camera::Ray,
-    mesh::{Material, strip},
+    mesh::{MINIMUM_HALF_PIXELS, Material, strip},
 };
 
 pub(super) const X_GRID: [f32; 9] = [-0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
@@ -59,22 +59,26 @@ impl Wall<'_> {
             for &x in self.positions[0] {
                 let [x, _, _] = world([x, 0.0], z);
                 if x.abs() <= edge {
-                    Material::solid([1.0, 0.81, 0.0, 0.70]).wall(
+                    Material::solid([1.0, 0.81, 0.0, 0.70]).wall_guide(
                         vertices,
                         strip(x, 0.016),
                         [0.0, height],
                         z + 0.007,
+                        GuideAxis::WallLane,
+                        MINIMUM_HALF_PIXELS,
                     );
                 }
             }
             for &y in self.positions[1] {
                 let [_, y, _] = world([0.0, y], z);
                 if y <= height {
-                    Material::solid([1.0, 0.70, 0.0, 0.70]).wall(
+                    Material::solid([1.0, 0.70, 0.0, 0.70]).wall_guide(
                         vertices,
                         [-edge, edge],
                         strip(y, 0.016),
                         z + 0.007,
+                        GuideAxis::WallBeat,
+                        MINIMUM_HALF_PIXELS,
                     );
                 }
             }
@@ -82,8 +86,22 @@ impl Wall<'_> {
         if let Some(hit) = cursor {
             let [x, y, _] = hit.position;
             let material = Material::solid([0.13, 0.75, 0.92, 1.0]);
-            material.wall(vertices, [-edge, edge], strip(y, 0.021), z + 0.014);
-            material.wall(vertices, strip(x, 0.023), [0.0, height], z + 0.014);
+            material.wall_guide(
+                vertices,
+                [-edge, edge],
+                strip(y, 0.021),
+                z + 0.014,
+                GuideAxis::WallBeat,
+                MINIMUM_HALF_PIXELS,
+            );
+            material.wall_guide(
+                vertices,
+                strip(x, 0.023),
+                [0.0, height],
+                z + 0.014,
+                GuideAxis::WallLane,
+                MINIMUM_HALF_PIXELS,
+            );
         }
     }
 

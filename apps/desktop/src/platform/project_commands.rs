@@ -1,7 +1,8 @@
 use std::{io, path::PathBuf, str::FromStr};
 
 use crate::project::{
-    Preferences, ProjectResult, SnapshotKind, parse_resolution, resolve_background,
+    AudioOutputSettings, Preferences, ProjectResult, SnapshotKind, audio_api_choices,
+    available_audio_apis, parse_resolution, resolve_background,
 };
 
 use super::{ViewportWindow, system::open_path};
@@ -73,8 +74,25 @@ impl ViewportWindow {
             command if command.starts_with("obs-") => {
                 self.obs.command(command, value, &mut self.chart)
             }
-            "resolution" | "fullscreen" | "fps" | "velocity" | "undo" | "sync" | "auto"
-            | "global-offset" | "sort" | "skin" | "side" | "note" | "theme" | "background"
+            "resolution"
+            | "fullscreen"
+            | "fps"
+            | "velocity"
+            | "undo"
+            | "sync"
+            | "auto"
+            | "audio-api"
+            | "audio-device-buffer"
+            | "audio-input-buffer"
+            | "force-audio-sync"
+            | "auto-audio-latency"
+            | "global-offset"
+            | "sort"
+            | "skin"
+            | "side"
+            | "note"
+            | "theme"
+            | "background"
             | "skin-background" => self.edit_preference(name, value),
             _ => Err(invalid("工程命令见 README 的 PROJECT 操作表")),
         }
@@ -168,6 +186,33 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         "velocity" => settings.velocity = parse::<u32>(value)?.clamp(30, 195),
         "undo" => settings.undo_buffer_size = parse(value)?,
         "sync" => settings.playback_sync = toggle(value)?,
+        "force-audio-sync" => settings.force_audio_sync = toggle(value)?,
+        "auto-audio-latency" => settings.auto_audio_latency = toggle(value)?,
+        "audio-api" => {
+            let (name, driver) = value
+                .split_once('/')
+                .map_or((value, None), |(api, driver)| (api, Some(driver)));
+            settings.audio_output.api = optional(name)
+                .map(|name| {
+                    available_audio_apis()
+                        .into_iter()
+                        .find(|api| api.eq_ignore_ascii_case(name))
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("该音频 API 当前不可用"))
+                })
+                .transpose()?;
+            if let Some(driver) = driver
+                && (settings.audio_output.api.as_deref() != Some("ASIO")
+                    || !audio_api_choices()
+                        .iter()
+                        .any(|choice| choice.driver.as_deref() == Some(driver)))
+            {
+                return Err(invalid("该 ASIO 驱动当前不可用"));
+            }
+            settings.audio_output.driver = driver.map(str::to_owned);
+        }
+        "audio-device-buffer" => settings.audio_output.device_frames = audio_frames(value)?,
+        "audio-input-buffer" => settings.audio_output.input_frames = audio_frames(value)?,
         "auto" => settings.auto = toggle(value)?,
         "global-offset" => settings.global_audio_offset = parse(value)?,
         "sort" => {
@@ -214,6 +259,18 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         name,
         "skin" | "side" | "note" | "theme" | "skin-background" | "background"
     ))
+}
+
+fn audio_frames(value: &str) -> ProjectResult<u32> {
+    if matches!(value, "" | "auto" | "自动") {
+        return Ok(0);
+    }
+    let frames = parse::<u32>(value)?;
+    if frames == 0 || AudioOutputSettings::FRAME_RANGE.contains(&frames) {
+        Ok(frames)
+    } else {
+        Err(invalid("音频缓冲须为 0（自动）或 32–16384 帧"))
+    }
 }
 
 pub(super) fn split(value: &str) -> (&str, &str) {

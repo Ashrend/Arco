@@ -253,8 +253,8 @@ impl Editor {
     pub fn mirror_selection(&mut self) -> Result<(), EditError> {
         self.require_idle()?;
         self.edit_selected_notes(|kind| match kind {
-            EventKind::Tap(note) => note.lane = 5 - note.lane.min(5),
-            EventKind::Hold(note) => note.lane = 5 - note.lane.min(5),
+            EventKind::Tap(note) => note.lane = note.lane.mirrored(),
+            EventKind::Hold(note) => note.lane = note.lane.mirrored(),
             EventKind::Arc(note) => {
                 note.spec.start_position[0] = 1.0 - note.spec.start_position[0];
                 note.spec.end_position[0] = 1.0 - note.spec.end_position[0];

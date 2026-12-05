@@ -72,6 +72,7 @@ const SPRITES: &[(Texture, &[u8])] = &[
         png!("Note/ArcTap/ArcTapDark.png"),
     ),
     (Texture::ArcTapShadow, png!("Note/ArcTapShadow.png")),
+    (Texture::Flick, png!("Note/Flick.png")),
     (Texture::ArcCap, png!("Note/ArcCap.png")),
     (Texture::HeightIndicator, png!("Note/HeightIndicator.png")),
     (
@@ -140,6 +141,14 @@ impl Skin {
             rgba: vec![255; 4],
         };
         bindings.insert(Texture::Solid, white.upload(device, queue, layout, &clamp));
+        let limit = device.limits().max_texture_dimension_2d;
+        let gameplay_image = |texture| {
+            assets
+                .and_then(|assets| assets.gameplay_texture(texture))
+                .and_then(|path| SkinImage::open(&path, limit))
+        };
+        let bar = gameplay_image(Texture::Bar).unwrap_or(white);
+        bindings.insert(Texture::Bar, bar.upload(device, queue, layout, &clamp));
         let mut background_aspect = None;
         let default_cover =
             include_bytes!("../../../../assets/skins/Arcade-Go/UI/UnknownCover.png");
@@ -164,7 +173,13 @@ impl Skin {
             {
                 background_aspect = Some(image.width as f32 / image.height as f32);
             }
+            let native_image = override_image
+                .is_none()
+                .then(|| gameplay_image(texture))
+                .flatten();
+            let use_source_alpha = native_image.is_some();
             let mut image = override_image
+                .or(native_image)
                 .map_or_else(|| SkinImage::decode(bytes), Ok)
                 .map_err(|error| {
                     io::Error::new(
@@ -173,10 +188,12 @@ impl Skin {
                     )
                 })?;
             // These Unity shaders read the texture's RGB and supply alpha from note state.
-            if matches!(
-                texture,
-                Texture::Hold(..) | Texture::ArcTap(_) | Texture::SfxArcTap(..)
-            ) {
+            if !use_source_alpha
+                && matches!(
+                    texture,
+                    Texture::Hold(..) | Texture::ArcTap(_) | Texture::SfxArcTap(..)
+                )
+            {
                 for pixel in image.rgba.chunks_exact_mut(4) {
                     pixel[3] = 255;
                 }
