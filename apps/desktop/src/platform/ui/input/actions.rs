@@ -417,11 +417,17 @@ impl ViewportWindow {
                     .as_ref()
                     .map_or(self.preferences.mcp_port, |b| b.port());
                 let endpoint = format!("http://127.0.0.1:{port}/mcp");
-                let mut clipboard = arboard::Clipboard::new()
-                    .map_err(|e| invalid(&format!("无法访问剪贴板: {e}")))?;
-                clipboard
-                    .set_text(endpoint.clone())
-                    .map_err(|e| invalid(&format!("复制失败: {e}")))?;
+                if self.ui.clipboard.is_none() {
+                    self.ui.clipboard = Some(
+                        arboard::Clipboard::new()
+                            .map_err(|e| invalid(&format!("无法访问剪贴板: {e}")))?,
+                    );
+                }
+                if let Some(clipboard) = self.ui.clipboard.as_mut() {
+                    clipboard
+                        .set_text(endpoint.clone())
+                        .map_err(|e| invalid(&format!("复制失败: {e}")))?;
+                }
                 self.announce(format!("已复制 MCP 地址 · {endpoint}"));
             }
             Action::AgentMode(idx) => {

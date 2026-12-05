@@ -99,7 +99,7 @@ struct ViewportWindow {
     radial_menu: RadialMenuModel,
     scripts: ScriptHost,
     agent_mode: AgentPermissionMode,
-    event_proxy: EventLoopProxy<McpUserEvent>,
+    event_proxy: Option<EventLoopProxy<McpUserEvent>>,
     mcp_bridge: Option<LiveMcpBridge>,
     modifiers: ModifiersState,
     show_wall: bool,
@@ -344,14 +344,29 @@ impl ViewportWindow {
         event_proxy: EventLoopProxy<McpUserEvent>,
         mcp_port: Option<u16>,
     ) -> Result<Self, Box<dyn Error>> {
-        Self::open_in(event_loop, path, config_directory(), event_proxy, mcp_port)
+        Self::open_with_mcp(
+            event_loop,
+            path,
+            config_directory(),
+            Some(event_proxy),
+            mcp_port,
+        )
     }
 
+    #[allow(dead_code)]
     fn open_in(
         event_loop: &ActiveEventLoop,
         path: Option<PathBuf>,
         configuration: PathBuf,
-        event_proxy: EventLoopProxy<McpUserEvent>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::open_with_mcp(event_loop, path, configuration, None, None)
+    }
+
+    fn open_with_mcp(
+        event_loop: &ActiveEventLoop,
+        path: Option<PathBuf>,
+        configuration: PathBuf,
+        event_proxy: Option<EventLoopProxy<McpUserEvent>>,
         mcp_port: Option<u16>,
     ) -> Result<Self, Box<dyn Error>> {
         let preferences_path = configuration.join("Preferences.json");
@@ -422,8 +437,8 @@ impl ViewportWindow {
                 .mcp_auto_start
                 .then_some(viewport.preferences.mcp_port)
         });
-        if let Some(port) = startup_mcp_port {
-            match LiveMcpBridge::start(port, viewport.event_proxy.clone()) {
+        if let (Some(port), Some(proxy)) = (startup_mcp_port, viewport.event_proxy.clone()) {
+            match LiveMcpBridge::start(port, proxy) {
                 Ok(bridge) => {
                     let msg = format!("实时 MCP 服务已启动 · {}", bridge.endpoint());
                     viewport.write_runtime_log(&msg);
@@ -707,7 +722,11 @@ impl ViewportWindow {
             ));
         }
         let port = port.unwrap_or(self.preferences.mcp_port);
-        let bridge = LiveMcpBridge::start(port, self.event_proxy.clone())?;
+        let proxy = self
+            .event_proxy
+            .clone()
+            .ok_or("当前无事件循环代理，无法启动实时 MCP 服务")?;
+        let bridge = LiveMcpBridge::start(port, proxy)?;
         let endpoint = bridge.endpoint();
         self.mcp_bridge = Some(bridge);
         Ok(format!(
