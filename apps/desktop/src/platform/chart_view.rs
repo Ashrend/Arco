@@ -402,7 +402,7 @@ impl ChartView {
     }
 
     pub fn start_recording_preview(&mut self, now: Instant) {
-        self.editor.cancel();
+        self.editor.cancel_interaction();
         self.transport
             .seek(ChartTimeMs(-3000 - self.source_offset()), now);
         self.transport.play(now);
@@ -420,7 +420,7 @@ impl ChartView {
             self.transport.pause();
             self.audio.stop();
         } else {
-            self.editor.cancel();
+            self.editor.cancel_interaction();
             if self.time() >= self.timeline.end() {
                 self.transport.seek(self.start_time(), at);
             }

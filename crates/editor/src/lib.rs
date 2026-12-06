@@ -477,7 +477,8 @@ impl Editor {
         };
     }
 
-    pub fn cancel(&mut self) -> bool {
+    /// Cancels only active pointer/keyboard editing interactions, preserving any staged MCP proposal.
+    pub fn cancel_interaction(&mut self) -> bool {
         self.ghost = None;
         self.range_anchor = None;
         if self.prompt.take().is_some() {
@@ -493,8 +494,15 @@ impl Editor {
                 true
             }
             Some(_) => true,
-            None => self.engine.reject_proposal(),
+            None => false,
         }
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        if self.cancel_interaction() {
+            return true;
+        }
+        self.engine.reject_proposal()
     }
 
     pub fn end_range_selection(&mut self) {

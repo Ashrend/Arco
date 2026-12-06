@@ -607,7 +607,10 @@ impl ViewportWindow {
         }
         self.ui.menu.is_some()
             || self.ui.panel.is_some_and(|panel| {
-                !matches!(panel, Panel::Properties | Panel::Timing | Panel::Groups)
+                !matches!(
+                    panel,
+                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                )
             })
     }
 
