@@ -39,12 +39,18 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct GroundStyle {
+    pub side: SkinSide,
+    pub camera: CameraMode,
+    pub hold_opacity: f32,
+}
+
 pub(super) fn draw_notes(
     vertices: &mut Vec<Vertex>,
     foreground: &mut Vec<Vertex>,
     preview: &Preview<'_>,
-    side: SkinSide,
-    camera: CameraMode,
+    style: GroundStyle,
     scene: &SceneFrame,
     flashes: &mut LongFlashes,
 ) {
@@ -53,9 +59,10 @@ pub(super) fn draw_notes(
         foreground,
     };
     let style = Style {
-        side,
-        camera,
+        side: style.side,
+        camera: style.camera,
         is_draft: false,
+        hold_opacity: style.hold_opacity,
     };
     draw_group(
         &mut layers,
@@ -119,6 +126,7 @@ struct Style {
     side: SkinSide,
     camera: CameraMode,
     is_draft: bool,
+    hold_opacity: f32,
 }
 
 fn draw_group(
@@ -128,6 +136,7 @@ fn draw_group(
         side,
         camera,
         is_draft,
+        hold_opacity,
     }: Style,
     group: Option<TimingGroupId>,
     events: &[Event],
@@ -203,8 +212,9 @@ fn draw_group(
                     } else {
                         1.0
                     };
-                    let alpha =
-                        approach_opacity(now, note.timing) * if is_draft { 0.65 } else { 1.0 };
+                    let alpha = approach_opacity(now, note.timing)
+                        * hold_opacity
+                        * if is_draft { 0.65 } else { 1.0 };
                     if alpha == 0.0 {
                         continue;
                     }

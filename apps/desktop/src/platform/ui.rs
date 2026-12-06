@@ -70,6 +70,8 @@ pub(super) struct UiState {
     rebind: Option<u8>,
     held_keys: HashSet<KeyCode>,
     last_combo: u64,
+    /// The last combo above 0, which is what the label keeps showing through a break.
+    last_nonzero_combo: u64,
     combo_pulsed: Option<Instant>,
 }
 
@@ -313,6 +315,7 @@ impl ViewportWindow {
             progress,
             score: score.points,
             combo: score.combo,
+            combo_break_from: self.ui.last_nonzero_combo,
             combo_pulse,
             combo_color: self.combo_color,
             rate: self.chart.rate(),
@@ -358,7 +361,8 @@ impl ViewportWindow {
         self.draw_ui_panels(&mut frame, layout);
         if let Some(shutter) = &self.ui.shutter {
             let amount = shutter.amount(Instant::now());
-            let scale = layout.bounds.width / 1286.6666;
+            // Arcaea 7.0.260c (§1.11): SHUTTER_SCALE_DIV = 1280.0.
+            let scale = layout.bounds.width / 1280.0;
             let [left, right] = [1216. * scale, 425. * scale];
             let height = (965_f32 * scale).max(layout.bounds.height);
             frame.image(
@@ -436,6 +440,9 @@ impl ViewportWindow {
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
         let combo = self.chart.score().combo;
+        if combo > 0 {
+            self.ui.last_nonzero_combo = combo;
+        }
         if combo > self.ui.last_combo && self.chart.is_playing() && combo >= 2 {
             self.ui.combo_pulsed = Some(now);
         } else if combo < self.ui.last_combo || combo < 2 {

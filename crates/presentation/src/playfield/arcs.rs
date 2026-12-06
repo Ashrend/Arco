@@ -289,6 +289,8 @@ impl ArcDraw<'_> {
                     });
                 }
                 if has_head && now <= spec.timing {
+                    let cap_alpha = 1.0 - distance.abs() / 100.0;
+                    let cap_scale = 0.35 + 0.005 * distance.abs();
                     self.draw_cap(
                         vertices,
                         [origin[0], origin[1], 0.0],
@@ -297,9 +299,19 @@ impl ArcDraw<'_> {
                         } else {
                             Texture::ArcCap
                         },
-                        1.0 - distance.abs() / 100.0,
-                        0.35 + 0.005 * distance.abs(),
+                        cap_alpha,
+                        cap_scale,
                     );
+                    if distance >= 0.0 {
+                        // Arcaea 7.0.260c (§7.10): approach_arrow centered on arc_cap at 1.5x scale.
+                        self.draw_cap(
+                            vertices,
+                            [origin[0], origin[1], 0.0],
+                            Texture::ApproachArrow,
+                            cap_alpha * 0.85,
+                            cap_scale * 1.5,
+                        );
+                    }
                 }
             }
         }
@@ -392,9 +404,15 @@ impl ArcDraw<'_> {
         scale: f32,
     ) {
         let size = 1.28 * scale;
+        let color = if self.note.spec.line_type == ArcLineType::Designant {
+            // Arcaea 7.0.260c (§7.10): seg_type 2 tints arc_cap with (240, 41, 97).
+            [240.0 / 255.0, 41.0 / 255.0, 97.0 / 255.0, alpha]
+        } else {
+            [1.0, 1.0, 1.0, alpha]
+        };
         vertices.object([x, y, z], |vertices| {
             Material {
-                color: [1.0, 1.0, 1.0, alpha],
+                color,
                 ..Material::sprite(texture)
             }
             .wall(vertices, strip(x, size), strip(y, size), z);
@@ -511,6 +529,15 @@ impl ArcDraw<'_> {
         }
     }
 
+    /// The trace's rendered color, from `FUN_01175160` and `FUN_00aa984c`.
+    ///
+    /// Segment type 0 (an ordinary arc body) takes the dynamic path: the MeshSprite
+    /// color is `start + brightness * (end - start)` with
+    /// `brightness = 1 - min(|Y| / 550, 1)`, where `Y` is the segment's world height.
+    /// The arc center sits at `Y = 550`, so the brightness is 0 there and the trace
+    /// shows `start` unchanged. Runtime sampling of 1475 segments only ever observed
+    /// the start colors. Segment types 1 and 2 skip the interpolation and take
+    /// `start` as a fixed color, which is why `param_1 & 1` is `seg_type != 0`.
     fn color(&self, height: f32) -> [f32; 4] {
         let spec = &self.note.spec;
         let default = arc_color(spec);
@@ -526,10 +553,12 @@ impl ArcDraw<'_> {
                 } else {
                     3
                 };
-                let low = self.skin.arc_low[index].unwrap_or(default);
-                let high = self.skin.arc_high[index].unwrap_or(low);
-                let ratio = height.abs().min(1.0);
-                std::array::from_fn(|axis| low[axis] + (high[axis] - low[axis]) * ratio)
+                let start = self.skin.arc_start[index].unwrap_or(default);
+                let end = self.skin.arc_end[index].unwrap_or(start);
+                // `Y = h * 450 + 100` in native units, which is `h * 4.5 + 1.0` here.
+                let world_y = height * 4.5 + 1.0;
+                let brightness = 1.0 - (world_y.abs() / ARC_Y).min(1.0);
+                std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * brightness)
             }
         };
         color[3] = if spec.line_type == ArcLineType::Void {
@@ -540,6 +569,9 @@ impl ArcDraw<'_> {
         color
     }
 }
+
+/// `DAT_01ce02f8`: the world height that drives the trace's brightness falloff.
+const ARC_Y: f32 = 5.5;
 
 fn draw_start_head(
     vertices: &mut Vec<Vertex>,
@@ -563,10 +595,14 @@ fn tint(color: [f32; 4], light: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|axis| color[axis] * light[axis])
 }
 
+/// `FUN_00aa984c`'s color table. These are the `startColor` values, which is also what
+/// a segment renders as whenever its brightness lands on 0.
 fn arc_color(spec: &ArcSpec) -> [f32; 4] {
     match spec.line_type {
-        ArcLineType::Void => [0.5333, 0.4667, 0.6667, 0.4167],
-        ArcLineType::Designant => [1.0, 0.2, 0.4, 0.88],
+        // Segment type 1, "other": (145, 120, 170).
+        ArcLineType::Void => [145.0 / 255.0, 120.0 / 255.0, 170.0 / 255.0, 0.4167],
+        // Segment type 2: (240, 41, 97).
+        ArcLineType::Designant => [240.0 / 255.0, 41.0 / 255.0, 97.0 / 255.0, 0.88],
         ArcLineType::Normal => match spec.color {
             0 => [0.047, 0.8314, 0.8314, 0.8824],
             1 => [1.0, 0.5882, 0.8627, 0.8824],

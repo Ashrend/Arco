@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind, GroundLane, TimingGroupId};
 
 pub use scene::{CameraFrame, SceneFrame};
-pub use score::Score;
+pub use score::{JudgmentKind, Score, calc_official_score, hp_damage, judge_window};
 pub use timing::{BeatLine, ScrollMap, Step};
 
 pub struct Timeline {
@@ -132,6 +132,11 @@ impl Timeline {
 
     pub fn score_at(&self, time: ChartTimeMs) -> Score {
         self.judge.at(time)
+    }
+
+    /// Recollection Rate (0..=100) at `time` under AUTO preview.
+    pub fn recollection_at(&self, time: ChartTimeMs) -> f32 {
+        self.judge.at(time).recollection_rate(self.judge.total())
     }
 
     /// Total scoring points, including each eligible long-note judgment.

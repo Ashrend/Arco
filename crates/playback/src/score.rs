@@ -8,6 +8,112 @@ pub struct Score {
     pub combo: u64,
 }
 
+/// Official judgment tier from Arcaea 7.0.260c (`FUN_00a48a60`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JudgmentKind {
+    ShinyPure,
+    Pure,
+    Far,
+    Lost,
+}
+
+/// Classifies timing error in milliseconds against official windows (<26 / <51 / <=100 / <121).
+pub fn judge_window(diff_ms: i64) -> Option<JudgmentKind> {
+    let abs = diff_ms.unsigned_abs();
+    if abs < 26 {
+        Some(JudgmentKind::ShinyPure)
+    } else if abs < 51 {
+        Some(JudgmentKind::Pure)
+    } else if abs <= 100 {
+        Some(JudgmentKind::Far)
+    } else if abs < 121 {
+        Some(JudgmentKind::Lost)
+    } else {
+        None
+    }
+}
+
+/// Official score formula (`FUN_00fa8df8`): `min(floor((pure*10 + far*5) * 1e6 / total), cap) + shiny`.
+pub fn calc_official_score(pure: u64, far: u64, total_notes: u64, shiny_pure: u64) -> u64 {
+    if total_notes == 0 {
+        return 0;
+    }
+    let scaled = ((pure * 10 + far * 5) as f64 * 1_000_000.0 / total_notes as f64).floor() as u64;
+    scaled.min(10_000_000).saturating_add(shiny_pure)
+}
+
+/// Official HP loss per missed note (`FUN_008b174c`), including the 30 HP soft floor and long-note halving.
+pub fn hp_damage(
+    rule_id: u32,
+    is_long_note: bool,
+    current_hp: f32,
+    flag_b8: bool,
+    flag_b9: bool,
+    rule6_x: f32,
+) -> f32 {
+    let uses_soft_floor = matches!(rule_id, 2 | 7 | 9) || (rule_id == 10 && flag_b9);
+    let mut base = match rule_id {
+        1 => 0.6,
+        2 | 9 => {
+            if current_hp <= 30.0 {
+                2.5
+            } else {
+                4.5
+            }
+        }
+        5 => {
+            if flag_b8 {
+                4.5
+            } else {
+                0.6
+            }
+        }
+        6 => 9.0 - 6.5 * rule6_x,
+        7 => {
+            if current_hp <= 30.0 {
+                2.5
+            } else {
+                5.0
+            }
+        }
+        8 => 10.0,
+        10 if flag_b9 => 4.5,
+        11..=14 => 4.5,
+        _ => 1.0,
+    };
+    if is_long_note && rule_id != 7 {
+        base *= 0.5;
+    }
+    if rule_id == 7 {
+        base *= 2.0;
+    }
+    if uses_soft_floor && current_hp > 30.0 && current_hp - base < 30.0 {
+        let above = current_hp - 30.0;
+        let below = (base - above) * 0.5;
+        above + below
+    } else {
+        base
+    }
+}
+
+impl Score {
+    /// Recollection Rate (0..=100) for AUTO preview, following Arcaea's Normal gauge curve.
+    pub fn recollection_rate(self, total_notes: u64) -> f32 {
+        if total_notes == 0 || self.combo == 0 {
+            return 0.0;
+        }
+        let total = total_notes as f64;
+        let gain_per_note = if total < 400.0 {
+            80.0 / total + 0.2
+        } else if total < 600.0 {
+            32.0 / total + 0.2
+        } else {
+            96.0 / total + 0.08
+        };
+        (self.combo as f64 * gain_per_note).clamp(0.0, 100.0) as f32
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct JudgeTimeline {
     points: Vec<ChartTimeMs>,

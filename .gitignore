@@ -6,6 +6,8 @@
 !/LICENSE
 !/packaging/
 !/packaging/windows.ps1
+!/packaging/linux.sh
+!/packaging/skin.sh
 
 !/apps/
 !/apps/desktop/

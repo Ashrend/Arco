@@ -10,7 +10,7 @@ use super::{
     Preview, Texture, Vertex,
     arcs::{judgment_point, world},
     camera::Camera,
-    mesh::Material,
+    mesh::{Material, strip},
     track::lane_center,
 };
 
@@ -18,7 +18,13 @@ use super::{
 pub(super) struct JudgmentEffects {
     previous: Option<(ChartTimeMs, ChartTimeMs)>,
     hits: Vec<Hit>,
+    lane_hits: Vec<LaneHit>,
     emitters: HashMap<Emitter, EmitterState>,
+}
+
+struct LaneHit {
+    started: Instant,
+    lane: GroundLane,
 }
 
 struct Hit {
@@ -41,7 +47,101 @@ struct EmitterState {
 
 impl JudgmentEffects {
     pub fn is_animating(&self) -> bool {
-        !self.hits.is_empty() || !self.emitters.is_empty()
+        !self.hits.is_empty() || !self.lane_hits.is_empty() || !self.emitters.is_empty()
+    }
+
+    /// TrackBase::flashLane (§6.4): draws luminous vertical lane flashes on ground Tap hits & active Holds.
+    pub fn draw_lane_flashes(
+        &mut self,
+        vertices: &mut Vec<Vertex>,
+        preview: &Preview<'_>,
+        scene: &SceneFrame,
+        frame_time: Option<Instant>,
+    ) {
+        const FLASH_MS: f32 = 165.0;
+        const LANE_HALF_WIDTH: f32 = 2.125;
+        const BEAM_DEPTH: f32 = -26.0;
+        if !preview.auto_judge {
+            return;
+        }
+        let chart_time = preview.time;
+        let hit_start = preview.play_start.map(|start| {
+            if let Some((run, last)) = self.previous
+                && frame_time.is_some()
+                && start == run
+                && last <= chart_time
+            {
+                return last;
+            }
+            start
+        });
+
+        let mut active_lanes: Vec<(GroundLane, f32)> = Vec::new();
+        for (location, event) in preview.chart.entries() {
+            if location.group.is_some_and(|id| scene.is_group_hidden(id)) {
+                continue;
+            }
+            let no_input = location
+                .group
+                .and_then(|id| preview.chart.timing_group(id))
+                .is_some_and(|group| group.attributes.no_input());
+            if no_input {
+                continue;
+            }
+            match &event.kind {
+                EventKind::Tap(note) if note.lane.is_valid() => {
+                    let age = chart_time.0.saturating_sub(note.timing.0);
+                    if hit_start.is_none_or(|start| note.timing < start) || age <= 0 {
+                        continue;
+                    }
+                    if let Some(started) = frame_time {
+                        if age <= 150 {
+                            self.lane_hits.push(LaneHit {
+                                started,
+                                lane: note.lane,
+                            });
+                        }
+                    } else if (age as f32) < FLASH_MS {
+                        let t = 1.0 - (age as f32 / FLASH_MS);
+                        active_lanes.push((note.lane, (t * t) * 0.72));
+                    }
+                }
+                EventKind::Hold(note)
+                    if note.lane.is_valid()
+                        && note.timing <= chart_time
+                        && note.end_timing >= chart_time =>
+                {
+                    active_lanes.push((note.lane, 0.58));
+                }
+                _ => {}
+            }
+        }
+        if let Some(now) = frame_time {
+            self.lane_hits.retain(|hit| {
+                let ms = now.saturating_duration_since(hit.started).as_secs_f32() * 1000.0;
+                if ms >= FLASH_MS {
+                    return false;
+                }
+                let t = 1.0 - (ms / FLASH_MS);
+                active_lanes.push((hit.lane, (t * t) * 0.72));
+                true
+            });
+        }
+        for (lane, alpha) in active_lanes {
+            if alpha <= 0.01 {
+                continue;
+            }
+            Material {
+                color: [1.0, 1.0, 1.0, alpha],
+                ..Material::sprite(Texture::LaneHit)
+            }
+            .floor(
+                vertices,
+                strip(lane_center(lane), LANE_HALF_WIDTH),
+                [BEAM_DEPTH, 0.0],
+                0.022,
+            );
+        }
     }
 
     pub fn draw(

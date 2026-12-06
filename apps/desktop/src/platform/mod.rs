@@ -1001,6 +1001,10 @@ impl ViewportWindow {
         let mut ui = self.ui_frame(&layout);
         let pointer = self.playfield_pointer(&layout, &ui);
         self.playfield.track.phase = self.chart.track_phase();
+        // Editor viewport keeps the upstream Arcade-Plus track angle; fullscreen
+        // playback switches to the Arcaea native rig. `layout.player` is already the
+        // animated 0..1 for that transition, so the track blends instead of popping.
+        self.playfield.camera_rig_mix = layout.player;
         let playing = self.chart.is_playing();
         let player_mode = self.is_player_mode();
         self.configure_edit_cursor();

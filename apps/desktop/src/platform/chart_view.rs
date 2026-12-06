@@ -370,6 +370,7 @@ impl ChartView {
         score
     }
 
+
     pub fn rate(&self) -> u16 {
         self.transport.rate().percent()
     }

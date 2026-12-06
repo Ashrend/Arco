@@ -53,6 +53,7 @@ const SPRITES: &[(Texture, &[u8])] = &[
         png!("Track/CriticalLine/TrackCriticalLineExtraLight.png"),
     ),
     (Texture::Divider, png!("Track/TrackLaneDivider.png")),
+    (Texture::LaneHit, png!("Track/LaneHit.png")),
     (Texture::SkyInputLine, png!("SkyInput/SkyInputLine.png")),
     (Texture::SkyInputLabel, png!("SkyInput/SkyInputLabel.png")),
     (
@@ -218,6 +219,16 @@ impl Skin {
                 .unwrap_or_else(|| procedural_hit_label(label, kind));
             bindings.insert(texture, image.upload(device, queue, layout, &clamp));
         }
+        // Arcaea 7.0.260c (§7.10): approach_arrow centered on arc_cap, procedural open-source fallback.
+        let approach_arrow = assets
+            .and_then(|assets| assets.textures.get(&Texture::ApproachArrow))
+            .and_then(|path| SkinImage::open(path, limit))
+            .or_else(|| gameplay_image(Texture::ApproachArrow))
+            .unwrap_or_else(procedural_approach_arrow);
+        bindings.insert(
+            Texture::ApproachArrow,
+            approach_arrow.upload(device, queue, layout, &clamp),
+        );
         Ok(Self {
             bindings,
             background_aspect,
@@ -400,6 +411,48 @@ fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
     SkinImage {
         width,
         height,
+        rgba,
+    }
+}
+
+/// Procedural open-source approach halo diamond/ring for ArcCap (§7.10), designed for additive blend.
+fn procedural_approach_arrow() -> SkinImage {
+    let size = 128u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let c = (size as f32 - 1.0) * 0.5;
+    let outer_r = size as f32 * 0.42;
+    let inner_r = size as f32 * 0.34;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - c).abs();
+            let dy = (y as f32 - c).abs();
+            let d = dx + dy;
+            // Thin diamond ring + 4 corner chevron accents.
+            let ring_dist = ((d - outer_r).abs()).min((d - inner_r).abs());
+            let ring = (1.0 - (ring_dist / 3.2)).clamp(0.0, 1.0).powi(2) * 0.55;
+            let between = if d >= inner_r && d <= outer_r {
+                0.22
+            } else {
+                0.0
+            };
+            let corner_accent = if (dx < 5.0 || dy < 5.0) && (d - outer_r).abs() < 7.0 {
+                (1.0 - (d - outer_r).abs() / 7.0) * 0.45
+            } else {
+                0.0
+            };
+            let alpha = (ring + between + corner_accent).clamp(0.0, 1.0);
+            if alpha > 0.002 {
+                let i = ((y * size + x) * 4) as usize;
+                rgba[i] = 235;
+                rgba[i + 1] = 228;
+                rgba[i + 2] = 255;
+                rgba[i + 3] = (alpha * 255.0).round() as u8;
+            }
+        }
+    }
+    SkinImage {
+        width: size,
+        height: size,
         rgba,
     }
 }

@@ -111,6 +111,10 @@ pub enum Font {
     Skin,
     SkinSemibold,
     Score,
+    /// Arcaea 7.0.260c's combo label face. `FUN_0171eae0` picks
+    /// `Fonts/GeosansLight.ttf` for `fontSel == 2`; the bundled open-source skin
+    /// substitutes an OFL face because the original is not redistributable.
+    SkinCombo,
 }
 
 impl Font {
@@ -218,6 +222,13 @@ pub enum Paint {
         sprite: Sprite,
         color: Color,
     },
+    /// Sprite drawn with normalized sub-UV `[u0, v0, u1, v1]` inside its atlas tile (e.g. vertical HP bar fill).
+    ImageClipped {
+        rect: Rect,
+        sprite: Sprite,
+        color: Color,
+        uv: [f32; 4],
+    },
     Thumbnail {
         rect: Rect,
         slot: u8,
@@ -240,6 +251,8 @@ pub enum Paint {
         rect: Rect,
         value: String,
         size: f32,
+        /// Extra advance between glyphs, in the same units as `size`.
+        spacing: f32,
         color: Color,
         effect: TextEffect,
         align: Align,
@@ -627,12 +640,23 @@ impl Frame {
             match paint {
                 Paint::Label {
                     rect, size, font, ..
-                }
-                | Paint::HudLabel {
-                    rect, size, font, ..
                 } => {
                     transform(rect);
                     *size *= scale;
+                    if *font == Font::Regular {
+                        *font = Font::Skin;
+                    }
+                }
+                Paint::HudLabel {
+                    rect,
+                    size,
+                    spacing,
+                    font,
+                    ..
+                } => {
+                    transform(rect);
+                    *size *= scale;
+                    *spacing *= scale;
                     if *font == Font::Regular {
                         *font = Font::Skin;
                     }
@@ -647,6 +671,7 @@ impl Frame {
                 Paint::Surface { rect, .. }
                 | Paint::SkinFill { rect, .. }
                 | Paint::Image { rect, .. }
+                | Paint::ImageClipped { rect, .. }
                 | Paint::Thumbnail { rect, .. }
                 | Paint::Shadow { rect, .. }
                 | Paint::Ring { rect, .. } => transform(rect),
@@ -799,12 +824,41 @@ impl Frame {
             color,
         });
     }
+    pub fn image_clipped(&mut self, rect: Rect, sprite: Sprite, color: Color, uv: [f32; 4]) {
+        if !self.paints() {
+            return;
+        }
+        self.emit(Paint::ImageClipped {
+            rect,
+            sprite,
+            color,
+            uv,
+        });
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn hud_label(
         &mut self,
         rect: Rect,
         value: impl Into<String>,
         size: f32,
+        color: Color,
+        effect: TextEffect,
+        align: Align,
+        font: Font,
+        tabular: bool,
+    ) {
+        self.hud_label_spaced(rect, value, size, 0.0, color, effect, align, font, tabular);
+    }
+
+    /// `hud_label` with explicit letter spacing, which Arcaea's combo label needs:
+    /// `FUN_0171eae0` stores 12.0 in the font config at `fontSize` 115.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hud_label_spaced(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        spacing: f32,
         color: Color,
         effect: TextEffect,
         align: Align,
@@ -818,6 +872,7 @@ impl Frame {
             rect,
             value: value.into(),
             size,
+            spacing,
             color,
             effect,
             align,
@@ -938,6 +993,7 @@ impl Frame {
                 Paint::Surface { rect, .. }
                 | Paint::Fill { rect, .. }
                 | Paint::Image { rect, .. }
+                | Paint::ImageClipped { rect, .. }
                 | Paint::Label { rect, .. }
                 | Paint::HudLabel { rect, .. }
                 | Paint::Thumbnail { rect, .. }
@@ -1294,6 +1350,7 @@ impl Frame {
                 | Paint::Line { color, .. }
                 | Paint::Label { color, .. }
                 | Paint::Image { color, .. }
+                | Paint::ImageClipped { color, .. }
                 | Paint::Shadow { color, .. }
                 | Paint::Ring { color, .. }
                 | Paint::Sector { color, .. } => fade(color),

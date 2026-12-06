@@ -590,10 +590,25 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 hash.word(*sprite as u64);
                 hash.color(*color);
             }
+            Paint::ImageClipped {
+                rect,
+                sprite,
+                color,
+                uv,
+            } => {
+                hash.word(12);
+                hash.rect(*rect);
+                hash.word(*sprite as u64);
+                hash.color(*color);
+                for v in uv {
+                    hash.float(*v);
+                }
+            }
             Paint::HudLabel {
                 rect,
                 value,
                 size,
+                spacing,
                 color,
                 effect,
                 align,
@@ -604,6 +619,7 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 hash.rect(*rect);
                 hash.bytes(value.as_bytes());
                 hash.float(*size);
+                hash.float(*spacing);
                 hash.color(*color);
                 match effect {
                     arcade_presentation::ui::TextEffect::None => hash.word(0),

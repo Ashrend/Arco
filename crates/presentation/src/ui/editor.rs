@@ -16,6 +16,9 @@ pub struct EditorHud<'a> {
     pub progress: f32,
     pub score: u64,
     pub combo: u64,
+    /// The combo value shown while `combo` is 0. `FUN_017547d0` never rewrites the
+    /// string on a break, so the last number stays on screen in the broken state.
+    pub combo_break_from: u64,
     pub combo_pulse: f32,
     pub combo_color: [u8; 4],
     pub rate: u16,
@@ -60,39 +63,7 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     }
     frame.skin_layer(skin_scale, |frame| {
         song_panel(frame, state, player, hud_width);
-        if state.combo >= 2 && frame.paints() {
-            // GameScene+0x318: base scale 0.95, pulse x1.4 (peak 1.33).
-            let scale = 0.95 * (1.0 + 0.4 * state.combo_pulse.clamp(0.0, 1.0));
-            let center_x = hud_width * 0.5;
-            let center_y = skin_height * 0.5 + 96.0;
-            let num_h = 210.0 * scale;
-            let caption_h = 40.0 * scale;
-            frame.hud_label(
-                Rect::new(
-                    center_x - 373.,
-                    center_y - num_h * 0.5 - caption_h * 0.72,
-                    746.,
-                    caption_h,
-                ),
-                "COMBO",
-                30. * scale,
-                state.combo_color,
-                TextEffect::None,
-                Align::Center,
-                Font::SkinSemibold,
-                false,
-            );
-            frame.hud_label(
-                Rect::new(center_x - 373., center_y - num_h * 0.5, 746., num_h),
-                state.combo.to_string(),
-                168. * scale,
-                state.combo_color,
-                TextEffect::None,
-                Align::Center,
-                Font::Score,
-                true,
-            );
-        }
+        combo_label(frame, state, hud_width, skin_height);
     });
     if let Some(notice) = state.notice
         && layout.player == 0.
@@ -110,6 +81,70 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
             Align::Center,
         );
     }
+}
+
+/// Arcaea 7.0.260c's combo label, from `FUN_00954930` (creation) and `FUN_017547d0`
+/// (per-hit update).
+///
+/// The label is a plain digit string, not a sprite and not a caption plus a number:
+/// `FUN_00e31b10` builds it with the charset `"1234567890"`, and the only thing
+/// `FUN_017547d0` ever writes into it is `std::to_string(combo)`. `FUN_0171eae0`
+/// selects `Fonts/GeosansLight.ttf` at `fontSize` 115 with 12.0 of letter spacing,
+/// and `FUN_00e31b10` then attaches a `Color4B(0, 0, 0, 160)` shadow. The node sits
+/// at (743.5, 260) on the 1487x720 UILayer with scale 0.5 and a centered anchor, so
+/// the effective em is 57.5 design units.
+///
+/// `FUN_017547d0` leaves the string alone while the combo is 0: the last number stays
+/// on screen, turns (200, 100, 100) and drops 35 units. A non-zero combo restores the
+/// saved opacity and position and repaints the label white.
+fn combo_label(frame: &mut Frame, state: &EditorHud<'_>, hud_width: f32, skin_height: f32) {
+    if !frame.paints() {
+        return;
+    }
+    // Show the live combo while it is running and the last one while it is broken.
+    // Nothing has been hit yet when both are 0, so there is no number to show.
+    let broken = state.combo == 0;
+    let value = if broken {
+        state.combo_break_from
+    } else {
+        state.combo
+    };
+    if value == 0 {
+        return;
+    }
+    // The label's own units are the 1487x720 design space. `COMBO_SCALE` folds in the
+    // node's 0.5 scale, and `HUD_SCALE` maps the 720-tall design onto the 1080-tall
+    // skin canvas the desktop app lays the HUD out on.
+    const HUD_SCALE: f32 = 1080.0 / 720.0;
+    const COMBO_SCALE: f32 = 0.5 * HUD_SCALE;
+    let size = 115.0 * COMBO_SCALE;
+    let spacing = 12.0 * COMBO_SCALE;
+    let center_x = hud_width * 0.5;
+    let center_y = skin_height * 260.0 / 720.0;
+    // FUN_01368ed8(0.05, (0, -35)) drops the label by 35 design units on a break.
+    let drop = if broken { 35.0 * HUD_SCALE } else { 0.0 };
+    let color = if broken {
+        [200, 100, 100, 255]
+    } else {
+        state.combo_color
+    };
+    let height = size * 1.6;
+    frame.hud_label_spaced(
+        Rect::new(
+            center_x - 373.,
+            center_y + drop - height * 0.5,
+            746.,
+            height,
+        ),
+        value.to_string(),
+        size,
+        spacing,
+        color,
+        TextEffect::Shadow([0, 0, 0, 160]),
+        Align::Center,
+        Font::SkinCombo,
+        false,
+    );
 }
 
 pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
@@ -423,7 +458,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
             badge_text,
             18.0 * CSB,
             [255, 255, 255, 255],
-            TextEffect::None,
+            TextEffect::Outline([28, 16, 44, 210]),
             Align::Center,
             Font::SkinSemibold,
             false,
@@ -431,6 +466,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
         if player < 1. {
             frame.fade_from(badge_start, player);
         }
+
     }
 }
 

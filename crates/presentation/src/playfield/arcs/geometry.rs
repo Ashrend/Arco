@@ -101,7 +101,7 @@ impl SortingOrder {
             Texture::ArcBackCap => Self::BackCap,
             Texture::ArcShadow => Self::ArcShadow,
             Texture::HeightIndicator => Self::HeightIndicator,
-            Texture::ArcCap | Texture::SfxArcTapShadow => Self::FrontCap,
+            Texture::ArcCap | Texture::ApproachArrow | Texture::SfxArcTapShadow => Self::FrontCap,
             Texture::ArcConnection => Self::Connection,
             Texture::SfxArcTap(..) => Self::SfxTap,
             Texture::ArcTap(_) => Self::Tap,

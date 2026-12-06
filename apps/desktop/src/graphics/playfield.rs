@@ -14,6 +14,7 @@ const VERTEX_ATTRIBUTES: [gpu::VertexAttribute; 4] =
 pub struct PlayfieldPass {
     pipeline: gpu::RenderPipeline,
     depth_write_pipeline: gpu::RenderPipeline,
+    additive_pipeline: gpu::RenderPipeline,
     tap_effect_pipeline: gpu::RenderPipeline,
     long_effect_pipeline: gpu::RenderPipeline,
     camera_group: gpu::BindGroup,
@@ -35,6 +36,7 @@ pub struct PlayfieldPass {
 enum DrawMode {
     Transparent,
     DepthWrite,
+    Additive,
     TapEffect,
     LongEffect,
     SelectionMask,
@@ -44,6 +46,7 @@ impl DrawMode {
     fn for_texture(texture: Texture) -> Self {
         match texture {
             Texture::ArcTap(_) | Texture::SfxArcTap(..) => Self::DepthWrite,
+            Texture::LaneHit | Texture::ApproachArrow => Self::Additive,
             Texture::ParticleNote
             | Texture::ParticleSfxTap
             | Texture::HitPure
@@ -57,8 +60,8 @@ impl DrawMode {
     fn blend(self) -> Option<gpu::BlendState> {
         match self {
             Self::SelectionMask => None,
-            // LongVFXShader provides premultiplied RGB to URP's SrcAlpha + One blend.
-            Self::LongEffect => Some(gpu::BlendState {
+            // Additive glow (SrcAlpha + One) for lane hit flashes, approach arrows, and long VFX.
+            Self::Additive | Self::LongEffect => Some(gpu::BlendState {
                 color: gpu::BlendComponent {
                     src_factor: gpu::BlendFactor::SrcAlpha,
                     dst_factor: gpu::BlendFactor::One,
@@ -127,6 +130,8 @@ impl PlayfieldPass {
         );
         let depth_write_pipeline =
             create_pipeline(device, &layout, &shader, color_format, DrawMode::DepthWrite);
+        let additive_pipeline =
+            create_pipeline(device, &layout, &shader, color_format, DrawMode::Additive);
         let tap_effect_pipeline =
             create_pipeline(device, &layout, &shader, color_format, DrawMode::TapEffect);
         let long_effect_pipeline =
@@ -156,6 +161,7 @@ impl PlayfieldPass {
         Ok(Self {
             pipeline,
             depth_write_pipeline,
+            additive_pipeline,
             tap_effect_pipeline,
             long_effect_pipeline,
             camera_group,
@@ -296,6 +302,7 @@ impl PlayfieldPass {
                         pass.set_pipeline(match next {
                             DrawMode::Transparent => &self.pipeline,
                             DrawMode::DepthWrite => &self.depth_write_pipeline,
+                            DrawMode::Additive => &self.additive_pipeline,
                             DrawMode::TapEffect => &self.tap_effect_pipeline,
                             DrawMode::LongEffect => &self.long_effect_pipeline,
                             DrawMode::SelectionMask => &self.mask_pipeline,

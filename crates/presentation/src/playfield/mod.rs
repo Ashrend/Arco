@@ -12,7 +12,7 @@ mod wall;
 use std::time::Instant;
 
 pub use arcs::SfxMesh;
-pub use camera::{CameraMode, Viewport};
+pub use camera::{CameraMode, CameraRig, Viewport};
 pub use spectrum::{
     SPECTRUM_BLOCK_ROWS, SpectrumLayer, SpectrumSpan, SpectrumStyle, TrackSpectrum, spectrum_block,
 };
@@ -43,6 +43,7 @@ pub enum Texture {
     CriticalLine,
     ExtraCriticalLine,
     Divider,
+    LaneHit,
     SkyInputLine,
     SkyInputLabel,
     Tap(SkinSide),
@@ -54,6 +55,7 @@ pub enum Texture {
     SfxArcTap(SkinSide, bool),
     ArcCap,
     ArcBackCap,
+    ApproachArrow,
     ArcConnection,
     ArcShadow,
     ArcTapShadow,
@@ -138,13 +140,18 @@ pub struct PlayfieldFrame<'a> {
 
 #[derive(Default)]
 pub struct NoteSkin {
-    pub arc_low: [Option<[f32; 4]>; 4],
-    pub arc_high: [Option<[f32; 4]>; 4],
+    /// `startColor` per arc color index. `FUN_01175160` interpolates from here toward
+    /// `arc_end` by the segment's brightness, and a segment at the arc center renders
+    /// as `arc_start` unchanged.
+    pub arc_start: [Option<[f32; 4]>; 4],
+    /// `endColor` per arc color index.
+    pub arc_end: [Option<[f32; 4]>; 4],
     pub void: Option<[f32; 4]>,
     pub designant: Option<[f32; 4]>,
     pub tap_designant: Option<[f32; 4]>,
     pub connection: Option<[f32; 4]>,
     pub particle: [Option<[f32; 4]>; 2],
+    pub hold_opacity: Option<f32>,
     pub sfx_model: Option<SfxMesh>,
 }
 
@@ -201,6 +208,10 @@ pub struct Playfield {
     pub side: SkinSide,
     pub track: TrackStyle,
     pub camera_mode: CameraMode,
+    /// 0.0 uses the upstream Arcade-Plus rig, 1.0 the Arcaea native rig. The editor
+    /// viewport sits at 0.0 and fullscreen playback at 1.0; the desktop app animates
+    /// it across the transition so the track does not pop.
+    pub camera_rig_mix: f32,
     pub wall_time: Option<ChartTimeMs>,
     pub wall_follows_track: bool,
     pub hide_track_cursor: bool,
@@ -289,8 +300,9 @@ impl Playfield {
                 } else {
                     0.0
                 };
+                let rig = CameraRig::of_mix(self.camera_rig_mix);
                 self.camera_tilt
-                    .update(now, self.camera_mode, pose.is_reset, judgment_x);
+                    .update(now, self.camera_mode, rig, pose.is_reset, judgment_x);
             }
         }
         let tilt = if preview.is_some() {
@@ -298,7 +310,14 @@ impl Playfield {
         } else {
             0.0
         };
-        let camera = Camera::new(viewport, self.camera_mode, pose, track.camera_widen, tilt);
+        let camera = Camera::new(
+            viewport,
+            self.camera_mode,
+            f64::from(self.camera_rig_mix.clamp(0.0, 1.0)),
+            pose,
+            track.camera_widen,
+            tilt,
+        );
         let ray = pointer.and_then(|point| camera.ray_at(point));
         let track_hit = ray.and_then(|ray| track::hit(ray, track));
 
@@ -369,12 +388,21 @@ impl Playfield {
             if spectrum.is_some() {
                 track::draw_sky_input(&mut self.vertices, viewport, track);
             }
+            self.judgment_effects.draw_lane_flashes(
+                &mut self.vertices,
+                &preview,
+                &self.scene,
+                frame_time,
+            );
             ground::draw_notes(
                 &mut self.vertices,
                 &mut self.ground_foreground,
                 &preview,
-                self.side,
-                self.camera_mode,
+                ground::GroundStyle {
+                    side: self.side,
+                    camera: self.camera_mode,
+                    hold_opacity: self.note_skin.hold_opacity.unwrap_or(1.0),
+                },
                 &self.scene,
                 &mut self.long_flashes,
             );

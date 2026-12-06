@@ -75,6 +75,7 @@ impl SkinAssets {
             ArcBody(false) => &["img/arc_body.png"],
             ArcBody(true) => &["img/arc_body_hi.png"],
             ArcCap => &["img/1080/arc_cap.png", "img/arc_cap.png"],
+            ApproachArrow => &["img/1080/approach_arrow.png", "img/approach_arrow.png"],
             HeightIndicator => &["img/height_indicator.png"],
             ArcTap(Light) => &["models/tap_l.png"],
             ArcTap(Conflict) => &["models/tap_d.png"],
@@ -88,6 +89,7 @@ impl SkinAssets {
             ExtraLane(Light) => &["img/track_extralane_light.png"],
             ExtraLane(Conflict) => &["img/track_extralane_dark.png"],
             Divider => &["img/track_lane_divider.png"],
+            LaneHit => &["img/lane_hit.png", "img/track_lane_hit.png"],
             CriticalLine if self.colorless => &["img/track_critical_line_colorless.png"],
             CriticalLine => &["img/track_critical_line.png"],
             ExtraCriticalLine if self.side == Conflict => &["img/track_critical_extra_dark.png"],
@@ -266,12 +268,14 @@ impl SkinAssets {
             (Texture::SkyInputLabel, "SkyInput/SkyInputLabel.png"),
             (Texture::SkyInputLine, "SkyInput/SkyInputLine.png"),
             (Texture::Divider, "Track/TrackLaneDivider.png"),
+            (Texture::LaneHit, "Track/LaneHit.png"),
             (Texture::ParticleArc, "Particle/ParticleArc.png"),
             (Texture::ParticleSfxTap, "Particle/ParticleSfxTap.png"),
             (Texture::HitPure, "Particle/HitPure.png"),
             (Texture::HitFar, "Particle/HitFar.png"),
             (Texture::HitLost, "Particle/HitLost.png"),
             (Texture::ArcCap, "Note/ArcCap.png"),
+            (Texture::ApproachArrow, "Note/ApproachArrow.png"),
             (Texture::ArcTapShadow, "Note/ArcTapShadow.png"),
             (Texture::HeightIndicator, "Note/HeightIndicator.png"),
             (Texture::ArcBody(false), "Note/ArcBody/ArcBody.png"),
@@ -428,25 +432,45 @@ impl SkinAssets {
                 |[r, g, b, _]| [r, g, b, 0.75].map(|v| (v * 255.).round() as u8),
             ),
             notes: NoteSkin {
-                arc_low: [
-                    "arc-blue-low",
-                    "arc-red-low",
-                    "arc-green-low",
-                    "arc-unknown-low",
-                ]
-                .map(note_color),
-                arc_high: [
-                    "arc-blue-high",
-                    "arc-red-high",
-                    "arc-green-high",
-                    "arc-unknown-high",
-                ]
-                .map(note_color),
-                void: note_color("arc-void"),
-                designant: note_color("arc-designant"),
-                tap_designant: note_color("arctap-designant"),
+                // Arcaea 7.0.260c (§1.7 & §3.6) verified startColor / endColor pairs,
+                // used for both default open-source skin and native external packs unless overridden.
+                arc_end: [
+                    note_color("arc-blue-low").or(Some([25. / 255., 160. / 255., 235. / 255., 1.])),
+                    note_color("arc-red-low").or(Some([240. / 255., 105. / 255., 155. / 255., 1.])),
+                    note_color("arc-green-low").or(Some([114. / 255., 165. / 255., 0., 1.])),
+                    note_color("arc-unknown-low"),
+                ],
+                arc_start: [
+                    note_color("arc-blue-high").or(Some([
+                        12. / 255.,
+                        212. / 255.,
+                        212. / 255.,
+                        1.,
+                    ])),
+                    note_color("arc-red-high").or(Some([1., 150. / 255., 220. / 255., 1.])),
+                    note_color("arc-green-high").or(Some([143. / 255., 207. / 255., 0., 1.])),
+                    note_color("arc-unknown-high"),
+                ],
+                void: note_color("arc-void").or(Some(if side == SkinSide::Conflict {
+                    [192. / 255., 105. / 255., 155. / 255., 1.]
+                } else {
+                    [145. / 255., 120. / 255., 170. / 255., 1.]
+                })),
+                designant: note_color("arc-designant").or(Some([
+                    240. / 255.,
+                    41. / 255.,
+                    97. / 255.,
+                    1.,
+                ])),
+                tap_designant: note_color("arctap-designant").or(Some([
+                    240. / 255.,
+                    41. / 255.,
+                    97. / 255.,
+                    1.,
+                ])),
                 connection: note_color("connection-line-color"),
                 particle: ["particle-arc-start-color", "particle-arc-end-color"].map(theme_color),
+                hold_opacity: Some(220.0 / 255.0),
                 sfx_model: model,
             },
             sounds: SkinSounds {

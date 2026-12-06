@@ -253,6 +253,7 @@ fn editor_chrome_meets_playfield_pixels() {
         progress: 0.,
         score: 0,
         combo: 0,
+        combo_break_from: 0,
         combo_pulse: 0.,
         combo_color: [255; 4],
         rate: 100,
@@ -427,6 +428,17 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             scene.vertices.iter().any(|v| v.texture == Texture::HitPure),
             "{name}: expected 3D PURE judgment popup"
         );
+        assert!(
+            scene.vertices.iter().any(|v| v.texture == Texture::LaneHit),
+            "{name}: expected 3D lane hit flash"
+        );
+        assert!(
+            scene
+                .vertices
+                .iter()
+                .any(|v| v.texture == Texture::ApproachArrow),
+            "{name}: expected 3D approach arrow on approaching ArcCap"
+        );
         let mut hud = Frame::new(None, None);
         let state = EditorHud {
             chart_loaded: true,
@@ -441,6 +453,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             progress: 0.42,
             score: 7_845_123,
             combo: 248,
+            combo_break_from: 248,
             combo_pulse: 0.35,
             combo_color: assets.combo_color,
             rate: 100,
@@ -550,4 +563,151 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             .unwrap();
         }
     }
+
+    // Verify 1487x720 (official spec §1.1 aspect 2.0653) in Light mode + synthetic external native skin pack.
+    let synth_dir =
+        std::env::temp_dir().join(format!("arcade-go-synth-skin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&synth_dir);
+    std::fs::create_dir_all(synth_dir.join("img/1080")).unwrap();
+    let write_solid = |rel: &str, w: u32, h: u32, rgba: [u8; 4]| {
+        let mut buf = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            buf.extend_from_slice(&rgba);
+        }
+        image::save_buffer(synth_dir.join(rel), &buf, w, h, image::ColorType::Rgba8).unwrap();
+    };
+    write_solid("img/hp_base.png", 39, 487, [16, 40, 64, 220]);
+    write_solid("img/hp_bar_clear.png", 39, 487, [40, 230, 190, 255]);
+    write_solid("img/1080/approach_arrow.png", 64, 64, [255, 220, 90, 180]);
+    write_solid("img/track_lane_hit.png", 1, 64, [90, 230, 255, 220]);
+    write_solid("img/cutoff_dia_2.png", 226, 49, [40, 120, 210, 240]);
+    write_solid("img/hit_pure.png", 114, 108, [90, 255, 220, 255]);
+
+    let size_spec = gpu::Extent3d {
+        width: 1487,
+        height: 720,
+        depth_or_array_layers: 1,
+    };
+    let color_spec = device.create_texture(&gpu::TextureDescriptor {
+        label: None,
+        size: size_spec,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let depth_spec = device
+        .create_texture(&gpu::TextureDescriptor {
+            label: None,
+            size: size_spec,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let target_spec = color_spec.create_view(&Default::default());
+    let layout_spec = Layout::new([size_spec.width, size_spec.height], 1.0).unwrap();
+
+    let mut light_default_pixels = None;
+    for (tag, folder) in [
+        ("light-1487x720-default", None),
+        ("light-1487x720-external-native", Some(synth_dir.clone())),
+    ] {
+        let prefs = Preferences {
+            skin_folder: folder,
+            selected_side: "light".into(),
+            ..Default::default()
+        };
+        let assets = SkinAssets::load(&prefs);
+        playfield_pass
+            .set_skin(&device, &queue, &assets, None)
+            .unwrap();
+        ui_pass.set_skin(&queue, &assets.ui_root);
+        ui_pass.set_cover(&queue, Some(&assets.cover));
+
+        let mut field = Playfield::default();
+        field.side = assets.side;
+        field.note_skin = assets.notes;
+        let scene = field.prepare_preview(
+            layout_spec.viewport().unwrap(),
+            None,
+            Preview {
+                chart: &chart,
+                timeline: &timeline,
+                time: ChartTimeMs(520),
+                group: None,
+                grid_density: 0.,
+                selected: &[],
+                draft: None,
+                auto_judge: true,
+                play_start: Some(ChartTimeMs(0)),
+            },
+        );
+        let mut hud = Frame::new(None, None);
+        let state = EditorHud {
+            chart_loaded: true,
+            chrome_opacity: 1.,
+            project: true,
+            playing: true,
+            full_window: true,
+            pressed: None,
+            density: 4.,
+            clock: 520,
+            chart_clock: true,
+            progress: 0.42,
+            score: 7_845_123,
+            combo: 248,
+            combo_break_from: 248,
+            combo_pulse: 0.35,
+            combo_color: assets.combo_color,
+            rate: 100,
+            velocity: 150,
+            offset: 0,
+            bpm: 175.,
+            group: "默认".into(),
+            title: "Arcahv",
+            artist: "Feryquitous",
+            rating: "10",
+            difficulty: Some(2),
+            can_undo: false,
+            can_redo: false,
+            watch: false,
+            auto: true,
+            sort_by_type: false,
+            mcp_active: false,
+            has_proposal: false,
+            focused: None,
+            notice: None,
+        };
+        editor_hud(&mut hud, &layout_spec, &state);
+        playfield_pass.stage(&device, &queue, &scene);
+        let draw_s = playfield_pass.encode(&device, &target_spec, &depth_spec, &scene);
+        let draw_u = ui_pass.render(&device, &queue, &target_spec, &layout_spec, &hud);
+        let pixels = read_pixels(&device, &queue, &color_spec, [draw_s, draw_u]);
+        if let Some(prev) = &light_default_pixels {
+            assert!(
+                &pixels != prev,
+                "synthetic external native skin rendered identically to default"
+            );
+        } else {
+            light_default_pixels = Some(pixels.clone());
+        }
+        if let Some(dir) = std::env::var_os("ARCADE_UI_CAPTURE_DIR") {
+            let dir = std::path::Path::new(&dir);
+            image::save_buffer(
+                dir.join(format!("preview-official-{tag}.png")),
+                &pixels,
+                size_spec.width,
+                size_spec.height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&synth_dir);
 }

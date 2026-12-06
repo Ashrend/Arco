@@ -208,6 +208,22 @@ impl UiPass {
                 } => {
                     self.sprite(layout, *rect, *sprite, *color);
                 }
+                Paint::ImageClipped {
+                    rect,
+                    sprite,
+                    color,
+                    uv,
+                } => {
+                    let tile = self.atlas.sprite(*sprite);
+                    let [tu0, tv0, tu1, tv1] = tile.uv();
+                    let sub_uv = [
+                        tu0 + (tu1 - tu0) * uv[0],
+                        tv0 + (tv1 - tv0) * uv[1],
+                        tu0 + (tu1 - tu0) * uv[2],
+                        tv0 + (tv1 - tv0) * uv[3],
+                    ];
+                    self.quad_uv(layout, *rect, sub_uv, *color, layout.bounds);
+                }
                 Paint::Thumbnail {
                     rect,
                     slot,
@@ -258,6 +274,7 @@ impl UiPass {
                     rect,
                     value,
                     size,
+                    spacing,
                     color,
                     effect,
                     align,
@@ -271,6 +288,7 @@ impl UiPass {
                             rect: *rect,
                             value,
                             size: *size,
+                            spacing: *spacing,
                             color: *color,
                             effect: *effect,
                             align: *align,
@@ -422,6 +440,7 @@ impl UiPass {
         } else {
             0.0
         };
+        let spacing = label.spacing * layout.scale;
         let total_width: f32 = glyphs
             .iter()
             .map(|(ch, glyph)| {
@@ -431,7 +450,8 @@ impl UiPass {
                     glyph.metrics.advance_width
                 }
             })
-            .sum();
+            .sum::<f32>()
+            + spacing * glyphs.len().saturating_sub(1) as f32;
         // Center optically on cap-height ('0' for digits, 'H' for mixed text) so labels with or
         // without descenders (e.g. "Beyond 11" vs "Future 10") share the exact same baseline.
         let reference_ch = if label.tabular { '0' } else { 'H' };
@@ -465,7 +485,7 @@ impl UiPass {
                     cell_width
                 } else {
                     metrics.advance_width
-                };
+                } + spacing;
                 if let Some(tile) = glyph.tile {
                     let center_bias = if label.tabular && ch.is_ascii_digit() {
                         (cell_width - metrics.advance_width) * 0.5
@@ -885,6 +905,7 @@ struct HudLabel<'a> {
     rect: Rect,
     value: &'a str,
     size: f32,
+    spacing: f32,
     color: Color,
     effect: TextEffect,
     align: Align,

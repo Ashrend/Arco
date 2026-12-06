@@ -10,8 +10,8 @@ use super::super::ImageJob;
 
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
-const HEIGHT: u32 = 3072;
-const GLYPH_ROW: u32 = 1600;
+const HEIGHT: u32 = 4096;
+const GLYPH_ROW: u32 = 2200;
 const THUMBNAIL_ROW: u32 = HEIGHT - 112;
 const THUMBNAIL_SIZE: [u32; 2] = [144, 108];
 const THUMBNAIL_SLOTS: usize = 4;
@@ -234,10 +234,14 @@ impl Atlas {
 
     fn reload_skin_fonts(&mut self, root: &Path) {
         let defaults = default_skin_fonts().expect("Bundled skin fonts");
-        let candidates: [&[&str]; 3] = [
+        let candidates: [&[&str]; 4] = [
             &["Fonts/L2-Regular.ttf", "Fonts/NotoSans-Regular.ttf"],
             &["Fonts/L2-Semibold.ttf", "Fonts/Exo-SemiBold.ttf"],
             &["Fonts/Exo-Regular.ttf"],
+            // The combo label face. GeosansLight is what Arcaea ships, but it is not
+            // redistributable, so the bundled skin falls back to an OFL face and an
+            // external skin pack can drop the original in.
+            &["Fonts/GeosansLight.ttf", "Fonts/Exo-Regular.ttf"],
         ];
         self.fonts = defaults
             .into_iter()
@@ -400,6 +404,7 @@ impl Atlas {
             Font::Skin => 0,
             Font::SkinSemibold => 1,
             Font::Score => 2,
+            Font::SkinCombo => 3,
             Font::Regular | Font::Semibold | Font::Caption => 0,
         }
     }
@@ -609,11 +614,13 @@ fn font(bytes: impl AsRef<[u8]>) -> io::Result<fontdue::Font> {
 }
 
 fn default_skin_fonts() -> io::Result<Vec<Option<fontdue::Font>>> {
+    let exo = font(assets!("Fonts/Exo-Regular.ttf"))?;
     Ok(vec![
         Some(font(assets!("Fonts/NotoSans-Regular.ttf"))?),
         // Fall through to system Semibold so default skin badges/artists keep semibold weight.
         None,
-        Some(font(assets!("Fonts/Exo-Regular.ttf"))?),
+        Some(exo.clone()),
+        Some(exo),
     ])
 }
 
@@ -714,6 +721,11 @@ fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
                 }
             }
         }
+        return pixels;
+    }
+
+    match sprite {
+        _ => {}
     }
     pixels
 }
