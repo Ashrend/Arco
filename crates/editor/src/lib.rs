@@ -77,12 +77,24 @@ pub struct SelectionModifiers {
 pub struct DraftPreview<'a> {
     pub notes: &'a [DraftNote],
     hidden: Option<&'a HashSet<EventId>>,
+    pub chart: Option<&'a Chart>,
 }
 
-impl DraftPreview<'_> {
+impl<'a> DraftPreview<'a> {
     pub fn hides(&self, id: EventId) -> bool {
         self.hidden.is_some_and(|ids| ids.contains(&id))
             || (self.hidden.is_none() && self.notes.iter().any(|note| note.replaces == Some(id)))
+    }
+
+    pub fn group_attributes(
+        &self,
+        fallback: &'a Chart,
+        group: TimingGroupId,
+    ) -> Option<&'a arcade_chart::TimingGroupAttributes> {
+        self.chart
+            .and_then(|chart| chart.timing_group(group))
+            .or_else(|| fallback.timing_group(group))
+            .map(|g| &g.attributes)
     }
 }
 
@@ -379,6 +391,7 @@ impl Editor {
             return Some(DraftPreview {
                 notes: std::slice::from_ref(ghost),
                 hidden: None,
+                chart: None,
             });
         }
         self.staging_preview()

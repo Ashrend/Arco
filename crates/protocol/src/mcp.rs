@@ -96,10 +96,17 @@ impl ProtocolContext<'_> {
         include_staging: bool,
     ) -> Result<(Vec<u8>, &'static str), String> {
         let draft = include_staging.then(|| self.editor.preview()).flatten();
+        let staged_timeline = include_staging
+            .then(|| self.editor.staging())
+            .flatten()
+            .map(|overlay| {
+                Timeline::new(&overlay.preview_chart, self.base_bpm, self.speed_setting)
+            });
+        let timeline = staged_timeline.as_ref().unwrap_or(self.timeline);
         if let Some(renderer) = self.renderer.as_mut()
             && let Ok(bytes) = renderer.render_frame_png(
                 self.editor.chart(),
-                self.timeline,
+                timeline,
                 time,
                 camera_mode,
                 width,
@@ -111,7 +118,7 @@ impl ProtocolContext<'_> {
         }
         let bytes = render_software_3d_png(
             self.editor.chart(),
-            self.timeline,
+            timeline,
             draft,
             time,
             camera_mode,
@@ -664,9 +671,14 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
     let speeds = parse_occlusion_speeds(args.get("speeds"), ctx.speed_setting)?;
     let aspects = parse_occlusion_aspects(args.get("aspect").and_then(Value::as_str))?;
     let draft = include_staging.then(|| ctx.editor.preview()).flatten();
+    let staged_timeline = include_staging
+        .then(|| ctx.editor.staging())
+        .flatten()
+        .map(|overlay| Timeline::new(&overlay.preview_chart, ctx.base_bpm, ctx.speed_setting));
+    let timeline = staged_timeline.as_ref().unwrap_or(ctx.timeline);
     let report = analyze_occlusion_multi_speed(
         ctx.editor.chart(),
-        ctx.timeline,
+        timeline,
         ctx.base_bpm,
         ctx.speed_setting,
         draft,

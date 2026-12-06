@@ -227,9 +227,11 @@ struct HistoryRecord {
 
 /// Staged transaction preview used by scripts and AI agent proposals.
 pub struct StagingOverlay {
+    pub version: u64,
     pub source: StagingSource,
     pub base_revision: u64,
     pub transaction: Transaction,
+    pub preview_chart: Chart,
     pub preview_notes: Vec<DraftNote>,
     pub hidden_ids: HashSet<EventId>,
     pub change_set: ChangeSet,
@@ -242,6 +244,7 @@ impl StagingOverlay {
         DraftPreview {
             notes: &self.preview_notes,
             hidden: Some(&self.hidden_ids),
+            chart: Some(&self.preview_chart),
         }
     }
 
@@ -266,6 +269,7 @@ pub struct DocumentEngine {
     undone: VecDeque<HistoryRecord>,
     revision: u64,
     next_revision: u64,
+    next_staging_version: u64,
     capacity: usize,
     staging: Option<StagingOverlay>,
     pending_changes: VecDeque<ChangeSet>,
@@ -279,6 +283,7 @@ impl DocumentEngine {
             undone: VecDeque::new(),
             revision: 0,
             next_revision: 0,
+            next_staging_version: 0,
             capacity: 200,
             staging: None,
             pending_changes: VecDeque::new(),
@@ -514,10 +519,13 @@ impl DocumentEngine {
             }
         }
 
+        self.next_staging_version += 1;
         let overlay = StagingOverlay {
+            version: self.next_staging_version,
             source,
             base_revision: self.revision,
             transaction: tx,
+            preview_chart: sandbox.chart().clone(),
             preview_notes,
             hidden_ids,
             change_set,

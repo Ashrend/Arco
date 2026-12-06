@@ -42,10 +42,12 @@ pub(super) fn draw_notes(
         {
             continue;
         }
-        let attributes = draft
-            .group
-            .and_then(|id| preview.chart.timing_group(id))
-            .map(|group| &group.attributes);
+        let attributes = draft.group.and_then(|id| {
+            preview
+                .draft
+                .and_then(|d| d.group_attributes(preview.chart, id))
+                .or_else(|| preview.chart.timing_group(id).map(|g| &g.attributes))
+        });
         ArcDraw {
             note,
             id: draft.event.id,

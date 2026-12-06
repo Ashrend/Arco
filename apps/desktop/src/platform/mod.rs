@@ -739,6 +739,7 @@ impl ViewportWindow {
                 self.announce(format!("交互采点 · {}", step.label));
             }
         } else if let Some(proposal) = outcome.proposal {
+            self.chart.sync_staging_timeline();
             self.sync_agent_menu();
             self.announce(format!(
                 "脚本预览已就绪 · {}（右键可接受或拒绝）",
@@ -788,6 +789,7 @@ impl ViewportWindow {
 
     pub(super) fn reject_active_proposal(&mut self) -> bool {
         let rejected = self.chart.editor.reject_proposal();
+        self.chart.sync_staging_timeline();
         self.sync_agent_menu();
         if rejected {
             self.update_status();
@@ -890,6 +892,7 @@ impl ViewportWindow {
             self.playfield.camera_mode = camera_mode;
         }
         if dirty {
+            self.chart.refresh_timeline();
             self.sync_agent_menu();
             self.update_status();
         }

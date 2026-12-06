@@ -113,6 +113,7 @@ impl Transfer {
         DraftPreview {
             notes: &self.ghosts,
             hidden: Some(&self.hidden),
+            chart: None,
         }
     }
 

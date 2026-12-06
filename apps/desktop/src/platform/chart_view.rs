@@ -21,6 +21,7 @@ pub(super) struct ChartView {
     pub editor: Editor,
     pub(super) import_warnings: Vec<arcade_aff::Diagnostic>,
     timeline: Timeline,
+    staging_timeline: Option<(u64, u32, Timeline)>,
     score_cache: Cell<Option<(ChartTimeMs, arcade_playback::Score)>>,
     transport: Transport,
     pub(super) document: Option<Document>,
@@ -80,6 +81,7 @@ impl ChartView {
             editor: Editor::new(decoded.chart),
             import_warnings: decoded.warnings,
             timeline,
+            staging_timeline: None,
             score_cache: Cell::new(None),
             transport: Transport::paused(ChartTimeMs(time)),
             document,
@@ -120,9 +122,16 @@ impl ChartView {
     }
 
     pub fn preview_for(&self, hide_edit_overlays: bool) -> Preview<'_> {
+        let timeline = if hide_edit_overlays {
+            &self.timeline
+        } else {
+            self.staging_timeline
+                .as_ref()
+                .map_or(&self.timeline, |(_, _, tl)| tl)
+        };
         Preview {
             chart: self.editor.chart(),
-            timeline: &self.timeline,
+            timeline,
             time: self.time(),
             group: self.editor.interaction_group(),
             grid_density: if self.show_grid && !hide_edit_overlays {
@@ -206,6 +215,25 @@ impl ChartView {
                 self.start_audio(false);
             }
         }
+        self.sync_staging_timeline();
+    }
+
+    pub fn sync_staging_timeline(&mut self) {
+        let Some(overlay) = self.editor.staging() else {
+            self.staging_timeline = None;
+            return;
+        };
+        let version = overlay.version;
+        let velocity = self.preferences.velocity;
+        if self
+            .staging_timeline
+            .as_ref()
+            .is_some_and(|(v, vel, _)| *v == version && *vel == velocity)
+        {
+            return;
+        }
+        let timeline = timeline_for(self.document.as_ref(), &overlay.preview_chart, velocity);
+        self.staging_timeline = Some((version, velocity, timeline));
     }
 
     pub(super) fn rebuild_timeline(&mut self) {
@@ -217,6 +245,7 @@ impl ChartView {
         );
         self.timeline_revision = self.editor.revision();
         self.score_cache.set(None);
+        self.sync_staging_timeline();
     }
 
     pub fn configure(&mut self, preferences: &Preferences) {

@@ -472,10 +472,7 @@ pub fn render_cross_section_png(
     if let Some(d) = draft {
         staging_count = d.notes.len();
         for note in d.notes {
-            let attrs = note
-                .group
-                .and_then(|gid| chart.timing_group(gid))
-                .map(|g| &g.attributes);
+            let attrs = note.group.and_then(|gid| d.group_attributes(chart, gid));
             draw_events(&mut canvas, std::slice::from_ref(&note.event), attrs, true);
         }
     }
