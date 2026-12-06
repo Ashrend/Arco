@@ -8,7 +8,7 @@ use super::{
 
 const LANE_WIDTH: f32 = 4.25;
 const TRACK_EDGE: f32 = LANE_WIDTH * 2.0;
-const TRACK_END: f32 = -100.0;
+pub(super) const TRACK_END: f32 = -100.0;
 const JUDGMENT_Z: f32 = 0.0;
 const JUDGMENT_SPRITE_DEPTH: [f32; 2] = [-0.5, 0.5];
 const MAX_HIT_DISTANCE: f64 = 120.0;
@@ -96,6 +96,20 @@ pub(super) fn draw(
     style: TrackStyle,
     beat_distances: &[f32],
 ) {
+    draw_surface(vertices, viewport, side, style);
+    draw_guides(vertices, style, beat_distances);
+    draw_judgment_line(vertices, false, style);
+    if style.lane_widen > 0.0 {
+        draw_extra_lanes(vertices, side, style);
+    }
+}
+
+pub(super) fn draw_surface(
+    vertices: &mut Vec<Vertex>,
+    viewport: Viewport,
+    side: SkinSide,
+    style: TrackStyle,
+) {
     draw_background(vertices, viewport.backdrop(), side, style);
     let length = [TRACK_END, TRACK_TAIL];
     track_material(side, [36.0, 988.0], style.opacity, style.phase).floor(
@@ -108,6 +122,9 @@ pub(super) fn draw(
     if border_alpha > 0.0 {
         draw_borders(vertices, side, TRACK_EDGE, border_alpha, style.phase);
     }
+}
+
+pub(super) fn draw_guides(vertices: &mut Vec<Vertex>, style: TrackStyle, beat_distances: &[f32]) {
     let gray = 120.0 / 255.0;
     let line = Material {
         color: [gray, gray, gray, 100.0 / 255.0],
@@ -128,14 +145,40 @@ pub(super) fn draw(
     for boundary in [-LANE_WIDTH, 0.0, LANE_WIDTH] {
         draw_divider(vertices, boundary, style.opacity);
     }
+}
+
+pub(super) fn draw_expanded_surface(vertices: &mut Vec<Vertex>, side: SkinSide, style: TrackStyle) {
+    let edge = style.edge();
+    let alpha = style.lane_widen * style.opacity;
+    if alpha <= 0. {
+        return;
+    }
+    for x in [[-edge, -TRACK_EDGE], [TRACK_EDGE, edge]] {
+        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, [TRACK_END, TRACK_TAIL], 0.003);
+    }
+    draw_borders(vertices, side, edge, alpha, style.phase);
+}
+
+pub(super) fn draw_expanded_dividers(vertices: &mut Vec<Vertex>, style: TrackStyle) {
+    if style.lane_widen > 0. {
+        for edge in [-TRACK_EDGE, TRACK_EDGE] {
+            draw_divider(vertices, edge, style.lane_widen * style.opacity);
+        }
+    }
+}
+
+pub(super) fn draw_judgment_line(vertices: &mut Vec<Vertex>, expanded: bool, style: TrackStyle) {
     draw_critical_line(
         vertices,
         [-TRACK_EDGE, TRACK_EDGE],
         Texture::CriticalLine,
         1.,
     );
-    if style.lane_widen > 0.0 {
-        draw_extra_lanes(vertices, side, style);
+    if expanded && style.lane_widen > 0. {
+        let width = style.edge();
+        for x in [[-width, -TRACK_EDGE], [TRACK_EDGE, width]] {
+            draw_critical_line(vertices, x, Texture::ExtraCriticalLine, style.lane_widen);
+        }
     }
 }
 

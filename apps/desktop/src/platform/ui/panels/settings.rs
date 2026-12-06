@@ -1,5 +1,8 @@
 use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_dropdown};
-use crate::{platform::ui::input::volume_text, project::Appearance};
+use crate::{
+    platform::ui::input::volume_text,
+    project::{Appearance, SpectrumFrequency, SpectrumPreferences},
+};
 use arcade_presentation::ui::{
     Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
     dialog_rect, tokens,
@@ -62,7 +65,7 @@ impl ViewportWindow {
         }
     }
 }
-const PAGES: [(SettingsPage, &str, Sprite); 10] = [
+const PAGES: [(SettingsPage, &str, Sprite); 11] = [
     (SettingsPage::Appearance, "外观", Sprite::Settings),
     (SettingsPage::Video, "视频", Sprite::Camera),
     (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
@@ -70,6 +73,7 @@ const PAGES: [(SettingsPage, &str, Sprite); 10] = [
     (SettingsPage::Volume, "音频", Sprite::Volume),
     (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
     (SettingsPage::Grid, "网格线", Sprite::Grid),
+    (SettingsPage::Spectrum, "轨道频谱", Sprite::Volume),
     (SettingsPage::RadialMenu, "右键轮盘", Sprite::Settings),
     (SettingsPage::Agent, "AI 与 MCP", Sprite::Agent),
     (SettingsPage::About, "关于", Sprite::Folder),
@@ -230,6 +234,7 @@ impl ViewportWindow {
                 );
             }
             SettingsPage::Volume => self.audio_settings(frame, layout, body),
+            SettingsPage::Spectrum => self.spectrum_settings(frame, body),
             SettingsPage::Grid => {
                 for (i, (label, field, value)) in [
                     ("横向网格", TextField::GridX, &self.preferences.grid_x),
@@ -487,6 +492,95 @@ impl ViewportWindow {
                 Action::SelectFps,
             ),
             _ => {}
+        }
+    }
+
+    fn spectrum_settings(&self, frame: &mut Frame, body: Rect) {
+        let prefs = self.preferences.spectrum;
+        for (i, (title, description, action, value)) in [
+            (
+                "启用轨道频谱",
+                "在轨道上显示歌曲的对数频谱",
+                Action::ToggleSpectrum,
+                prefs.enabled,
+            ),
+            (
+                "播放与录制时隐藏",
+                "纯预览和 OBS 录制也使用此设置",
+                Action::ToggleSpectrumPlayback,
+                prefs.hide_in_playback,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = frame.setting_card_reserved(body, i, title, description, 118.);
+            toggle(frame, card, action, value);
+        }
+        let frequency =
+            frame.setting_card_reserved(body, 2, "频率分布", "选择低频在轨道上的位置", 382.);
+        frame.segmented_control(
+            Rect::new(frequency.right() - 380., frequency.y + 25., 354., 50.),
+            &[
+                SegmentedItem::new(
+                    Action::SpectrumFrequency(false),
+                    "左低右高",
+                    prefs.frequency == SpectrumFrequency::LeftToRight,
+                ),
+                SegmentedItem::new(
+                    Action::SpectrumFrequency(true),
+                    "中心对称",
+                    prefs.frequency == SpectrumFrequency::Centered,
+                ),
+            ],
+            tokens::FONT_BUTTON,
+        );
+        for (i, (title, description, action, value, [min, max])) in [
+            (
+                "噪底阈值",
+                "低于阈值的频谱完全透明",
+                Action::SpectrumFloor,
+                prefs.floor_db,
+                SpectrumPreferences::FLOOR,
+            ),
+            (
+                "增益",
+                "调整频谱的显示强度",
+                Action::SpectrumGain,
+                prefs.gain_db,
+                SpectrumPreferences::GAIN,
+            ),
+            (
+                "透明度",
+                "调整频谱覆盖轨道的浓淡",
+                Action::SpectrumOpacity,
+                prefs.opacity,
+                SpectrumPreferences::OPACITY,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = frame.setting_card_reserved(body, i + 3, title, description, 474.);
+            frame.slider(
+                Rect::new(card.right() - 466., card.y + 32., 304., 36.),
+                action,
+                (value - min) / (max - min),
+                true,
+                false,
+            );
+            let label = frame.label_value(|| match action {
+                Action::SpectrumOpacity => format!("{:.0}%", value * 100.),
+                Action::SpectrumGain if value > 0. => format!("{value:+.0} dB"),
+                _ => format!("{value:.0} dB"),
+            });
+            frame.text(
+                Rect::new(card.right() - 148., card.y + 26., 122., 48.),
+                &label,
+                tokens::FONT_BUTTON,
+                frame.colors.text,
+                Align::Center,
+            );
         }
     }
 

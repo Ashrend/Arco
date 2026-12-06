@@ -333,6 +333,18 @@ impl DocumentEngine {
         self.staging.is_some()
     }
 
+    /// Materializes the pending proposal for read-only consumers using the same commit rules.
+    pub fn staged_chart(&self) -> Result<Option<Chart>, EngineError> {
+        let Some(overlay) = self.staging() else {
+            return Ok(None);
+        };
+        let mut sandbox = Self::new(self.chart.clone());
+        sandbox.revision = self.revision;
+        sandbox.next_revision = self.next_revision;
+        sandbox.commit(overlay.transaction.clone())?;
+        Ok(Some(sandbox.chart))
+    }
+
     pub fn drain_changes(&mut self) -> Vec<ChangeSet> {
         self.pending_changes.drain(..).collect()
     }

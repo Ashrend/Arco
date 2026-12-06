@@ -1,12 +1,16 @@
+mod analysis;
 mod device;
 mod pcm;
+mod provider;
 mod resample;
 mod stretch;
 
 use super::{AudioFile, AudioOutputSettings, ProjectResult};
+pub(crate) use analysis::{AnalysisJob, AnalyzedAudio};
 pub use device::{AudioApiChoice, AudioStatus, audio_api_choices, available_audio_apis};
 use device::{MusicStream, Volume, device_buffer, output_device};
 pub(crate) use pcm::PlaybackRequest;
+pub(crate) use provider::CachedAudioProvider;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 use std::{
     fs::File,
@@ -32,6 +36,10 @@ pub struct PreviewAudio {
     last_error: Option<String>,
 }
 impl PreviewAudio {
+    pub fn analysis_provider(&self, mut provider: CachedAudioProvider) -> CachedAudioProvider {
+        provider.clips = Arc::clone(&self.clips);
+        provider
+    }
     pub fn configure(&mut self, settings: &AudioOutputSettings, compensate: bool) {
         if self.settings != *settings {
             self.settings.clone_from(settings);

@@ -343,6 +343,29 @@ impl ViewportWindow {
                 self.run_ui_command(&format!("fps {}", panels::FPS_VALUES[index as usize]))?
             }
             Action::ToggleGrid => self.chart.show_grid = !self.chart.show_grid,
+            Action::ToggleSpectrum
+            | Action::ToggleSpectrumPlayback
+            | Action::SpectrumFrequency(_) => {
+                use crate::project::SpectrumFrequency;
+                let mut prefs = self.preferences.clone();
+                let spectrum = &mut prefs.spectrum;
+                match action {
+                    Action::ToggleSpectrum => spectrum.enabled = !spectrum.enabled,
+                    Action::ToggleSpectrumPlayback => {
+                        spectrum.hide_in_playback = !spectrum.hide_in_playback
+                    }
+                    Action::SpectrumFrequency(false) => {
+                        spectrum.frequency = SpectrumFrequency::LeftToRight
+                    }
+                    Action::SpectrumFrequency(true) => {
+                        spectrum.frequency = SpectrumFrequency::Centered
+                    }
+                    _ => unreachable!(),
+                }
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                self.window.request_redraw();
+            }
             Action::ToggleWall => self.show_wall = !self.show_wall,
             Action::SkinReload => {
                 self.reload_skin()?;
@@ -464,6 +487,9 @@ impl ViewportWindow {
             Action::Seek
             | Action::Flow
             | Action::VolumeSlider(_)
+            | Action::SpectrumGain
+            | Action::SpectrumFloor
+            | Action::SpectrumOpacity
             | Action::HotkeyScroll
             | Action::SkinScroll
             | Action::SettingsOptionsScroll

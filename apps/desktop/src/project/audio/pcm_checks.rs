@@ -96,12 +96,10 @@ fn dense_judgments_and_seeks_mix_at_expected_pcm_frames() {
 fn arctap_and_missing_named_sound_use_arc_skin() {
     let mut request = fixture();
     request.sounds.arc = Some(request.music.clone());
-    let arc_tap = load_sound(&HitSound::ArcTap, &request, 8000, 1).unwrap();
+    let sample = |sound| load_sound(sound, &request.sounds, &request.effects, 8000, 1).unwrap();
+    let arc_tap = sample(&HitSound::ArcTap);
     assert!(arc_tap.iter().any(|&value| value != 0.));
-    assert_eq!(
-        arc_tap,
-        load_sound(&HitSound::Arc, &request, 8000, 1).unwrap()
-    );
+    assert_eq!(arc_tap, sample(&HitSound::Arc));
     let missing = HitSound::Custom("missing_wav".into());
-    assert_eq!(load_sound(&missing, &request, 8000, 1).unwrap(), arc_tap);
+    assert_eq!(sample(&missing), arc_tap);
 }

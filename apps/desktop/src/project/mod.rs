@@ -1,4 +1,5 @@
 mod audio;
+pub(crate) use audio::{AnalysisJob, AnalyzedAudio, CachedAudioProvider};
 mod faults;
 mod media;
 mod metadata;
@@ -26,7 +27,8 @@ pub use metadata::{Difficulty, ProjectMetadata};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
 pub use settings::{
-    Appearance, AudioOutputSettings, Preferences, config_directory, parse_resolution,
+    Appearance, AudioOutputSettings, Preferences, SpectrumFrequency, SpectrumPreferences,
+    config_directory, parse_resolution,
 };
 pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, background_folder, resolve_background};
 pub use songlist::SonglistSettings;

@@ -5,6 +5,7 @@ mod flash;
 mod ground;
 mod mesh;
 mod picking;
+mod spectrum;
 mod track;
 mod wall;
 
@@ -12,6 +13,9 @@ use std::time::Instant;
 
 pub use arcs::SfxMesh;
 pub use camera::{CameraMode, Viewport};
+pub use spectrum::{
+    SPECTRUM_BLOCK_ROWS, SpectrumLayer, SpectrumSpan, SpectrumStyle, TrackSpectrum, spectrum_block,
+};
 pub use track::{TrackHit, TrackStyle};
 pub use wall::WallHit;
 pub use wall::parse_grid;
@@ -122,6 +126,7 @@ pub struct PlayfieldFrame<'a> {
     pub view_projection: [[f32; 4]; 4],
     /// Ordered triangle list with linear RGB and straight alpha.
     pub vertices: &'a [Vertex],
+    pub spectrum: Option<TrackSpectrum<'a>>,
     pub track_hit: Option<TrackHit>,
     pub track_time: Option<ChartTimeMs>,
     pub note_hit: Option<NoteHit>,
@@ -200,6 +205,8 @@ pub struct Playfield {
     pub note_skin: NoteSkin,
     pub grid_x: Option<Vec<f32>>,
     pub grid_y: Option<Vec<f32>>,
+    pub spectrum: Option<SpectrumLayer>,
+    spectrum_spans: Vec<SpectrumSpan>,
 }
 
 impl Playfield {
@@ -296,13 +303,24 @@ impl Playfield {
         let mut track_time = None;
         let mut wall_hit = None;
         self.vertices.clear();
-        track::draw(
-            &mut self.vertices,
-            viewport,
-            self.side,
-            track,
-            &self.track_beats,
-        );
+        let spectrum = preview.as_ref().and(frame_time).and(self.spectrum.as_ref());
+        let after_surface = if spectrum.is_some() {
+            track::draw_surface(&mut self.vertices, viewport, self.side, track);
+            track::draw_expanded_surface(&mut self.vertices, self.side, track);
+            let after_surface = self.vertices.len();
+            track::draw_guides(&mut self.vertices, track, &self.track_beats);
+            track::draw_expanded_dividers(&mut self.vertices, track);
+            after_surface
+        } else {
+            track::draw(
+                &mut self.vertices,
+                viewport,
+                self.side,
+                track,
+                &self.track_beats,
+            );
+            0
+        };
         if let Some(preview) = preview {
             self.long_flashes.begin_sample(frame_time.is_some());
             self.beat_lines.clear();
@@ -314,15 +332,10 @@ impl Playfield {
                 &mut self.beat_lines,
             );
             ground::draw_grid(&mut self.vertices, track.edge(), &self.beat_lines);
-            ground::draw_notes(
-                &mut self.vertices,
-                &mut self.ground_foreground,
-                &preview,
-                self.side,
-                self.camera_mode,
-                &self.scene,
-                &mut self.long_flashes,
-            );
+            if let Some(spectrum) = spectrum {
+                spectrum.visible_spans(scroll, preview.time, &mut self.spectrum_spans);
+                track::draw_judgment_line(&mut self.vertices, true, track);
+            }
             if let Some(hit) = &mut cursor {
                 let target_distance = -hit.position[2];
                 let snapped = self
@@ -347,6 +360,21 @@ impl Playfield {
                 track_time = Some(time);
                 hit.position[2] = -scroll.distance(preview.time, time) as f32;
             }
+            if spectrum.is_some() && !self.hide_track_cursor {
+                track::draw_cursor(&mut self.vertices, track, cursor);
+            }
+            if spectrum.is_some() {
+                track::draw_sky_input(&mut self.vertices, viewport, track);
+            }
+            ground::draw_notes(
+                &mut self.vertices,
+                &mut self.ground_foreground,
+                &preview,
+                self.side,
+                self.camera_mode,
+                &self.scene,
+                &mut self.long_flashes,
+            );
             self.arcs.clear();
             arcs::draw_notes(
                 &mut self.arcs,
@@ -357,11 +385,13 @@ impl Playfield {
                 &mut self.long_flashes,
             );
             self.arcs.compose(&camera, &mut self.vertices, |vertices| {
-                if !self.hide_track_cursor {
+                if spectrum.is_none() && !self.hide_track_cursor {
                     track::draw_cursor(vertices, track, cursor);
                 }
             });
-            track::draw_sky_input(&mut self.vertices, viewport, track);
+            if spectrum.is_none() {
+                track::draw_sky_input(&mut self.vertices, viewport, track);
+            }
             self.judgment_effects.draw(
                 &mut self.vertices,
                 &camera,
@@ -414,6 +444,17 @@ impl Playfield {
             viewport,
             view_projection: camera.view_projection(),
             vertices: &self.vertices,
+            spectrum: spectrum.map(|layer| TrackSpectrum {
+                data: &layer.data,
+                generation: layer.generation,
+                style: SpectrumStyle {
+                    opacity: layer.style.opacity * track.opacity,
+                    ..layer.style
+                },
+                spans: &self.spectrum_spans,
+                half_width: track.edge(),
+                after_surface,
+            }),
             track_hit,
             track_time,
             note_hit: ray.and_then(|ray| picking::nearest(ray, &self.vertices)),

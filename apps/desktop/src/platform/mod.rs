@@ -25,10 +25,12 @@ use arcade_editor::{
 };
 use arcade_playback::Step;
 use arcade_presentation::{
-    playfield::{CameraMode, Playfield, Preview, Viewport},
+    playfield::{CameraMode, Playfield, Preview, SpectrumLayer, Viewport},
     ui::Panel,
 };
-use arcade_protocol::{AgentPermissionMode, McpRouter, PreviewRenderer, ProtocolContext};
+use arcade_protocol::{
+    AgentPermissionMode, McpRouter, McpVersion, PreviewRenderer, ProtocolContext,
+};
 use arcade_script::{ExecutionMode, ScriptHost};
 use winit::{
     application::ApplicationHandler,
@@ -154,7 +156,7 @@ impl ApplicationHandler<McpUserEvent> for App {
             let _ = event.reply.send(None);
             return;
         };
-        let response = viewport.handle_mcp_request(&event.request_json);
+        let response = viewport.handle_mcp_request(&event.request_json, event.version);
         let _ = event.reply.send(response);
     }
 
@@ -292,6 +294,9 @@ impl ApplicationHandler<McpUserEvent> for App {
             return;
         };
         let now = Instant::now();
+        if viewport.chart.poll_analysis() {
+            viewport.window.request_redraw();
+        }
         viewport.collect_import_warnings();
         viewport.update_held_input(now);
         viewport.update_touch_hold(now);
@@ -337,6 +342,12 @@ impl ApplicationHandler<McpUserEvent> for App {
             .next_play_frame
             .into_iter()
             .chain(maintaining.then_some(viewport.next_maintenance))
+            .chain(
+                viewport
+                    .chart
+                    .analyzing_audio()
+                    .then_some(now + Duration::from_millis(25)),
+            )
             .chain(viewport.obs.needs_poll().then_some(viewport.next_obs))
             .chain(viewport.notice_until)
             .chain(viewport.menu_deadline())
@@ -816,7 +827,15 @@ impl ViewportWindow {
         }
     }
 
-    fn handle_mcp_request(&mut self, raw: &str) -> Option<String> {
+    fn handle_mcp_request(&mut self, raw: &str, mut version: McpVersion) -> Option<String> {
+        if self.chart.poll_analysis() {
+            self.window.request_redraw();
+        }
+        let audio = self.chart.audio_provider().map(|mut provider| {
+            provider.spectrum_style = self.preferences.spectrum.style();
+            provider
+        });
+        let audio_loading = self.chart.analyzing_audio();
         let mut current_time = self.chart.time();
         let start_time = current_time;
         let mut camera_mode = self.playfield.camera_mode;
@@ -851,6 +870,11 @@ impl ViewportWindow {
                 base_bpm,
                 speed_setting,
                 renderer: Some(&mut gpu_renderer),
+                audio: audio
+                    .as_ref()
+                    .map(|provider| provider as &dyn arcade_protocol::AudioProvider),
+                audio_loading,
+                version: &mut version,
                 document_label: doc_label.as_deref(),
                 dirty: false,
                 notice: None,
@@ -932,6 +956,22 @@ impl ViewportWindow {
         };
     }
 
+    fn configure_spectrum(&mut self, player: bool) {
+        let prefs = self.preferences.spectrum;
+        let playing = self.chart.is_playing() || player || self.obs.is_recording();
+        self.playfield.spectrum = self
+            .chart
+            .analyzed_audio
+            .as_ref()
+            .filter(|_| prefs.enabled && !(prefs.hide_in_playback && playing))
+            .map(|audio| SpectrumLayer {
+                data: Arc::clone(&audio.spectrum),
+                generation: audio.generation,
+                source_offset_ms: self.chart.source_offset(),
+                style: prefs.style(),
+            });
+    }
+
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         self.poll_skin_background();
         if self.window.is_minimized() == Some(true) {
@@ -960,6 +1000,7 @@ impl ViewportWindow {
         self.playfield.track.phase = self.chart.track_phase();
         let playing = self.chart.is_playing();
         self.configure_edit_cursor();
+        self.configure_spectrum(layout.player > 0.);
         let preview = self.chart.preview();
         let frame = if self.chart.document.is_some() {
             self.playfield

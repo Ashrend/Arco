@@ -6,6 +6,7 @@ mod image_job;
 mod playfield;
 mod selection;
 mod skin;
+mod spectrum;
 mod ui;
 
 use std::{error::Error, io, path::PathBuf, sync::Arc};
@@ -63,6 +64,7 @@ struct SceneState {
     size: [u32; 2],
     filter: (bool, bool),
     generation: u64,
+    spectrum: Option<(u64, arcade_presentation::playfield::SpectrumStyle)>,
 }
 
 /// What a frame has to redraw once its scene is staged.
@@ -234,6 +236,10 @@ impl Graphics {
             size: [self.config.width, self.config.height],
             filter: self.filter_settings,
             generation: self.generation,
+            spectrum: frame
+                .spectrum
+                .as_ref()
+                .map(|layer| (layer.generation, layer.style)),
         };
         FramePlan {
             scene: moved || self.scene_state != Some(state),

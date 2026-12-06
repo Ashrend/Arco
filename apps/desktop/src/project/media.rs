@@ -66,26 +66,31 @@ impl ProjectMedia {
     }
 
     pub fn find_effects(&mut self, root: &Path, chart: &Chart) {
-        self.effects.clear();
-        let mut effects = std::collections::BTreeSet::new();
-        for (_, event) in chart.entries() {
-            if let EventKind::Arc(note) = &event.kind
-                && note.spec.effect.ends_with("_wav")
-            {
-                effects.insert(&note.spec.effect);
-            }
-        }
-        for effect in effects {
-            let basename = effect.strip_suffix("_wav").unwrap();
-            if basename
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                && let Some(audio) = AudioFile::open(root.join(format!("{basename}.wav")))
-            {
-                self.effects.insert(effect.clone(), audio);
-            }
+        self.effects = find_effects(root, chart);
+    }
+}
+
+pub(super) fn find_effects(root: &Path, chart: &Chart) -> BTreeMap<String, AudioFile> {
+    let mut found = BTreeMap::new();
+    let mut effects = std::collections::BTreeSet::new();
+    for (_, event) in chart.entries() {
+        if let EventKind::Arc(note) = &event.kind
+            && note.spec.effect.ends_with("_wav")
+        {
+            effects.insert(&note.spec.effect);
         }
     }
+    for effect in effects {
+        let basename = effect.strip_suffix("_wav").unwrap();
+        if basename
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && let Some(audio) = AudioFile::open(root.join(format!("{basename}.wav")))
+        {
+            found.insert(effect.clone(), audio);
+        }
+    }
+    found
 }
 
 pub(super) fn difficulty_overrides(root: &Path, difficulty: Difficulty) -> (bool, bool) {

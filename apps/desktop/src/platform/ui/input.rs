@@ -342,6 +342,19 @@ impl ViewportWindow {
                 }
                 self.chart.configure(&self.preferences);
             }
+            Some(Action::SpectrumGain) => {
+                let [min, max] = crate::project::SpectrumPreferences::GAIN;
+                self.preferences.spectrum.gain_db = (min + (max - min) * fraction).round();
+            }
+            Some(Action::SpectrumFloor) => {
+                let [min, max] = crate::project::SpectrumPreferences::FLOOR;
+                self.preferences.spectrum.floor_db = (min + (max - min) * fraction).round();
+            }
+            Some(Action::SpectrumOpacity) => {
+                let [min, max] = crate::project::SpectrumPreferences::OPACITY;
+                self.preferences.spectrum.opacity =
+                    ((min + (max - min) * fraction) * 100.).round() / 100.;
+            }
             _ => {}
         }
     }
@@ -350,7 +363,13 @@ impl ViewportWindow {
         self.ui.slider = None;
         if matches!(
             self.ui.pressed,
-            Some(Action::Flow | Action::VolumeSlider(_))
+            Some(
+                Action::Flow
+                    | Action::VolumeSlider(_)
+                    | Action::SpectrumGain
+                    | Action::SpectrumFloor
+                    | Action::SpectrumOpacity
+            )
         ) && let Err(error) = self.preferences.save(&self.preferences_path)
         {
             self.announce(format!("设置保存失败 · {error}"));
@@ -910,6 +929,9 @@ fn is_slider(action: Action) -> bool {
         Action::Seek
             | Action::Flow
             | Action::VolumeSlider(_)
+            | Action::SpectrumGain
+            | Action::SpectrumFloor
+            | Action::SpectrumOpacity
             | Action::HotkeyScroll
             | Action::SkinScroll
             | Action::SettingsOptionsScroll

@@ -7,8 +7,9 @@ use std::{
 };
 
 use crate::project::{
-    AudioStatus, Difficulty, Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio,
-    SkinSounds, SnapshotKind, WatchUpdate,
+    AnalysisJob, AnalyzedAudio, AudioStatus, CachedAudioProvider, Difficulty, Document,
+    ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds, SnapshotKind,
+    WatchUpdate,
 };
 use arcade_aff::{DecodedChart, SortMode};
 use arcade_chart::{Chart, ChartTimeMs};
@@ -30,6 +31,8 @@ pub(super) struct ChartView {
     phase: f32,
     track_phase_sample: Option<Instant>,
     audio: PreviewAudio,
+    analysis_job: Option<AnalysisJob>,
+    pub(super) analyzed_audio: Option<std::sync::Arc<AnalyzedAudio>>,
     pending_latency_alignment: bool,
     pub sort_mode: SortMode,
     watch: Option<ExternalWatch>,
@@ -60,6 +63,10 @@ impl ChartView {
             );
         }
         let preferences = Preferences::default();
+        let analysis_job = document
+            .as_ref()
+            .and_then(|source| source.project.as_ref())
+            .map(|project| AnalysisJob::start(&project.media.audio.path));
         let timeline = timeline_for(document.as_ref(), &decoded.chart, preferences.velocity);
         let time = document
             .as_ref()
@@ -83,6 +90,8 @@ impl ChartView {
             phase: 0.0,
             track_phase_sample: None,
             audio: PreviewAudio::default(),
+            analysis_job,
+            analyzed_audio: None,
             pending_latency_alignment: false,
             sort_mode: SortMode::Timing,
             watch: None,
@@ -126,6 +135,35 @@ impl ChartView {
             auto_judge: self.preferences.auto,
             play_start: self.transport.start().filter(|_| self.preferences.auto),
         }
+    }
+
+    pub fn poll_analysis(&mut self) -> bool {
+        let Some(result) = self.analysis_job.as_ref().and_then(AnalysisJob::poll) else {
+            return false;
+        };
+        self.analysis_job = None;
+        self.analyzed_audio = result;
+        true
+    }
+
+    pub fn analyzing_audio(&self) -> bool {
+        self.analysis_job.is_some()
+    }
+
+    pub fn audio_provider(&self) -> Option<CachedAudioProvider> {
+        let audio = self.analyzed_audio.as_ref()?.clone();
+        let root = self
+            .document
+            .as_ref()?
+            .path()
+            .parent()
+            .map(std::path::Path::to_owned);
+        Some(self.audio.analysis_provider(CachedAudioProvider::new(
+            audio,
+            self.preferences.global_audio_offset,
+            self.sounds.clone(),
+            root,
+        )))
     }
 
     pub fn click(&mut self, pointer: Pointer, modifiers: SelectionModifiers) {
@@ -588,8 +626,11 @@ impl ChartView {
         }
     }
 
-    fn source_offset(&self) -> i64 {
-        self.editor.chart().audio_offset.0 + i64::from(self.preferences.global_audio_offset)
+    pub(super) fn source_offset(&self) -> i64 {
+        arcade_playback::spectrum::source_offset(
+            self.editor.chart().audio_offset,
+            self.preferences.global_audio_offset,
+        )
     }
 
     pub fn resource_status(&self) -> Option<String> {

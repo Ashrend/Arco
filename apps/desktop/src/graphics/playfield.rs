@@ -3,7 +3,7 @@ use std::io;
 use arcade_presentation::playfield::{GuideAxis, PlayfieldFrame, Texture, Vertex};
 use wgpu as gpu;
 
-use super::{selection::SelectionPass, skin::Skin};
+use super::{selection::SelectionPass, skin::Skin, spectrum::SpectrumPass};
 
 pub const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 
@@ -28,6 +28,7 @@ pub struct PlayfieldPass {
     skin_layout: gpu::BindGroupLayout,
     selection: SelectionPass,
     mask_pipeline: gpu::RenderPipeline,
+    spectrum: SpectrumPass,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +164,7 @@ impl PlayfieldPass {
             skin_layout,
             selection: SelectionPass::new(device, color_format),
             mask_pipeline,
+            spectrum: SpectrumPass::new(device, queue, color_format, &camera_layout),
         })
     }
 
@@ -241,7 +243,15 @@ impl PlayfieldPass {
                 self.draw_geometry(&mut pass, backdrop, 0, false);
             }
             set_viewport(&mut pass, frame.viewport);
-            self.draw_geometry(&mut pass, scene, backdrop_count as u32, false);
+            if let Some(layer) = &frame.spectrum {
+                let (surface, foreground) = scene.split_at(layer.after_surface - backdrop_count);
+                self.draw_geometry(&mut pass, surface, backdrop_count as u32, false);
+                self.spectrum.draw(&mut pass, &self.camera_group);
+                pass.set_pipeline(&self.pipeline);
+                self.draw_geometry(&mut pass, foreground, layer.after_surface as u32, false);
+            } else {
+                self.draw_geometry(&mut pass, scene, backdrop_count as u32, false);
+            }
         }
         if frame.vertices.iter().any(|vertex| vertex.selected) {
             self.selection.resize(device, target.texture().size());
@@ -356,7 +366,7 @@ impl PlayfieldPass {
             self.camera = camera;
             changed = true;
         }
-        changed
+        self.spectrum.stage(device, queue, frame.spectrum.as_ref()) || changed
     }
 }
 

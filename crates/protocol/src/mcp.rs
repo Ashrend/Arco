@@ -12,6 +12,7 @@ use arcade_script::{ExecutionMode, ScriptHost};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::audio::{self, AnalysisRequest, AudioProvider, ClipRequest};
 use crate::policy::AgentPermissionMode;
 use crate::render::{
     PreviewRenderer, compose_strip_png, render_cross_section_png, render_orthographic_png,
@@ -24,7 +25,32 @@ use crate::spatial::{
     spatial_trajectory,
 };
 
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const LEGACY_PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum McpVersion {
+    November2024,
+    #[default]
+    March2025,
+}
+
+impl McpVersion {
+    pub fn parse(version: &str) -> Option<Self> {
+        match version {
+            LEGACY_PROTOCOL_VERSION => Some(Self::November2024),
+            MCP_PROTOCOL_VERSION => Some(Self::March2025),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::November2024 => LEGACY_PROTOCOL_VERSION,
+            Self::March2025 => MCP_PROTOCOL_VERSION,
+        }
+    }
+}
 
 /// Borrowed host state passed into `McpRouter::handle_request`.
 /// Shared identically by headless `--mcp` stdio mode and the live desktop window MCP bridge.
@@ -40,6 +66,9 @@ pub struct ProtocolContext<'a> {
     pub base_bpm: f32,
     pub speed_setting: u32,
     pub renderer: Option<&'a mut dyn PreviewRenderer>,
+    pub audio: Option<&'a dyn AudioProvider>,
+    pub audio_loading: bool,
+    pub version: &'a mut McpVersion,
     pub document_label: Option<&'a str>,
     /// Set to `true` whenever a tool mutates the chart, staging overlay, playhead, or camera.
     pub dirty: bool,
@@ -131,8 +160,14 @@ impl McpRouter {
         let id = id.unwrap_or(Value::Null);
 
         let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+            "initialize" => {
+                *ctx.version = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .and_then(McpVersion::parse)
+                    .unwrap_or_default();
+                Ok(json!({
+                "protocolVersion": ctx.version.as_str(),
                 "capabilities": {
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": false, "listChanged": false }
@@ -141,7 +176,8 @@ impl McpRouter {
                     "name": "arcade-go-mcp",
                     "version": env!("CARGO_PKG_VERSION")
                 }
-            })),
+                }))
+            }
             "ping" => Ok(json!({})),
             "resources/list" => Ok(json!({
                 "resources": [
@@ -149,6 +185,12 @@ impl McpRouter {
                         "uri": "arcade://guide/spatial",
                         "name": "Arcaea Spatial & AFF Geometry Guide",
                         "description": "Exact Arcaea coordinate system (arc_x, arc_y, 4 lanes, sky line), easing curves, occlusion auditing, and ProposeOnly workflow.",
+                        "mimeType": "text/markdown"
+                    },
+                    {
+                        "uri": "arcade://guide/audio",
+                        "name": "Audio-guided charting",
+                        "description": "Listen to the source and staged hitsounds, inspect the spectrogram, and locate transients.",
                         "mimeType": "text/markdown"
                     },
                     {
@@ -191,6 +233,9 @@ impl McpRouter {
                     "mimeType": "text/markdown",
                     "text": ARCAEA_SPATIAL_GUIDE
                 }]
+            })),
+            "arcade://guide/audio" => Ok(json!({
+                "contents": [{"uri": uri, "mimeType": "text/markdown", "text": audio::GUIDE}]
             })),
             "arcade://chart/summary" => {
                 let summary = build_summary_json(ctx);
@@ -236,6 +281,9 @@ impl McpRouter {
         args: &Value,
     ) -> Result<Value, String> {
         match name {
+            "audio_info" => tool_audio_info(ctx),
+            "audio_clip" => tool_audio_clip(ctx, args),
+            "audio_analyze_window" => tool_audio_analyze(ctx, args),
             "chart_summary" => Ok(text_json(&build_summary_json(ctx))),
             "chart_query" => tool_chart_query(ctx, args),
             "chart_diagnose" => tool_chart_diagnose(ctx),
@@ -263,6 +311,109 @@ impl McpRouter {
             other => Err(format!("未知工具: {other}")),
         }
     }
+}
+
+fn require_audio<'a>(ctx: &'a ProtocolContext<'_>) -> Result<&'a dyn AudioProvider, String> {
+    ctx.audio.ok_or_else(|| {
+        if ctx.audio_loading {
+            "Audio is loading. Call audio_info once analysis has completed.".into()
+        } else {
+            "No audio loaded. Open a project with audio or use --audio <path>.".into()
+        }
+    })
+}
+
+fn tool_audio_info(ctx: &ProtocolContext<'_>) -> Result<Value, String> {
+    match require_audio(ctx) {
+        Ok(provider) => {
+            let mut data = serde_json::to_value(provider.info(ctx.editor.chart()))
+                .map_err(|e| e.to_string())?;
+            data["loaded"] = json!(true);
+            data["loading"] = json!(false);
+            Ok(text_json(&data))
+        }
+        Err(error) => {
+            let mut result = text_json(&json!({
+                "loaded": false,
+                "loading": ctx.audio_loading,
+                "audio_offset_ms": ctx.editor.chart().audio_offset.0,
+                "has_hitsounds": false,
+                "has_spectrum": false,
+                "error": error,
+            }));
+            result["isError"] = json!(true);
+            Ok(result)
+        }
+    }
+}
+
+fn tool_audio_clip(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Value, String> {
+    let request = ClipRequest::parse(args)?;
+    let provider = require_audio(ctx)?;
+    let staged =
+        if request.include_staging && (request.mix_hitsounds || request.include_spectrogram_png) {
+            ctx.editor
+                .engine()
+                .staged_chart()
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+    let timeline = staged
+        .as_ref()
+        .map(|chart| Timeline::new(chart, ctx.base_bpm, ctx.speed_setting));
+    let chart = staged.as_ref().unwrap_or_else(|| ctx.editor.chart());
+    let timeline = timeline.as_ref().unwrap_or(ctx.timeline);
+    let pcm = provider.clip(chart, timeline, request)?;
+    let wav = audio::encode_wav(&pcm)?;
+    let native = *ctx.version == McpVersion::March2025;
+    let (peak, rms) = audio::levels(&pcm.samples);
+    let mut result = text_json(&json!({
+        "start_ms": request.start_ms,
+        "end_ms": request.end_ms,
+        "sample_rate": pcm.sample_rate,
+        "channels": pcm.channels,
+        "frames": pcm.samples.len() / usize::from(pcm.channels),
+        "bytes": wav.len(),
+        "note_count": pcm.mixed_hitsounds,
+        "rate": request.rate,
+        "peak_db": peak,
+        "rms_db": rms,
+        "native_audio": native,
+        "included_staging": staged.is_some(),
+    }));
+    let content = result["content"].as_array_mut().unwrap();
+    let data = base64::engine::general_purpose::STANDARD;
+    if native {
+        content.push(json!({"type": "audio", "data": data.encode(wav), "mimeType": "audio/wav"}));
+    }
+    if request.include_spectrogram_png {
+        let spectrum = provider.spectrum().ok_or("Audio spectrum is unavailable")?;
+        let png = audio::spectrogram_png(
+            spectrum,
+            provider.spectrum_style(),
+            provider.info(chart).source_offset_ms(),
+            request,
+            chart,
+            timeline,
+        )?;
+        content.push(json!({"type": "image", "data": data.encode(png), "mimeType": "image/png"}));
+    }
+    Ok(result)
+}
+
+fn tool_audio_analyze(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Value, String> {
+    let request = AnalysisRequest::parse(args)?;
+    let provider = require_audio(ctx)?;
+    let spectrum = provider.spectrum().ok_or("Audio spectrum is unavailable")?;
+    let chart = ctx.editor.chart();
+    Ok(text_json(&request.analyze(
+        spectrum,
+        provider.info(chart).source_offset_ms(),
+        chart,
+        ctx.timeline,
+        ctx.grid_density,
+    )))
 }
 
 /// Runs a blocking line-delimited JSON-RPC 2.0 MCP loop on `reader` / `writer` (stdio).
@@ -1157,6 +1308,38 @@ fn json_to_param(v: &Value) -> ParamValue {
 
 fn tool_definitions() -> Value {
     json!([
+        {
+            "name": "audio_info",
+            "annotations": { "readOnlyHint": true },
+            "description": "Get the source, sample rate, channels, duration, chart/global offsets, and availability of hitsounds and analysis.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "audio_clip",
+            "annotations": { "readOnlyHint": true },
+            "description": "Listen to a chart-time window of up to 30 seconds. Optionally mix the current or staged chart's hitsounds and attach a beat- and note-marked spectrogram.",
+            "inputSchema": { "type": "object", "required": ["start_ms", "end_ms"], "properties": {
+                "start_ms": { "type": "integer" }, "end_ms": { "type": "integer" },
+                "mix_hitsounds": { "type": "boolean", "default": false },
+                "include_staging": { "type": "boolean", "default": true },
+                "music_gain": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.85 },
+                "hitsound_gain": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.8 },
+                "rate": { "type": "number", "enum": [0.5, 0.75, 1.0], "default": 1.0 },
+                "sample_rate": { "type": "integer", "minimum": 8000, "maximum": 48000, "default": 16000 },
+                "mono": { "type": "boolean", "default": true },
+                "include_spectrogram_png": { "type": "boolean", "default": false }
+            } }
+        },
+        {
+            "name": "audio_analyze_window",
+            "annotations": { "readOnlyHint": true },
+            "description": "Locate transient onsets in a chart-time window of up to 30 seconds, with frequency band ratios, beat snap candidates, and signed nearest-note offsets.",
+            "inputSchema": { "type": "object", "required": ["start_ms", "end_ms"], "properties": {
+                "start_ms": { "type": "integer" }, "end_ms": { "type": "integer" },
+                "sensitivity": { "type": "number", "minimum": 0.1, "maximum": 4, "default": 1 },
+                "snap_subdivision": { "type": "integer", "minimum": 1, "maximum": 64 }
+            } }
+        },
         {
             "name": "chart_summary",
             "description": "Get chart overview: note counts, timing groups, revision, current Agent permission mode (read_only / propose_only / full_edit), playhead time, and pending proposal status.",

@@ -42,18 +42,54 @@ type ClipKey = (u32, u16, HitSound);
 pub(super) struct ClipCache(Mutex<HashMap<ClipKey, Clip>>);
 
 impl ClipCache {
-    fn load(&self, sound: HitSound, request: &PlaybackRequest, hz: u32, channels: u16) -> Clip {
+    pub(super) fn load(
+        &self,
+        sound: HitSound,
+        sounds: &SkinSounds,
+        effects: &BTreeMap<String, AudioFile>,
+        hz: u32,
+        channels: u16,
+    ) -> Clip {
         let key = (hz, channels, sound);
         if let Some(clip) = self.0.lock().unwrap().get(&key).cloned() {
             return clip;
         }
-        let clip = load_sound(&key.2, request, hz, channels).unwrap_or_else(|error| {
+        let clip = load_sound(&key.2, sounds, effects, hz, channels).unwrap_or_else(|error| {
             eprintln!("谱面音效解码失败。{error}");
             Arc::from([])
         });
         self.0.lock().unwrap().insert(key, clip.clone());
         clip
     }
+}
+
+pub(super) fn sound_asset(
+    sound: &HitSound,
+    effects: &BTreeMap<String, AudioFile>,
+) -> (HitSound, Option<usize>) {
+    match sound {
+        HitSound::Arc => (HitSound::Arc, Some(0)),
+        HitSound::Tap => (HitSound::Tap, Some(1)),
+        HitSound::ArcTap => (HitSound::Arc, Some(1)),
+        HitSound::Custom(name) if effects.contains_key(name) => (sound.clone(), None),
+        HitSound::Custom(_) => (HitSound::Arc, Some(1)),
+    }
+}
+
+pub(super) fn suppress_repeat(
+    last_hit_ms: &mut [Option<i64>; 2],
+    group: Option<usize>,
+    ms: i64,
+) -> bool {
+    let Some(group) = group else {
+        return false;
+    };
+    let last = &mut last_hit_ms[group];
+    if last.is_some_and(|previous| ms.saturating_sub(previous) <= 9) {
+        return true;
+    }
+    *last = Some(ms);
+    false
 }
 
 struct Voice {
@@ -110,18 +146,13 @@ impl PcmMixer {
             if stopped.load(Ordering::Acquire) {
                 break;
             }
-            let (asset, group) = match sound {
-                HitSound::Arc => (HitSound::Arc, Some(0)),
-                HitSound::Tap => (HitSound::Tap, Some(1)),
-                HitSound::ArcTap => (HitSound::Arc, Some(1)),
-                HitSound::Custom(name) if request.effects.contains_key(name) => {
-                    (sound.clone(), None)
-                }
-                HitSound::Custom(_) => (HitSound::Arc, Some(1)),
-            };
+            let (asset, group) = sound_asset(sound, &request.effects);
             clips.insert(
                 sound.clone(),
-                (cache.load(asset, &request, hz, channels), group),
+                (
+                    cache.load(asset, &request.sounds, &request.effects, hz, channels),
+                    group,
+                ),
             );
         }
         Ok(Self {
@@ -156,14 +187,10 @@ impl PcmMixer {
                 if let Some((samples, group)) = self.clips.get(&cue.sound)
                     && !samples.is_empty()
                 {
-                    if let Some(group) = group {
-                        // Cues are chronological. Of the last six accepted time keys, only
-                        // the newest can be closest. Seeking starts a fresh mixer and history.
-                        let last = &mut self.last_hit_ms[*group];
-                        if last.is_some_and(|ms| cue.time.0.saturating_sub(ms) <= 9) {
-                            continue;
-                        }
-                        *last = Some(cue.time.0);
+                    // Cues are chronological. Of the last six accepted time keys, only
+                    // the newest can be closest. Seeking starts a fresh mixer and history.
+                    if suppress_repeat(&mut self.last_hit_ms, *group, cue.time.0) {
+                        continue;
                     }
                     self.voices.push(Voice {
                         samples: samples.clone(),
@@ -192,15 +219,15 @@ impl PcmMixer {
 
 fn load_sound(
     sound: &HitSound,
-    request: &PlaybackRequest,
+    sounds: &SkinSounds,
+    effects: &BTreeMap<String, AudioFile>,
     hz: u32,
     channels: u16,
 ) -> ProjectResult<Arc<[f32]>> {
-    let sounds = &request.sounds;
     let (files, fallback) = match sound {
         HitSound::Tap => ([sounds.tap.as_ref(), None], TAP),
         HitSound::Arc | HitSound::ArcTap => ([sounds.arc.as_ref(), None], ARC),
-        HitSound::Custom(key) => ([request.effects.get(key), sounds.arc.as_ref()], ARC),
+        HitSound::Custom(key) => ([effects.get(key), sounds.arc.as_ref()], ARC),
     };
     for file in files.into_iter().flatten() {
         if let Ok(input) = File::open(&file.path)

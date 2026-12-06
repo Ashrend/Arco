@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     ffi::OsString,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
     sync::{
@@ -13,14 +13,18 @@ use std::{
     time::Duration,
 };
 
-use arcade_protocol::{AgentPermissionMode, HeadlessSession};
+use arcade_protocol::{AgentPermissionMode, HeadlessSession, McpVersion};
 use winit::event_loop::EventLoopProxy;
 
-use crate::project::{Document, NEW_CHART, config_directory};
+use crate::project::{
+    AnalyzedAudio, CachedAudioProvider, Document, NEW_CHART, Preferences, SkinAssets,
+    config_directory,
+};
 
 /// User event dispatched from the local MCP listener thread onto the `winit` single-writer loop.
 pub struct McpUserEvent {
     pub request_json: String,
+    pub version: McpVersion,
     pub reply: mpsc::SyncSender<Option<String>>,
 }
 
@@ -99,6 +103,8 @@ fn handle_http_connection(
     mut stream: TcpStream,
     proxy: &EventLoopProxy<McpUserEvent>,
 ) -> std::io::Result<()> {
+    // A request body can arrive in a later packet than its headers.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -112,6 +118,7 @@ fn handle_http_connection(
     let path = parts.next().unwrap_or("/");
 
     let mut content_length = 0usize;
+    let mut version = McpVersion::default();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -121,11 +128,22 @@ fn handle_http_connection(
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-            && let Ok(len) = v.trim().parse::<usize>()
-        {
-            content_length = len.min(8 * 1024 * 1024);
+        if let Some((key, value)) = trimmed.split_once(':') {
+            if key.eq_ignore_ascii_case("content-length")
+                && let Ok(len) = value.trim().parse::<usize>()
+            {
+                content_length = len.min(8 * 1024 * 1024);
+            } else if key.eq_ignore_ascii_case("mcp-protocol-version") {
+                let Some(selected) = McpVersion::parse(value.trim()) else {
+                    return write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"error":"unsupported MCP protocol version"}"#,
+                    );
+                };
+                version = selected;
+            }
         }
     }
 
@@ -150,6 +168,7 @@ fn handle_http_connection(
     if proxy
         .send_event(McpUserEvent {
             request_json,
+            version,
             reply: tx,
         })
         .is_err()
@@ -194,9 +213,10 @@ fn write_http_response(
     stream.flush()
 }
 
-/// Runs headless stdio MCP mode (`arcade-go --mcp [path] [--mode readonly|propose|full] [--scripts <dir>]`).
+/// Runs headless stdio MCP mode with optional AFF/project, audio, permissions, and script paths.
 pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let mut target_path: Option<PathBuf> = None;
+    let mut audio_path: Option<PathBuf> = None;
     let mut mode = AgentPermissionMode::ProposeOnly;
     let mut extra_scripts: Vec<PathBuf> = Vec::new();
 
@@ -205,6 +225,16 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         let arg = args[i].to_string_lossy();
         match arg.as_ref() {
             "--mcp" => {}
+            "--audio" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .filter(|value| !value.to_string_lossy().starts_with("--"))
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "--audio 需要音频文件路径")
+                    })?;
+                audio_path = Some(PathBuf::from(value));
+            }
             "--mode" => {
                 i += 1;
                 if let Some(val) = args.get(i) {
@@ -220,6 +250,9 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             other if other.starts_with("--mode=") => {
                 mode = other.trim_start_matches("--mode=").parse()?;
             }
+            other if other.starts_with("--audio=") => {
+                audio_path = Some(PathBuf::from(other.trim_start_matches("--audio=")));
+            }
             other if other.starts_with("--scripts=") => {
                 extra_scripts.push(PathBuf::from(other.trim_start_matches("--scripts=")));
             }
@@ -231,12 +264,16 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         i += 1;
     }
 
+    let mut project_audio = None;
     let mut session = if let Some(path) = target_path {
         let (doc, decoded) = Document::open(&path)?;
         let mut s = HeadlessSession::new(decoded.chart, mode)?;
         if let Some(project) = &doc.project {
             s.base_bpm = project.base_bpm();
+            s.timeline =
+                arcade_playback::Timeline::new(s.editor.chart(), s.base_bpm, s.speed_setting);
             s.load_scripts_dir(&project.root().join("ExternalTools"));
+            project_audio = Some(project.media.audio.path.clone());
         }
         s.document_path = Some(doc.path().to_path_buf());
         s
@@ -245,7 +282,45 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         HeadlessSession::new(decoded.chart, mode)?
     };
 
-    session.load_scripts_dir(&config_directory().join("ExternalTools"));
+    let config = config_directory();
+    let effect_root = session
+        .document_path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let audio =
+        if let Some(path) = audio_path.or(project_audio) {
+            Some(AnalyzedAudio::open(&path).map_err(|err| {
+                io::Error::other(format!("无法加载音频 {}: {err}", path.display()))
+            })?)
+        } else {
+            effect_root.and_then(|dir| {
+                ["base.ogg", "base.wav", "base.mp3"]
+                    .into_iter()
+                    .find_map(|name| {
+                        let path = dir.join(name);
+                        if !path.is_file() {
+                            return None;
+                        }
+                        AnalyzedAudio::open(&path)
+                            .map_err(|err| eprintln!("无法加载音频 {}: {err}", path.display()))
+                            .ok()
+                    })
+            })
+        };
+    if let Some(audio) = audio {
+        let settings = Preferences::load(&config.join("Preferences.json")).unwrap_or_default();
+        let sounds = SkinAssets::load(&settings).sounds;
+        let mut provider = CachedAudioProvider::new(
+            Arc::new(audio),
+            settings.global_audio_offset,
+            sounds,
+            effect_root.map(std::path::Path::to_owned),
+        );
+        provider.spectrum_style = settings.spectrum.style();
+        session.audio = Some(Box::new(provider));
+    }
+
+    session.load_scripts_dir(&config.join("ExternalTools"));
     for dir in extra_scripts {
         session.load_scripts_dir(&dir);
     }

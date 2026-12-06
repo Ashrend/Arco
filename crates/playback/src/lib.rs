@@ -2,6 +2,7 @@ mod arc_relationships;
 mod scene;
 mod score;
 mod sounds;
+pub mod spectrum;
 mod timing;
 mod transport;
 pub use sounds::{HitSound, SoundCue};

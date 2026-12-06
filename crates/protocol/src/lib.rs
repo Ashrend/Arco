@@ -1,5 +1,6 @@
 //! Open MCP protocol server, Arcaea spatial & occlusion analyzer, and multi-view preview renderer.
 
+pub mod audio;
 pub mod mcp;
 pub mod policy;
 pub mod render;
@@ -13,7 +14,8 @@ use arcade_playback::Timeline;
 use arcade_presentation::playfield::CameraMode;
 use arcade_script::ScriptHost;
 
-pub use mcp::{MCP_PROTOCOL_VERSION, McpRouter, ProtocolContext, run_stdio_loop};
+pub use audio::{AudioInfo, AudioProvider, ClipRequest, PcmClip, encode_wav};
+pub use mcp::{MCP_PROTOCOL_VERSION, McpRouter, McpVersion, ProtocolContext, run_stdio_loop};
 pub use policy::AgentPermissionMode;
 pub use render::{
     Canvas, PreviewRenderer, compose_strip_png, decode_rgba_png, encode_rgba_png,
@@ -43,6 +45,8 @@ pub struct HeadlessSession {
     pub base_bpm: f32,
     pub speed_setting: u32,
     pub document_path: Option<PathBuf>,
+    pub audio: Option<Box<dyn AudioProvider>>,
+    version: McpVersion,
 }
 
 impl HeadlessSession {
@@ -61,6 +65,8 @@ impl HeadlessSession {
             base_bpm: 100.0,
             speed_setting: 30,
             document_path: None,
+            audio: None,
+            version: McpVersion::default(),
         })
     }
 
@@ -95,6 +101,9 @@ impl HeadlessSession {
             base_bpm: self.base_bpm,
             speed_setting: self.speed_setting,
             renderer: None,
+            audio: self.audio.as_deref(),
+            audio_loading: false,
+            version: &mut self.version,
             document_label: label.as_deref(),
             dirty: false,
             notice: None,
@@ -123,6 +132,9 @@ impl HeadlessSession {
             base_bpm: self.base_bpm,
             speed_setting: self.speed_setting,
             renderer: None,
+            audio: self.audio.as_deref(),
+            audio_loading: false,
+            version: &mut self.version,
             document_label: label.as_deref(),
             dirty: false,
             notice: None,

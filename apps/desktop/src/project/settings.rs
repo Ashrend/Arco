@@ -5,6 +5,7 @@ use std::{
 };
 
 use arcade_aff::SortMode;
+use arcade_presentation::playfield::SpectrumStyle;
 use serde::{Deserialize, Serialize};
 
 use super::{ProjectResult, write_atomic};
@@ -31,6 +32,53 @@ pub struct AudioOutputSettings {
     pub driver: Option<String>,
     pub device_frames: u32,
     pub input_frames: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum SpectrumFrequency {
+    #[default]
+    LeftToRight,
+    Centered,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct SpectrumPreferences {
+    pub enabled: bool,
+    pub hide_in_playback: bool,
+    pub frequency: SpectrumFrequency,
+    pub floor_db: f32,
+    pub gain_db: f32,
+    pub opacity: f32,
+}
+
+impl Default for SpectrumPreferences {
+    fn default() -> Self {
+        let style = SpectrumStyle::default();
+        Self {
+            enabled: false,
+            hide_in_playback: true,
+            frequency: SpectrumFrequency::LeftToRight,
+            floor_db: style.floor_db,
+            gain_db: style.gain_db,
+            opacity: style.opacity,
+        }
+    }
+}
+
+impl SpectrumPreferences {
+    pub const FLOOR: [f32; 2] = [-84., -42.];
+    pub const GAIN: [f32; 2] = [-12., 18.];
+    pub const OPACITY: [f32; 2] = [0.15, 0.95];
+
+    pub fn style(self) -> SpectrumStyle {
+        SpectrumStyle {
+            centered: self.frequency == SpectrumFrequency::Centered,
+            floor_db: self.floor_db,
+            gain_db: self.gain_db,
+            opacity: self.opacity,
+        }
+    }
 }
 
 impl AudioOutputSettings {
@@ -67,6 +115,7 @@ pub struct Preferences {
     pub force_audio_sync: bool,
     pub auto_audio_latency: bool,
     pub audio_output: AudioOutputSettings,
+    pub spectrum: SpectrumPreferences,
     pub auto: bool,
     pub global_audio_offset: i32,
     pub chart_sort_mode: u8,
@@ -108,6 +157,7 @@ impl Default for Preferences {
             force_audio_sync: false,
             auto_audio_latency: true,
             audio_output: AudioOutputSettings::default(),
+            spectrum: SpectrumPreferences::default(),
             auto: false,
             global_audio_offset: 0,
             chart_sort_mode: 0,
@@ -143,6 +193,13 @@ impl Preferences {
         settings.velocity = settings.velocity.clamp(30, 195);
         settings.music_volume = settings.music_volume.min(100);
         settings.effect_volume = settings.effect_volume.min(100);
+        for (value, [min, max]) in [
+            (&mut settings.spectrum.opacity, SpectrumPreferences::OPACITY),
+            (&mut settings.spectrum.floor_db, SpectrumPreferences::FLOOR),
+            (&mut settings.spectrum.gain_db, SpectrumPreferences::GAIN),
+        ] {
+            *value = value.clamp(min, max);
+        }
         for frames in [
             &mut settings.audio_output.device_frames,
             &mut settings.audio_output.input_frames,
