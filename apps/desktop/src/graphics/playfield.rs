@@ -44,7 +44,11 @@ impl DrawMode {
     fn for_texture(texture: Texture) -> Self {
         match texture {
             Texture::ArcTap(_) | Texture::SfxArcTap(..) => Self::DepthWrite,
-            Texture::ParticleNote | Texture::ParticleSfxTap => Self::TapEffect,
+            Texture::ParticleNote
+            | Texture::ParticleSfxTap
+            | Texture::HitPure
+            | Texture::HitFar
+            | Texture::HitLost => Self::TapEffect,
             Texture::ParticleArc => Self::LongEffect,
             _ => Self::Transparent,
         }

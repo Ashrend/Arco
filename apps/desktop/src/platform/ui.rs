@@ -69,6 +69,8 @@ pub(super) struct UiState {
     songlist: Option<songlist::SonglistDraft>,
     rebind: Option<u8>,
     held_keys: HashSet<KeyCode>,
+    last_combo: u64,
+    combo_pulsed: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +135,7 @@ impl MarkingPage {
 
 const MENU_FADE: Duration = Duration::from_millis(150);
 const SHUTTER_TIME: Duration = Duration::from_millis(650);
+const COMBO_PULSE_TIME: Duration = Duration::from_millis(120);
 
 enum Shutter {
     Closing {
@@ -284,6 +287,14 @@ impl ViewportWindow {
             self.group_label(active)
         };
         let score = self.chart.score();
+        let combo_pulse = self.ui.combo_pulsed.map_or(0.0, |started| {
+            let t = (Instant::now()
+                .saturating_duration_since(started)
+                .as_secs_f32()
+                / COMBO_PULSE_TIME.as_secs_f32())
+            .clamp(0.0, 1.0);
+            (1.0 - t).powi(2)
+        });
         let startup = self.entrance(self.ui.startup);
         let state = EditorHud {
             chrome_opacity: 1. - 0.38 * startup * startup,
@@ -302,6 +313,7 @@ impl ViewportWindow {
             progress,
             score: score.points,
             combo: score.combo,
+            combo_pulse,
             combo_color: self.combo_color,
             rate: self.chart.rate(),
             velocity: self.preferences.velocity,
@@ -385,6 +397,10 @@ impl ViewportWindow {
             || self.ui.shutter.is_some()
             || self
                 .ui
+                .combo_pulsed
+                .is_some_and(|started| now.saturating_duration_since(started) < COMBO_PULSE_TIME)
+            || self
+                .ui
                 .menu
                 .is_some_and(|menu| now.saturating_duration_since(menu.entered) < MENU_FADE)
     }
@@ -419,6 +435,13 @@ impl ViewportWindow {
     }
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
+        let combo = self.chart.score().combo;
+        if combo > self.ui.last_combo && self.chart.is_playing() && combo >= 2 {
+            self.ui.combo_pulsed = Some(now);
+        } else if combo < self.ui.last_combo || combo < 2 {
+            self.ui.combo_pulsed = None;
+        }
+        self.ui.last_combo = combo;
         if self.ui.playback.player && !self.chart.is_playing() {
             self.ui.playback.set(false, now);
         } else if self.obs.is_recording() && self.ui.held.is_none() && self.chart.is_playing() {

@@ -6,7 +6,7 @@ use std::{io, path::Path, sync::Arc};
 
 use arcade_presentation::ui::{
     Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sector,
-    Sprite,
+    Sprite, TextEffect,
 };
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
@@ -254,6 +254,31 @@ impl UiPass {
                         self.label(queue, layout, label);
                     }
                 }
+                Paint::HudLabel {
+                    rect,
+                    value,
+                    size,
+                    color,
+                    effect,
+                    align,
+                    font,
+                    tabular,
+                } => {
+                    self.hud_label(
+                        queue,
+                        layout,
+                        HudLabel {
+                            rect: *rect,
+                            value,
+                            size: *size,
+                            color: *color,
+                            effect: *effect,
+                            align: *align,
+                            font: *font,
+                            tabular: *tabular,
+                        },
+                    );
+                }
                 Paint::Line {
                     from,
                     to,
@@ -364,6 +389,129 @@ impl UiPass {
                 self.quad(layout, patch, tile, color, layout.bounds);
             }
         }
+    }
+
+    fn hud_label(&mut self, queue: &gpu::Queue, layout: &Layout, label: HudLabel<'_>) {
+        let clip = label.rect.intersect(layout.bounds);
+        if clip.width <= 0. || clip.height <= 0. || label.value.is_empty() {
+            return;
+        }
+        let size = Font::physical_size(label.size, layout.scale);
+        let glyphs: Vec<(char, atlas::Glyph)> = label
+            .value
+            .chars()
+            .map(|ch| {
+                let printable = if ch.is_whitespace() && ch != '\u{3000}' {
+                    ' '
+                } else {
+                    ch
+                };
+                (ch, self.atlas.glyph(queue, printable, size, label.font))
+            })
+            .collect();
+        let cell_width = if label.tabular {
+            let max_advance = ('0'..='9')
+                .map(|digit| {
+                    self.atlas
+                        .glyph(queue, digit, size, label.font)
+                        .metrics
+                        .advance_width
+                })
+                .fold(0.0_f32, f32::max);
+            (max_advance * 0.95).round().max(1.0)
+        } else {
+            0.0
+        };
+        let total_width: f32 = glyphs
+            .iter()
+            .map(|(ch, glyph)| {
+                if label.tabular && ch.is_ascii_digit() {
+                    cell_width
+                } else {
+                    glyph.metrics.advance_width
+                }
+            })
+            .sum();
+        // Center optically on cap-height ('0' for digits, 'H' for mixed text) so labels with or
+        // without descenders (e.g. "Beyond 11" vs "Future 10") share the exact same baseline.
+        let reference_ch = if label.tabular { '0' } else { 'H' };
+        let reference = self.atlas.glyph(queue, reference_ch, size, label.font);
+        let bounds = if reference.tile.is_some() {
+            [
+                -(reference.metrics.height as f32 + reference.metrics.ymin as f32),
+                -(reference.metrics.ymin as f32),
+            ]
+        } else {
+            self.atlas.line_bounds(label.font, size)
+        };
+        let mut vertical = fit::VerticalBounds::default();
+        vertical.include(bounds, 0.0);
+        let cy = label.rect.center()[1] * layout.scale;
+        let baseline = (cy + vertical.center_offset()).round();
+        let left = label.rect.x * layout.scale;
+        let right = label.rect.right() * layout.scale;
+        let start_x = match label.align {
+            Align::Left => left,
+            Align::Center => (left + right - total_width) * 0.5,
+            Align::Right => right - total_width,
+        }
+        .round();
+
+        let mut draw_pass = |offset: [f32; 2], color: Color| {
+            let mut cursor = 0.0_f32;
+            for (ch, glyph) in &glyphs {
+                let metrics = glyph.metrics;
+                let step = if label.tabular && ch.is_ascii_digit() {
+                    cell_width
+                } else {
+                    metrics.advance_width
+                };
+                if let Some(tile) = glyph.tile {
+                    let center_bias = if label.tabular && ch.is_ascii_digit() {
+                        (cell_width - metrics.advance_width) * 0.5
+                    } else {
+                        0.0
+                    };
+                    let rect = device_rect(
+                        layout,
+                        [
+                            start_x
+                                + (cursor + center_bias + metrics.xmin as f32).round()
+                                + offset[0],
+                            baseline - (metrics.height as f32 + metrics.ymin as f32) + offset[1],
+                        ],
+                        [tile.width as f32, tile.height as f32],
+                    );
+                    self.quad_uv(layout, rect, tile.edges(), color, clip);
+                }
+                cursor += step;
+            }
+        };
+
+        match label.effect {
+            TextEffect::None => {}
+            TextEffect::Shadow(shadow) => {
+                let d = (1.4 * layout.scale).clamp(1.0, 2.5);
+                draw_pass([d * 0.45, d * 1.15], shadow);
+            }
+            TextEffect::Outline(outline) => {
+                let r = (1.1 * layout.scale).clamp(0.85, 1.85);
+                let d = (r * 0.707).max(0.75);
+                for offset in [
+                    [-r, 0.0],
+                    [r, 0.0],
+                    [0.0, -r],
+                    [0.0, r],
+                    [-d, -d],
+                    [d, -d],
+                    [-d, d],
+                    [d, d],
+                ] {
+                    draw_pass(offset, outline);
+                }
+            }
+        }
+        draw_pass([0.0, 0.0], label.color);
     }
 
     fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
@@ -730,6 +878,18 @@ struct Label<'a> {
     align: Align,
     font: Font,
     edit: Option<EditMark>,
+}
+
+#[derive(Clone, Copy)]
+struct HudLabel<'a> {
+    rect: Rect,
+    value: &'a str,
+    size: f32,
+    color: Color,
+    effect: TextEffect,
+    align: Align,
+    font: Font,
+    tabular: bool,
 }
 
 /// The part of a shadow that an opaque card drawn right after it hides, in the shadow's device-pixel

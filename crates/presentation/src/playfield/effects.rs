@@ -91,6 +91,7 @@ impl JudgmentEffects {
                     Duration::from_millis(age as u64),
                     sfx,
                 );
+                pure_popup(vertices, camera, anchor, Duration::from_millis(age as u64));
             }
         };
         for (location, event) in preview.chart.entries() {
@@ -182,13 +183,21 @@ impl JudgmentEffects {
                     0.0
                 };
                 long_flash(vertices, camera, anchor, seconds, particle);
+                if frame_time.is_some() {
+                    // Periodic PURE feedback on active Hold / Arc emitters without stacking.
+                    let period = 0.24_f64;
+                    let phase = seconds % period;
+                    pure_popup(vertices, camera, anchor, Duration::from_secs_f64(phase));
+                }
             }
         }
         if let Some(now) = frame_time {
             self.emitters.retain(|_, state| state.last_sample == now);
             self.hits.retain(|hit| {
                 let age = now.saturating_duration_since(hit.started);
-                tap_flash(vertices, camera, hit.anchor, age, hit.sfx)
+                let alive = tap_flash(vertices, camera, hit.anchor, age, hit.sfx);
+                let text_alive = pure_popup(vertices, camera, hit.anchor, age);
+                alive || text_alive
             });
         }
     }
@@ -262,6 +271,47 @@ fn long_flash(
         }
         .quad(vertices, camera.billboard(point, size * 0.014));
     }
+}
+
+fn pure_popup(
+    vertices: &mut Vec<Vertex>,
+    camera: &Camera,
+    position: [f32; 3],
+    age: Duration,
+) -> bool {
+    const TOTAL_MS: f32 = 265.0;
+    let ms = age.as_secs_f32() * 1000.0;
+    if ms >= TOTAL_MS {
+        return false;
+    }
+    let t = (ms / TOTAL_MS).clamp(0.0, 1.0);
+    // Crisp pop-in (0..55 ms), clean hold, smooth fade-out (165..265 ms).
+    let pop = if ms < 55.0 {
+        let p = ms / 55.0;
+        0.82 + 0.24 * (1.0 - (1.0 - p).powi(2))
+    } else if ms < 105.0 {
+        1.06 - 0.06 * ((ms - 55.0) / 50.0)
+    } else {
+        1.0
+    };
+    let alpha = if ms < 165.0 {
+        1.0
+    } else {
+        (1.0 - (ms - 165.0) / (TOTAL_MS - 165.0)).clamp(0.0, 1.0)
+    };
+    let rise = 0.95 + 0.72 * (1.0 - (1.0 - t).powi(2));
+    let effect = camera.effect_position(position);
+    let center = camera.plane_offset(effect, [0.0, rise]);
+    let half_w = 1.28 * pop;
+    let half_h = half_w * (108.0 / 114.0);
+    let quad = [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]]
+        .map(|[x, y]| camera.plane_offset(center, [x * half_w, y * half_h]));
+    Material {
+        color: [1.0, 1.0, 1.0, alpha],
+        ..Material::sprite(Texture::HitPure)
+    }
+    .quad(vertices, quad);
+    true
 }
 
 fn sample(index: u32, stream: u32) -> f32 {

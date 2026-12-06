@@ -1,6 +1,6 @@
 use super::{
-    Action, Align, EditMark, Elevation, Font, Frame, Layout, Paint, Panel, Rect, Sprite, TextField,
-    widgets::WHITE,
+    Action, Align, EditMark, Elevation, Font, Frame, Layout, Paint, Panel, Rect, Sprite,
+    TextEffect, TextField, widgets::WHITE,
 };
 
 pub struct EditorHud<'a> {
@@ -16,6 +16,7 @@ pub struct EditorHud<'a> {
     pub progress: f32,
     pub score: u64,
     pub combo: u64,
+    pub combo_pulse: f32,
     pub combo_color: [u8; 4],
     pub rate: u16,
     pub velocity: u32,
@@ -38,15 +39,19 @@ pub struct EditorHud<'a> {
 }
 
 pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
-    let skin_scale = layout.bounds.width / 1920.;
+    let player = layout.player;
+    let editor_scale = layout.bounds.width / 1920.;
+    let preview_scale = (layout.bounds.width / 1920.).min(layout.bounds.height / 1080.);
+    let skin_scale = lerp(editor_scale, preview_scale, player);
+    let hud_width = layout.bounds.width / skin_scale;
     let skin_height = layout.bounds.height / skin_scale;
     if !state.chart_loaded {
-        frame.skin_layer(skin_scale, |frame| {
+        frame.skin_layer(editor_scale, |frame| {
             let banner = Rect::new(0., -37.3, 1920., 521.1);
             frame.image(banner, Sprite::Tutorial);
         });
     }
-    if layout.player < 1. {
+    if player < 1. {
         let start = frame.paint.len();
         editor_bars(frame, layout, state);
         if state.chrome_opacity < 1. {
@@ -54,18 +59,39 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         }
     }
     frame.skin_layer(skin_scale, |frame| {
-        song_panel(frame, state);
+        song_panel(frame, state, player, hud_width);
         if state.combo >= 2 && frame.paints() {
-            frame.paint.push(Paint::Label {
-                rect: Rect::new(587., skin_height * 0.5 - 164., 746., 448.),
-                value: state.combo.to_string(),
-                size: 171.,
-                color: state.combo_color,
-                align: Align::Center,
-                font: Font::Score,
-                edit: None,
-                fit: false,
-            });
+            // GameScene+0x318: base scale 0.95, pulse x1.4 (peak 1.33).
+            let scale = 0.95 * (1.0 + 0.4 * state.combo_pulse.clamp(0.0, 1.0));
+            let center_x = hud_width * 0.5;
+            let center_y = skin_height * 0.5 + 96.0;
+            let num_h = 210.0 * scale;
+            let caption_h = 40.0 * scale;
+            frame.hud_label(
+                Rect::new(
+                    center_x - 373.,
+                    center_y - num_h * 0.5 - caption_h * 0.72,
+                    746.,
+                    caption_h,
+                ),
+                "COMBO",
+                30. * scale,
+                state.combo_color,
+                TextEffect::None,
+                Align::Center,
+                Font::SkinSemibold,
+                false,
+            );
+            frame.hud_label(
+                Rect::new(center_x - 373., center_y - num_h * 0.5, 746., num_h),
+                state.combo.to_string(),
+                168. * scale,
+                state.combo_color,
+                TextEffect::None,
+                Align::Center,
+                Font::Score,
+                true,
+            );
         }
     });
     if let Some(notice) = state.notice
@@ -119,9 +145,45 @@ pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
 
 const PLAY_END: f32 = 189.;
 const SONG_START: f32 = 1509.3334;
+const DIFFICULTY_NAMES: [&str; 5] = ["Past", "Present", "Future", "Beyond", "Eternal"];
+const CUTOFF_SPRITES: [Sprite; 5] = [
+    Sprite::CutoffPast,
+    Sprite::CutoffPresent,
+    Sprite::CutoffFuture,
+    Sprite::CutoffBeyond,
+    Sprite::CutoffEternal,
+];
 
-fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
-    let pause = Rect::new(-65., 20., 254., 100.);
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::new(
+        lerp(a.x, b.x, t),
+        lerp(a.y, b.y, t),
+        lerp(a.width, b.width, t),
+        lerp(a.height, b.height, t),
+    )
+}
+
+fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: f32) {
+    // Official CSB coordinates are authored on a 1280-wide canvas and converted to 1920-space (* 1.5).
+    const CSB: f32 = 1.5;
+    const TOP_MARGIN: f32 = 20.0 * CSB;
+    let pause_w = 356.0 * 0.67 * CSB;
+    let pause_h = 140.0 * 0.67 * CSB;
+    let pause_right = 170.0 * CSB;
+    let pause = lerp_rect(
+        Rect::new(-65., 20., 254., 100.),
+        Rect::new(pause_right - pause_w, TOP_MARGIN, pause_w, pause_h),
+        player,
+    );
+    let pause_hit = lerp_rect(
+        Rect::new(0., 20., PLAY_END, 100.),
+        Rect::new(0., TOP_MARGIN, pause_right, pause_h),
+        player,
+    );
     let button = match (state.playing, state.pressed == Some(Action::Play)) {
         (false, false) => Sprite::Play,
         (false, true) => Sprite::PlayDown,
@@ -129,124 +191,245 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>) {
         (true, true) => Sprite::PauseDown,
     };
     frame.image(pause, button);
-    frame.region(Rect::new(0., 20., PLAY_END, 100.), Action::Play);
+    frame.region(pause_hit, Action::Play);
 
-    let info = Rect::new(SONG_START, 20., 410.6666, 209.3333);
+    // IngameUIRight root is offset +25 (1280-space) past the right edge so cutoff_dia (-25) sits flush right.
+    let rx = hud_width + 25.0 * CSB;
+    let ry = TOP_MARGIN;
+    let info_preview_w = 616.0 * 0.67 * CSB;
+    let info_preview_h = 314.0 * 0.67 * CSB;
+    let info = lerp_rect(
+        Rect::new(SONG_START, 20., 410.6666, 209.3333),
+        Rect::new(rx - info_preview_w, ry, info_preview_w, info_preview_h),
+        player,
+    );
     frame.block(info);
     frame.image(info, Sprite::SongInfo);
+
+    let soft_shadow = TextEffect::Shadow([24, 16, 40, (110. * player).round() as u8]);
+    let score_shadow = TextEffect::Shadow([40, 32, 58, (140. * player).round() as u8]);
     if frame.paints() {
-        frame.paint.push(Paint::Label {
-            rect: Rect::new(info.x + 82., 38., 315., 80.),
-            value: format!("{:08}", state.score),
-            size: 60.,
-            color: [255; 4],
-            align: Align::Left,
-            font: Font::Score,
-            edit: None,
-            fit: false,
-        });
+        let score_right = hud_width - 25.0 * CSB;
+        let score_left = rx - 340.0 * CSB;
+        let score_rect = lerp_rect(
+            Rect::new(info.x + 82., 38., 315., 80.),
+            Rect::new(score_left, ry + 45., score_right - score_left, 64.),
+            player,
+        );
+        frame.hud_label(
+            score_rect,
+            format!("{:08}", state.score),
+            lerp(60., 84., player),
+            [255; 4],
+            if player > 0.05 {
+                score_shadow
+            } else {
+                TextEffect::None
+            },
+            if player > 0.5 {
+                Align::Right
+            } else {
+                Align::Left
+            },
+            Font::Score,
+            true,
+        );
     }
-    let progress = Rect::new(info.x + 4., 106., 396.6666, 8.);
+
+    let seam_y = ry + 90.1 * CSB;
+    let progress_start = rx - 405.1 * CSB;
+    let progress = lerp_rect(
+        Rect::new(info.x + 4., 106., 396.6666, 8.),
+        Rect::new(progress_start, seam_y - 4., hud_width - progress_start, 8.),
+        player,
+    );
     frame.slider(
         progress,
         Action::Seek,
         state.progress,
         state.chart_loaded && !state.full_window,
-        state.full_window,
+        state.full_window || player > 0.5,
     );
 
-    let cover = Rect::new(info.x + 64.8, 133.3, 88., 88.);
+    let cover = lerp_rect(
+        Rect::new(info.x + 64.8, 133.3, 88., 88.),
+        Rect::new(rx - 347.0 * CSB, ry + 113.0 * CSB, 90.0 * CSB, 90.0 * CSB),
+        player,
+    );
     frame.image(cover, Sprite::Cover);
     frame.control(cover, Action::Open, !state.full_window);
-    if !state.project {
+    if !state.project && player < 0.5 {
         frame.text(
-            Rect::new(cover.x, cover.bottom() - 36., 88., 36.),
+            Rect::new(cover.x, cover.bottom() - 36., cover.width, 36.),
             "打开",
             24.,
             WHITE,
             Align::Center,
         );
     }
-    let fields = [
-        (
-            Rect::new(info.x + 168., 147.3, 220., 36.),
-            TextField::Title,
-            state.title,
-            "名称",
-            25.,
-        ),
-        (
-            Rect::new(info.x + 168., 183.3, 220., 28.),
-            TextField::Artist,
-            state.artist,
-            "曲师",
-            20.,
-        ),
-        (
-            Rect::new(1850., 111.3, 60., 30.),
-            TextField::Rating,
-            state.rating,
-            "难度",
-            20.,
-        ),
-    ];
-    for (rect, field, value, placeholder, size) in fields {
-        let focused = state.focused.filter(|(active, ..)| *active == field);
-        let show_placeholder = value.is_empty() && focused.is_none();
-        let value = if let Some((_, text, _)) = focused {
-            text
-        } else if show_placeholder {
-            placeholder
-        } else {
-            value
-        };
-        if frame.paints() {
-            frame.paint.push(Paint::Label {
-                rect: Rect::new(rect.x + 2., rect.y, rect.width - 4., rect.height),
-                value: value.into(),
-                size,
-                color: if show_placeholder {
-                    [213, 205, 220, 128]
-                } else {
-                    WHITE
-                },
-                align: Align::Left,
-                font: Font::Regular,
-                edit: focused.map(|(_, _, edit)| edit),
-                fit: false,
-            });
+
+    let text_x = rx - 245.0 * CSB;
+    let text_w = (hud_width - text_x - 16.0).max(80.0);
+    let title_rect = Rect::new(text_x, ry + 145.0 * CSB - 22.5, text_w, 45.0);
+    let artist_rect = Rect::new(text_x, ry + 173.0 * CSB - 18.0, text_w, 36.0);
+    if player < 0.99 {
+        let fields = [
+            (
+                lerp_rect(
+                    Rect::new(info.x + 168., 147.3, 220., 36.),
+                    title_rect,
+                    player,
+                ),
+                TextField::Title,
+                state.title,
+                "名称",
+                lerp(25., 20.0 * CSB, player),
+                Font::Skin,
+            ),
+            (
+                lerp_rect(
+                    Rect::new(info.x + 168., 183.3, 220., 28.),
+                    artist_rect,
+                    player,
+                ),
+                TextField::Artist,
+                state.artist,
+                "曲师",
+                lerp(20., 16.0 * CSB, player),
+                Font::SkinSemibold,
+            ),
+            (
+                Rect::new(1850., 111.3, 60., 30.),
+                TextField::Rating,
+                state.rating,
+                "难度",
+                20.,
+                Font::Regular,
+            ),
+        ];
+        for (rect, field, value, placeholder, size, font) in fields {
+            if field == TextField::Rating && player > 0.5 {
+                continue;
+            }
+            let focused = state.focused.filter(|(active, ..)| *active == field);
+            let show_placeholder = value.is_empty() && focused.is_none();
+            let value = if let Some((_, text, _)) = focused {
+                text
+            } else if show_placeholder {
+                placeholder
+            } else {
+                value
+            };
+            if frame.paints() {
+                frame.paint.push(Paint::Label {
+                    rect: Rect::new(rect.x + 2., rect.y, rect.width - 4., rect.height),
+                    value: value.into(),
+                    size,
+                    color: if show_placeholder {
+                        [213, 205, 220, 128]
+                    } else {
+                        WHITE
+                    },
+                    align: Align::Left,
+                    font: if player == 0. { Font::Regular } else { font },
+                    edit: focused.map(|(_, _, edit)| edit),
+                    fit: false,
+                });
+            }
+            frame.control(
+                rect,
+                Action::Edit(field),
+                state.project && !state.full_window,
+            );
         }
-        frame.control(
-            rect,
-            Action::Edit(field),
-            state.project && !state.full_window,
-        );
+        let sprites = [
+            Sprite::Past,
+            Sprite::Present,
+            Sprite::Future,
+            Sprite::Beyond,
+            Sprite::Eternal,
+        ];
+        let diff_start = frame.paint.len();
+        for (index, sprite) in sprites.into_iter().enumerate() {
+            let rect = Rect::new(1680. + index as f32 * 32., 113.8, 32., 24.);
+            frame.tint(
+                rect,
+                sprite,
+                [
+                    255,
+                    255,
+                    255,
+                    if state.difficulty == Some(index) {
+                        255
+                    } else {
+                        153
+                    },
+                ],
+            );
+            if !state.full_window {
+                frame.control(rect, Action::Difficulty(index as u8), state.project);
+            }
+        }
+        if player > 0. {
+            frame.fade_from(diff_start, 1. - player);
+        }
+    } else if frame.paints() {
+        if !state.title.is_empty() {
+            frame.hud_label(
+                title_rect,
+                state.title,
+                20.0 * CSB,
+                WHITE,
+                soft_shadow,
+                Align::Left,
+                Font::Skin,
+                false,
+            );
+        }
+        if !state.artist.is_empty() {
+            frame.hud_label(
+                artist_rect,
+                state.artist,
+                16.0 * CSB,
+                [238, 234, 246, 245],
+                soft_shadow,
+                Align::Left,
+                Font::SkinSemibold,
+                false,
+            );
+        }
     }
-    let sprites = [
-        Sprite::Past,
-        Sprite::Present,
-        Sprite::Future,
-        Sprite::Beyond,
-        Sprite::Eternal,
-    ];
-    for (index, sprite) in sprites.into_iter().enumerate() {
-        let rect = Rect::new(1680. + index as f32 * 32., 113.8, 32., 24.);
-        frame.tint(
-            rect,
-            sprite,
-            [
-                255,
-                255,
-                255,
-                if state.difficulty == Some(index) {
-                    255
-                } else {
-                    153
-                },
-            ],
+
+    if player > 0.01 && frame.paints() {
+        // IngameUIRight.csb: cutoff_dia pos=(-25,-90) size=(226,49) scale=0.67 anchor=(1,1);
+        // difficultyLabel pos=(-84,-107) size=(108,29) anchor=(0.5,0.5) L2-Semibold 18 outlined.
+        let diff_idx = state.difficulty.unwrap_or(2).min(4);
+        let badge_start = frame.paint.len();
+        let dia_w = 226.0 * 0.67 * CSB;
+        let dia_h = 49.0 * 0.67 * CSB;
+        let cutoff = Rect::new(hud_width - dia_w, ry + 90.0 * CSB, dia_w, dia_h);
+        frame.image(cutoff, CUTOFF_SPRITES[diff_idx]);
+        let badge_text = if state.rating.trim().is_empty() {
+            DIFFICULTY_NAMES[diff_idx].to_owned()
+        } else {
+            format!("{} {}", DIFFICULTY_NAMES[diff_idx], state.rating.trim())
+        };
+        let dl_cx = rx - 84.0 * CSB;
+        let dl_cy = ry + 105.5 * CSB;
+        let dl_w = 114.0 * CSB;
+        let dl_h = 29.0 * CSB;
+        frame.hud_label(
+            Rect::new(dl_cx - dl_w * 0.5, dl_cy - dl_h * 0.5, dl_w, dl_h),
+            badge_text,
+            18.0 * CSB,
+            [255, 255, 255, 255],
+            TextEffect::None,
+            Align::Center,
+            Font::SkinSemibold,
+            false,
         );
-        if !state.full_window {
-            frame.control(rect, Action::Difficulty(index as u8), state.project);
+        if player < 1. {
+            frame.fade_from(badge_start, player);
         }
     }
 }

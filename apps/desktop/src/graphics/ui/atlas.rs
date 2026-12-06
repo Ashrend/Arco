@@ -82,7 +82,7 @@ pub struct Atlas {
     images: Vec<Tile>,
     glyphs: HashMap<(usize, u16, u16), Glyph>,
     shelf: Shelf,
-    fonts: Vec<fontdue::Font>,
+    fonts: Vec<Option<fontdue::Font>>,
     desktop_fonts: super::text::DesktopFonts,
     locale: arcade_presentation::ui::FontLocale,
     desktop_glyphs: HashMap<(char, u16, bool), Glyph>,
@@ -164,11 +164,17 @@ impl Atlas {
             debug_assert_eq!(images.len(), sprite as usize);
             images.push(tile);
         }
+        for &(sprite, width, height, _) in HUD_SPRITES {
+            let tile = shelf
+                .alloc(width, height)
+                .ok_or_else(|| io::Error::other("HUD sprite atlas full"))?;
+            let pixels = procedural_hud_sprite(sprite, width, height);
+            upload(queue, &texture, tile, &pixels);
+            debug_assert_eq!(images.len(), sprite as usize);
+            images.push(tile);
+        }
         upload(queue, &texture, WHITE, &[255; 4]);
-        let fonts = vec![
-            font(assets!("Fonts/NotoSans-Regular.ttf"))?,
-            font(assets!("Fonts/Exo-Regular.ttf"))?,
-        ];
+        let fonts = default_skin_fonts()?;
         let atlas = Self {
             texture,
             images,
@@ -202,13 +208,53 @@ impl Atlas {
                 continue;
             }
             let tile = self.images[sprite as usize];
-            let image = if let Ok(image) = crate::project::load_image(&root.join(relative)) {
-                image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle)
-            } else {
-                fit(decode(bytes).expect("Bundled editor skin"), limit)
-            };
+            let image = load_first_skin_image(root, relative, native_ui_candidates(sprite))
+                .map(|image| {
+                    image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle)
+                })
+                .unwrap_or_else(|| fit(decode(bytes).expect("Bundled editor skin"), limit));
             upload(queue, &self.texture, tile, image.as_raw());
         }
+        for &(sprite, width, height, candidates) in HUD_SPRITES {
+            let tile = self.images[sprite as usize];
+            if let Some(image) = candidates
+                .iter()
+                .find_map(|relative| crate::project::load_image(&root.join(relative)).ok())
+            {
+                let resized =
+                    image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle);
+                upload(queue, &self.texture, tile, resized.as_raw());
+            } else {
+                let pixels = procedural_hud_sprite(sprite, width, height);
+                upload(queue, &self.texture, tile, &pixels);
+            }
+        }
+        self.reload_skin_fonts(root);
+    }
+
+    fn reload_skin_fonts(&mut self, root: &Path) {
+        let defaults = default_skin_fonts().expect("Bundled skin fonts");
+        let candidates: [&[&str]; 3] = [
+            &["Fonts/L2-Regular.ttf", "Fonts/NotoSans-Regular.ttf"],
+            &["Fonts/L2-Semibold.ttf", "Fonts/Exo-SemiBold.ttf"],
+            &["Fonts/Exo-Regular.ttf"],
+        ];
+        self.fonts = defaults
+            .into_iter()
+            .zip(candidates)
+            .map(|(fallback, files)| {
+                files
+                    .iter()
+                    .find_map(|relative| {
+                        let bytes = std::fs::read(root.join(relative)).ok()?;
+                        font(bytes).ok()
+                    })
+                    .or(fallback)
+            })
+            .collect();
+        self.glyphs.clear();
+        self.desktop_glyphs.clear();
+        self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
     }
 
     pub fn sprite(&self, sprite: Sprite) -> Tile {
@@ -307,10 +353,12 @@ impl Atlas {
         let index = if face.is_desktop() {
             0
         } else {
-            self.fonts[preferred].lookup_glyph_index(character)
+            self.fonts[preferred]
+                .as_ref()
+                .map_or(0, |font| font.lookup_glyph_index(character))
         };
         if face.is_desktop() || index == 0 {
-            let semibold = face == Font::Semibold;
+            let semibold = matches!(face, Font::Semibold | Font::SkinSemibold);
             if let Some(glyph) = self.desktop_glyphs.get(&(character, size, semibold)) {
                 return *glyph;
             }
@@ -326,7 +374,10 @@ impl Atlas {
         if let Some(glyph) = self.glyphs.get(&key) {
             return *glyph;
         }
-        let (metrics, coverage) = self.fonts[preferred].rasterize_indexed(index, f32::from(size));
+        let (metrics, coverage) = self.fonts[preferred]
+            .as_ref()
+            .expect("indexed skin font")
+            .rasterize_indexed(index, f32::from(size));
         let (metrics, coverage) = super::text::trim_ink(metrics, coverage);
         let glyph = self.upload_glyph(queue, metrics, coverage);
         self.glyphs.insert(key, glyph);
@@ -335,8 +386,9 @@ impl Atlas {
 
     pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
         if !face.is_desktop()
-            && let Some(metrics) =
-                self.fonts[self.skin_face(face)].horizontal_line_metrics(f32::from(size))
+            && let Some(metrics) = self.fonts[self.skin_face(face)]
+                .as_ref()
+                .and_then(|font| font.horizontal_line_metrics(f32::from(size)))
         {
             return [-metrics.ascent, -metrics.descent];
         }
@@ -344,7 +396,12 @@ impl Atlas {
     }
 
     fn skin_face(&self, face: Font) -> usize {
-        usize::from(face == Font::Score)
+        match face {
+            Font::Skin => 0,
+            Font::SkinSemibold => 1,
+            Font::Score => 2,
+            Font::Regular | Font::Semibold | Font::Caption => 0,
+        }
     }
 
     fn upload_glyph(&mut self, queue: &gpu::Queue, metrics: Metrics, coverage: Vec<u8>) -> Glyph {
@@ -549,6 +606,116 @@ fn mica_pixels(dark: bool) -> Vec<u8> {
 
 fn font(bytes: impl AsRef<[u8]>) -> io::Result<fontdue::Font> {
     fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default()).map_err(io::Error::other)
+}
+
+fn default_skin_fonts() -> io::Result<Vec<Option<fontdue::Font>>> {
+    Ok(vec![
+        Some(font(assets!("Fonts/NotoSans-Regular.ttf"))?),
+        // Fall through to system Semibold so default skin badges/artists keep semibold weight.
+        None,
+        Some(font(assets!("Fonts/Exo-Regular.ttf"))?),
+    ])
+}
+
+fn load_first_skin_image(root: &Path, primary: &str, fallbacks: &[&str]) -> Option<RgbaImage> {
+    std::iter::once(primary)
+        .chain(fallbacks.iter().copied())
+        .find_map(|relative| crate::project::load_image(&root.join(relative)).ok())
+}
+
+fn native_ui_candidates(sprite: Sprite) -> &'static [&'static str] {
+    match sprite {
+        Sprite::Play | Sprite::Pause => &[
+            "layouts/1080/ingame/uileft.png",
+            "layouts/ingame/uileft.png",
+        ],
+        Sprite::PlayDown | Sprite::PauseDown => &[
+            "layouts/1080/ingame/uileft_pressed.png",
+            "layouts/ingame/uileft_pressed.png",
+        ],
+        Sprite::SongInfo => &["layouts/ingame/uiright.png"],
+        Sprite::ProgressGlow => &["layouts/ingame/progress_glow.png"],
+        Sprite::ShutterLeft => &["img/shutter_l.png"],
+        Sprite::ShutterRight => &["img/shutter_r.png"],
+        Sprite::Tutorial => &["layouts/ingame/tutorial_back.png"],
+        _ => &[],
+    }
+}
+
+const HUD_SPRITES: &[(Sprite, u32, u32, &[&str])] = &[
+    (
+        Sprite::CutoffPast,
+        226,
+        49,
+        &["UI/Difficulties/CutoffPast.png", "img/cutoff_dia_0.png"],
+    ),
+    (
+        Sprite::CutoffPresent,
+        226,
+        49,
+        &["UI/Difficulties/CutoffPresent.png", "img/cutoff_dia_1.png"],
+    ),
+    (
+        Sprite::CutoffFuture,
+        226,
+        49,
+        &[
+            "UI/Difficulties/CutoffFuture.png",
+            "img/cutoff_dia_2.png",
+            "layouts/ingame/cutoff_dia_2.png",
+        ],
+    ),
+    (
+        Sprite::CutoffBeyond,
+        226,
+        49,
+        &["UI/Difficulties/CutoffBeyond.png", "img/cutoff_dia_3.png"],
+    ),
+    (
+        Sprite::CutoffEternal,
+        226,
+        49,
+        &["UI/Difficulties/CutoffEternal.png", "img/cutoff_dia_4.png"],
+    ),
+];
+
+/// Open-source procedural defaults for gameplay preview HUD sprites when no third-party pack overrides them.
+fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    if matches!(
+        sprite,
+        Sprite::CutoffPast
+            | Sprite::CutoffPresent
+            | Sprite::CutoffFuture
+            | Sprite::CutoffBeyond
+            | Sprite::CutoffEternal
+    ) {
+        let base = match sprite {
+            Sprite::CutoffPast => [58.0_f32, 162.0, 198.0],
+            Sprite::CutoffPresent => [124.0, 168.0, 82.0],
+            Sprite::CutoffFuture => [124.0, 82.0, 122.0],
+            Sprite::CutoffBeyond => [156.0, 42.0, 62.0],
+            _ => [92.0, 80.0, 134.0],
+        };
+        // Slanted left edge (parallel to SongInfo diagonal) and flat right edge.
+        let slant = height as f32 * 0.92;
+        for y in 0..height {
+            let left_edge = slant * (1.0 - (y as f32 + 0.5) / height as f32);
+            let shade = 0.92 + 0.14 * (1.0 - y as f32 / height as f32);
+            for x in 0..width {
+                let dist = (x as f32 + 0.5) - left_edge;
+                let cov = dist.clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let i = ((y * width + x) * 4) as usize;
+                    pixels[i] = (base[0] * shade).clamp(0.0, 255.0) as u8;
+                    pixels[i + 1] = (base[1] * shade).clamp(0.0, 255.0) as u8;
+                    pixels[i + 2] = (base[2] * shade).clamp(0.0, 255.0) as u8;
+                    pixels[i + 3] = (cov * 238.0).round() as u8;
+                }
+            }
+        }
+    }
+    pixels
 }
 
 macro_rules! assets {

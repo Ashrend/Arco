@@ -62,6 +62,9 @@ pub enum Texture {
     ParticleNote,
     ParticleSfxTap,
     ParticleArc,
+    HitPure,
+    HitFar,
+    HitLost,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

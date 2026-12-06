@@ -95,6 +95,11 @@ pub enum Sprite {
     Card,
     MicaLight,
     MicaDark,
+    CutoffPast,
+    CutoffPresent,
+    CutoffFuture,
+    CutoffBeyond,
+    CutoffEternal,
     Thumb,
 }
 
@@ -104,6 +109,7 @@ pub enum Font {
     Semibold,
     Caption,
     Skin,
+    SkinSemibold,
     Score,
 }
 
@@ -164,6 +170,13 @@ pub struct EditMark {
     pub preedit: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEffect {
+    None,
+    Shadow(Color),
+    Outline(Color),
+}
+
 #[derive(Clone, Debug)]
 pub enum Paint {
     SkinFill {
@@ -221,6 +234,17 @@ pub enum Paint {
         font: Font,
         edit: Option<EditMark>,
         fit: bool,
+    },
+    /// Gameplay HUD text supporting subtle drop shadow, outline stroke, and fixed-width tabular digits.
+    HudLabel {
+        rect: Rect,
+        value: String,
+        size: f32,
+        color: Color,
+        effect: TextEffect,
+        align: Align,
+        font: Font,
+        tabular: bool,
     },
     Line {
         from: [f32; 2],
@@ -471,6 +495,8 @@ pub enum Action {
     DiscardClose,
     ConfirmRemoveGroup,
     SkinReload,
+    SkinFolderPick,
+    SkinFolderReset,
     SkinSide(u8),
     SkinSelect(u8),
     SkinChoice(u8, u16),
@@ -600,6 +626,9 @@ impl Frame {
         for paint in &mut self.paint[first_paint..] {
             match paint {
                 Paint::Label {
+                    rect, size, font, ..
+                }
+                | Paint::HudLabel {
                     rect, size, font, ..
                 } => {
                     transform(rect);
@@ -770,6 +799,32 @@ impl Frame {
             color,
         });
     }
+    #[allow(clippy::too_many_arguments)]
+    pub fn hud_label(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        color: Color,
+        effect: TextEffect,
+        align: Align,
+        font: Font,
+        tabular: bool,
+    ) {
+        if !self.paints() {
+            return;
+        }
+        self.emit(Paint::HudLabel {
+            rect,
+            value: value.into(),
+            size,
+            color,
+            effect,
+            align,
+            font,
+            tabular,
+        });
+    }
     pub fn text(
         &mut self,
         rect: Rect,
@@ -884,6 +939,7 @@ impl Frame {
                 | Paint::Fill { rect, .. }
                 | Paint::Image { rect, .. }
                 | Paint::Label { rect, .. }
+                | Paint::HudLabel { rect, .. }
                 | Paint::Thumbnail { rect, .. }
                 | Paint::SkinFill { rect, .. }
                 | Paint::Shadow { rect, .. }
@@ -1241,6 +1297,13 @@ impl Frame {
                 | Paint::Shadow { color, .. }
                 | Paint::Ring { color, .. }
                 | Paint::Sector { color, .. } => fade(color),
+                Paint::HudLabel { color, effect, .. } => {
+                    fade(color);
+                    match effect {
+                        TextEffect::None => {}
+                        TextEffect::Shadow(c) | TextEffect::Outline(c) => fade(c),
+                    }
+                }
                 Paint::Surface { stroke, fill, .. } => {
                     fade(stroke);
                     fade(fill);
@@ -1359,9 +1422,13 @@ impl Frame {
         if action == Action::Seek {
             if self.paints() {
                 let x = rect.x + rect.width * position;
-                self.fill(Rect::new(rect.x, y - 2., x - rect.x, 4.), [255; 4]);
+                let bar_h = if glowing { 5.0 } else { 4. };
+                self.fill(
+                    Rect::new(rect.x, y - bar_h * 0.5, x - rect.x, bar_h),
+                    [255; 4],
+                );
                 if glowing {
-                    self.image(Rect::new(x - 14., y - 14., 28., 28.), Sprite::ProgressGlow);
+                    self.image(Rect::new(x - 17., y - 17., 34., 34.), Sprite::ProgressGlow);
                 } else {
                     self.tint(
                         Rect::new(x - 9., y - 9., 18., 18.),

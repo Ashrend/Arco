@@ -590,6 +590,36 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, generation: u64) -> u64 {
                 hash.word(*sprite as u64);
                 hash.color(*color);
             }
+            Paint::HudLabel {
+                rect,
+                value,
+                size,
+                color,
+                effect,
+                align,
+                font,
+                tabular,
+            } => {
+                hash.word(11);
+                hash.rect(*rect);
+                hash.bytes(value.as_bytes());
+                hash.float(*size);
+                hash.color(*color);
+                match effect {
+                    arcade_presentation::ui::TextEffect::None => hash.word(0),
+                    arcade_presentation::ui::TextEffect::Shadow(c) => {
+                        hash.word(1);
+                        hash.color(*c);
+                    }
+                    arcade_presentation::ui::TextEffect::Outline(c) => {
+                        hash.word(2);
+                        hash.color(*c);
+                    }
+                }
+                hash.word(*align as u64);
+                hash.word(*font as u64);
+                hash.word(u64::from(*tabular));
+            }
             Paint::Thumbnail {
                 rect,
                 slot,

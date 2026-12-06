@@ -371,6 +371,34 @@ impl ViewportWindow {
                 self.reload_skin()?;
                 self.reload_background_catalog();
             }
+            Action::SkinFolderPick => {
+                if let Some(path) = self.file_dialog("选择第三方皮肤包文件夹").pick_folder()
+                {
+                    let mut prefs = self.preferences.clone();
+                    prefs.skin_folder = Some(std::fs::canonicalize(&path).unwrap_or(path));
+                    prefs.selected_background = None;
+                    prefs.external_background = None;
+                    prefs.save(&self.preferences_path)?;
+                    self.preferences = prefs;
+                    self.reload_skin()?;
+                    self.reload_background_catalog();
+                    self.announce(format!(
+                        "已加载皮肤包 · {}",
+                        SkinAssets::pack_label(&self.preferences)
+                    ));
+                }
+            }
+            Action::SkinFolderReset => {
+                let mut prefs = self.preferences.clone();
+                prefs.skin_folder = None;
+                prefs.selected_background = None;
+                prefs.external_background = None;
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                self.reload_skin()?;
+                self.reload_background_catalog();
+                self.announce("已恢复默认内置皮肤".into());
+            }
             Action::SkinSide(index) => {
                 self.ui.dropdown = None;
                 self.run_ui_command(&format!("side {}", panels::SIDES[index as usize]))?

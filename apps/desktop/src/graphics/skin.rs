@@ -167,19 +167,19 @@ impl Skin {
                     SkinImage::open(path, device.limits().max_texture_dimension_2d)
                 })
             });
-            if let (Texture::Background(side), Some(image), Some(assets)) =
-                (texture, &override_image, assets)
-                && side == assets.side
-            {
-                background_aspect = Some(image.width as f32 / image.height as f32);
-            }
             let native_image = override_image
                 .is_none()
                 .then(|| gameplay_image(texture))
                 .flatten();
             let use_source_alpha = native_image.is_some();
-            let mut image = override_image
-                .or(native_image)
+            let chosen_external = override_image.or(native_image);
+            if let (Texture::Background(side), Some(image), Some(assets)) =
+                (texture, &chosen_external, assets)
+                && side == assets.side
+            {
+                background_aspect = Some(image.width as f32 / image.height as f32);
+            }
+            let mut image = chosen_external
                 .map_or_else(|| SkinImage::decode(bytes), Ok)
                 .map_err(|error| {
                     io::Error::new(
@@ -204,6 +204,19 @@ impl Skin {
                 &clamp
             };
             bindings.insert(texture, image.upload(device, queue, layout, sampler));
+        }
+        for (texture, label, kind) in [
+            (Texture::HitPure, "PURE", HitTextKind::Pure),
+            (Texture::HitFar, "FAR", HitTextKind::Far),
+            (Texture::HitLost, "LOST", HitTextKind::Lost),
+        ] {
+            let override_image = assets
+                .and_then(|assets| assets.textures.get(&texture))
+                .and_then(|path| SkinImage::open(path, limit));
+            let image = override_image
+                .or_else(|| gameplay_image(texture))
+                .unwrap_or_else(|| procedural_hit_label(label, kind));
+            bindings.insert(texture, image.upload(device, queue, layout, &clamp));
         }
         Ok(Self {
             bindings,
@@ -235,6 +248,160 @@ struct SkinImage {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum HitTextKind {
+    Pure,
+    Far,
+    Lost,
+}
+
+/// Procedural open-source default judgment sprite (114x108 to match official aspect ratio).
+fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
+    let (width, height) = (114u32, 108u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let font_bytes = include_bytes!("../../../../assets/skins/Arcade-Go/Fonts/Exo-Regular.ttf");
+    let Ok(font) =
+        fontdue::Font::from_bytes(font_bytes.as_slice(), fontdue::FontSettings::default())
+    else {
+        return SkinImage {
+            width,
+            height,
+            rgba,
+        };
+    };
+    let px_size = 28.0_f32;
+    let glyphs: Vec<_> = text.chars().map(|ch| font.rasterize(ch, px_size)).collect();
+    let spacing = 1.5_f32;
+    let total_w: f32 = glyphs.iter().map(|(m, _)| m.advance_width).sum::<f32>()
+        + spacing * glyphs.len().saturating_sub(1) as f32;
+    let mut mask = vec![0.0_f32; (width * height) as usize];
+    let start_x = (width as f32 - total_w) * 0.5;
+    let baseline = height as f32 * 0.5 + px_size * 0.34;
+    let mut cursor_x = start_x;
+    for (metrics, cov) in &glyphs {
+        let gx0 = (cursor_x + metrics.xmin as f32).round() as i32;
+        let gy0 = (baseline - (metrics.height as f32 + metrics.ymin as f32)).round() as i32;
+        for row in 0..metrics.height {
+            for col in 0..metrics.width {
+                let x = gx0 + col as i32;
+                let y = gy0 + row as i32;
+                if x >= 0 && x < width as i32 && y >= 0 && y < height as i32 {
+                    let v = cov[row * metrics.width + col] as f32 / 255.0;
+                    let idx = (y as u32 * width + x as u32) as usize;
+                    mask[idx] = mask[idx].max(v);
+                }
+            }
+        }
+        cursor_x += metrics.advance_width + spacing;
+    }
+    let cy = height as f32 * 0.5;
+    if matches!(kind, HitTextKind::Pure) {
+        // Flanking magenta & cyan faceted diamonds matching Arcaea's PURE framing.
+        for (cx, is_right) in [(11.5_f32, false), (width as f32 - 11.5, true)] {
+            let r = 6.5_f32;
+            for y in 0..height {
+                for x in 0..width {
+                    let dx = (x as f32 + 0.5 - cx).abs();
+                    let dy = (y as f32 + 0.5 - cy).abs();
+                    let d = dx + dy - r;
+                    let cov = (0.7 - d).clamp(0.0, 1.0);
+                    let glow = (1.0 - (d.max(0.0) / 5.5)).clamp(0.0, 1.0).powi(2) * 0.45;
+                    if cov > 0.0 || glow > 0.0 {
+                        let upper = (y as f32 + 0.5) < cy;
+                        let rgb = match (is_right, upper) {
+                            (false, true) => [170.0_f32, 20.0, 130.0],
+                            (false, false) => [215.0, 70.0, 235.0],
+                            (true, true) => [10.0, 75.0, 185.0],
+                            (true, false) => [40.0, 165.0, 215.0],
+                        };
+                        let alpha = (cov + glow * (1.0 - cov)).clamp(0.0, 1.0);
+                        let i = ((y * width + x) * 4) as usize;
+                        rgba[i] = rgb[0] as u8;
+                        rgba[i + 1] = rgb[1] as u8;
+                        rgba[i + 2] = rgb[2] as u8;
+                        rgba[i + 3] = (alpha * 255.0).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+    // Soft bloom halo behind text + gradient fill on top.
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let cov = mask[idx];
+            let mut halo = 0.0_f32;
+            for oy in -2..=2_i32 {
+                for ox in -2..=2_i32 {
+                    let nx = x as i32 + ox;
+                    let ny = y as i32 + oy;
+                    if nx >= 0 && nx < width as i32 && ny >= 0 && ny < height as i32 {
+                        let dist = ((ox * ox + oy * oy) as f32).sqrt();
+                        let w = (1.0 - dist / 3.0).max(0.0);
+                        halo = halo.max(mask[(ny as u32 * width + nx as u32) as usize] * w);
+                    }
+                }
+            }
+            if cov <= 0.001 && halo <= 0.001 {
+                continue;
+            }
+            let tx = ((x as f32 - 22.0) / (width as f32 - 44.0)).clamp(0.0, 1.0);
+            let upper = (y as f32 + 0.5) < cy;
+            let (fg, glow_col) = match kind {
+                HitTextKind::Pure => {
+                    let top = [
+                        198.0 + (20.0 - 198.0) * tx,
+                        28.0 + (142.0 - 28.0) * tx,
+                        162.0 + (182.0 - 162.0) * tx,
+                    ];
+                    let bot = [
+                        236.0 + (62.0 - 236.0) * tx,
+                        108.0 + (194.0 - 108.0) * tx,
+                        248.0 + (235.0 - 248.0) * tx,
+                    ];
+                    (if upper { top } else { bot }, [225.0_f32, 165.0, 255.0])
+                }
+                HitTextKind::Far => (
+                    if upper {
+                        [224.0, 148.0, 42.0]
+                    } else {
+                        [250.0, 198.0, 96.0]
+                    },
+                    [255.0, 200.0, 110.0],
+                ),
+                HitTextKind::Lost => (
+                    if upper {
+                        [196.0, 44.0, 62.0]
+                    } else {
+                        [238.0, 92.0, 108.0]
+                    },
+                    [255.0, 105.0, 120.0],
+                ),
+            };
+            let halo_a = halo * 0.45;
+            let out_a = (cov + halo_a * (1.0 - cov)).clamp(0.0, 1.0);
+            let i = idx * 4;
+            let bg_a = rgba[i + 3] as f32 / 255.0;
+            let final_a = (out_a + bg_a * (1.0 - out_a)).clamp(0.0, 1.0);
+            if final_a > 0.001 {
+                for c in 0..3 {
+                    let text_c =
+                        (fg[c] * cov + glow_col[c] * halo_a * (1.0 - cov)) / out_a.max(0.001);
+                    let blended =
+                        (text_c * out_a + rgba[i + c] as f32 * bg_a * (1.0 - out_a)) / final_a;
+                    rgba[i + c] = blended.round().clamp(0.0, 255.0) as u8;
+                }
+                rgba[i + 3] = (final_a * 255.0).round() as u8;
+            }
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
 }
 
 impl SkinImage {

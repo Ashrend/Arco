@@ -253,6 +253,7 @@ fn editor_chrome_meets_playfield_pixels() {
         progress: 0.,
         score: 0,
         combo: 0,
+        combo_pulse: 0.,
         combo_color: [255; 4],
         rate: 100,
         velocity: 153,
@@ -337,5 +338,216 @@ fn editor_chrome_meets_playfield_pixels() {
             image::ColorType::Rgba8,
         )
         .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; optionally set ARCADE_GAMEPLAY_SKIN_TEST and ARCADE_UI_CAPTURE_DIR"]
+fn preview_hud_official_alignment_default_and_external_skin() {
+    use arcade_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::VULKAN,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let size = gpu::Extent3d {
+        width: 1280,
+        height: 720,
+        depth_or_array_layers: 1,
+    };
+    let texture = |format, usage| {
+        device.create_texture(&gpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let format = gpu::TextureFormat::Rgba8Unorm;
+    let color = texture(
+        format,
+        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+    );
+    let depth = texture(DEPTH_FORMAT, gpu::TextureUsages::RENDER_ATTACHMENT)
+        .create_view(&Default::default());
+    let target = color.create_view(&Default::default());
+    let mut playfield_pass = PlayfieldPass::new(&device, &queue, format).unwrap();
+    let mut ui_pass = super::ui::UiPass::new(&device, &queue, format).unwrap();
+    let chart = arcade_aff::decode(
+        b"-\ntiming(0,175,4);(450,2);(650,1);hold(800,1500,3);arc(800,1750,0.05,0.8,siso,0.3,0.8,0,none,false);arc(630,1200,0.15,0.4,s,0.3,0.7,0,none,true)[arctap(760)];",
+    )
+    .unwrap()
+    .chart;
+    let timeline = Timeline::for_aff(&chart);
+    let layout = Layout::new([size.width, size.height], 1.0).unwrap();
+
+    let mut cases: Vec<(&str, Option<std::path::PathBuf>)> = vec![("default", None)];
+    if let Some(ext) = std::env::var_os("ARCADE_GAMEPLAY_SKIN_TEST") {
+        cases.push(("external", Some(std::path::PathBuf::from(ext))));
+    }
+    let mut default_pixels = None;
+    for (name, folder) in cases {
+        let prefs = Preferences {
+            skin_folder: folder.clone(),
+            selected_side: "conflict".into(),
+            ..Default::default()
+        };
+        let assets = SkinAssets::load(&prefs);
+        playfield_pass
+            .set_skin(&device, &queue, &assets, None)
+            .unwrap();
+        ui_pass.set_skin(&queue, &assets.ui_root);
+        ui_pass.set_cover(&queue, Some(&assets.cover));
+
+        let mut field = Playfield::default();
+        field.side = assets.side;
+        field.track.background_aspect = None;
+        field.note_skin = assets.notes;
+        let scene = field.prepare_preview(
+            layout.viewport().unwrap(),
+            None,
+            Preview {
+                chart: &chart,
+                timeline: &timeline,
+                time: ChartTimeMs(520),
+                group: None,
+                grid_density: 0.,
+                selected: &[],
+                draft: None,
+                auto_judge: true,
+                play_start: Some(ChartTimeMs(0)),
+            },
+        );
+        assert!(
+            scene.vertices.iter().any(|v| v.texture == Texture::HitPure),
+            "{name}: expected 3D PURE judgment popup"
+        );
+        let mut hud = Frame::new(None, None);
+        let state = EditorHud {
+            chart_loaded: true,
+            chrome_opacity: 1.,
+            project: true,
+            playing: true,
+            full_window: true,
+            pressed: None,
+            density: 4.,
+            clock: 520,
+            chart_clock: true,
+            progress: 0.42,
+            score: 7_845_123,
+            combo: 248,
+            combo_pulse: 0.35,
+            combo_color: assets.combo_color,
+            rate: 100,
+            velocity: 150,
+            offset: 0,
+            bpm: 175.,
+            group: "默认".into(),
+            title: "Cryptarithm",
+            artist: "削除",
+            rating: "11",
+            difficulty: Some(3),
+            can_undo: false,
+            can_redo: false,
+            watch: false,
+            auto: true,
+            sort_by_type: false,
+            mcp_active: false,
+            has_proposal: false,
+            focused: None,
+            notice: None,
+        };
+        editor_hud(&mut hud, &layout, &state);
+        playfield_pass.stage(&device, &queue, &scene);
+        let draw_scene = playfield_pass.encode(&device, &target, &depth, &scene);
+        let draw_ui = ui_pass.render(&device, &queue, &target, &layout, &hud);
+        let pixels = read_pixels(&device, &queue, &color, [draw_scene, draw_ui]);
+        if let Some(prev) = &default_pixels {
+            assert!(
+                &pixels != prev,
+                "external skin rendered identically to default"
+            );
+        } else {
+            default_pixels = Some(pixels.clone());
+        }
+        if let Some(dir) = std::env::var_os("ARCADE_UI_CAPTURE_DIR") {
+            let dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(dir).unwrap();
+            image::save_buffer(
+                dir.join(format!("preview-official-{name}.png")),
+                &pixels,
+                size.width,
+                size.height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        // Also capture 1024x768 (4:3) to verify aspect-ratio scaling against tablet reference.
+        let size43 = gpu::Extent3d {
+            width: 1024,
+            height: 768,
+            depth_or_array_layers: 1,
+        };
+        let color43 = device.create_texture(&gpu::TextureDescriptor {
+            label: None,
+            size: size43,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth43 = device
+            .create_texture(&gpu::TextureDescriptor {
+                label: None,
+                size: size43,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let target43 = color43.create_view(&Default::default());
+        let layout43 = Layout::new([size43.width, size43.height], 1.0).unwrap();
+        let scene43 = field.prepare_preview(
+            layout43.viewport().unwrap(),
+            None,
+            Preview {
+                chart: &chart,
+                timeline: &timeline,
+                time: ChartTimeMs(520),
+                group: None,
+                grid_density: 0.,
+                selected: &[],
+                draft: None,
+                auto_judge: true,
+                play_start: Some(ChartTimeMs(0)),
+            },
+        );
+        let mut hud43 = Frame::new(None, None);
+        editor_hud(&mut hud43, &layout43, &state);
+        playfield_pass.stage(&device, &queue, &scene43);
+        let draw_s43 = playfield_pass.encode(&device, &target43, &depth43, &scene43);
+        let draw_u43 = ui_pass.render(&device, &queue, &target43, &layout43, &hud43);
+        let pixels43 = read_pixels(&device, &queue, &color43, [draw_s43, draw_u43]);
+        if let Some(dir) = std::env::var_os("ARCADE_UI_CAPTURE_DIR") {
+            let dir = std::path::Path::new(&dir);
+            image::save_buffer(
+                dir.join(format!("preview-official-4x3-{name}.png")),
+                &pixels43,
+                size43.width,
+                size43.height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
     }
 }

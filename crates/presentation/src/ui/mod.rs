@@ -11,5 +11,5 @@ pub use layout::{Layout, Rect, Sector};
 pub use widgets::{
     Action, Align, Color, EditMark, Elevation, Font, Frame, Hit, Paint, Panel, RADIUS_CARD,
     RADIUS_CONTROL, RadialAction, RadialField, SettingsPage, SonglistField, SonglistPage, Sprite,
-    TextField, Thumbnail,
+    TextEffect, TextField, Thumbnail,
 };

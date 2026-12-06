@@ -38,49 +38,76 @@ pub struct SkinSounds {
 }
 
 impl SkinAssets {
-    /// Original asset hierarchy under the external Skin root.
+    /// Display name for the currently active skin pack (for Settings -> Skin).
+    pub fn pack_label(preferences: &Preferences) -> String {
+        let Some(root) = &preferences.skin_folder else {
+            return "内置默认 (Arcade-Go)".into();
+        };
+        if let Some(name) = read_pack_manifest(root)
+            .and_then(|value| value["name"].as_str().map(str::trim).map(str::to_owned))
+            .filter(|name| !name.is_empty())
+        {
+            return name;
+        }
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| root.display().to_string())
+    }
+
+    /// Original asset hierarchy under an external Arcaea-layout third-party skin pack.
     pub fn gameplay_texture(&self, texture: Texture) -> Option<PathBuf> {
         use SkinSide::{Conflict, Light};
         use Texture::*;
-        let file = match texture {
-            Tap(Light) => "img/note.png",
-            Tap(Conflict) => "img/note_dark.png",
-            Hold(Light, false) => "img/note_hold.png",
-            Hold(Light, true) => "img/note_hold_hi.png",
-            Hold(Conflict, false) => "img/note_hold_dark.png",
-            Hold(Conflict, true) => "img/note_hold_dark_hi.png",
-            Flick => "img/arr.png",
-            Bar => "img/grey.png",
-            ArcBody(false) => "img/arc_body.png",
-            ArcBody(true) => "img/arc_body_hi.png",
-            ArcCap => "img/1080/arc_cap.png",
-            HeightIndicator => "img/height_indicator.png",
-            ArcTap(Light) => "models/tap_l.png",
-            ArcTap(Conflict) => "models/tap_d.png",
-            SfxArcTap(Light, false) => "models/sfx_l_note.jpg",
-            SfxArcTap(Light, true) => "models/sfx_l_core.jpg",
-            SfxArcTap(Conflict, false) => "models/sfx_d_note.jpg",
-            SfxArcTap(Conflict, true) => "models/sfx_d_core.jpg",
-            Track(Light) if self.colorless => "img/track_colorless.png",
-            Track(Light) => "img/track.png",
-            Track(Conflict) => "img/track_dark.png",
-            ExtraLane(Light) => "img/track_extralane_light.png",
-            ExtraLane(Conflict) => "img/track_extralane_dark.png",
-            Divider => "img/track_lane_divider.png",
-            CriticalLine if self.colorless => "img/track_critical_line_colorless.png",
-            CriticalLine => "img/track_critical_line.png",
-            ExtraCriticalLine if self.side == Conflict => "img/track_critical_extra_dark.png",
-            ExtraCriticalLine => "img/track_critical_extra_light.png",
-            SkyInputLine => "img/air_input.png",
-            SkyInputLabel => "img/1080/skylabel.png",
-            ParticleNote if self.colorless => "particle/note_colorless.png",
-            ParticleNote if self.side == Conflict => "particle/note_conflict.png",
-            ParticleNote => "particle/note_light.png",
-            ParticleSfxTap => "particle/note_sfx.png",
-            ParticleArc => "particle/particle_arc.png",
+        let candidates: &[&str] = match texture {
+            Background(Light) => &["img/bg/1080/base_light.jpg", "img/bg/base_light.jpg"],
+            Background(Conflict) => &["img/bg/1080/base_conflict.jpg", "img/bg/base_conflict.jpg"],
+            BackgroundDarken => &["img/bg/bg_darken.png"],
+            Tap(Light) => &["img/note.png"],
+            Tap(Conflict) => &["img/note_dark.png"],
+            Hold(Light, false) => &["img/note_hold.png"],
+            Hold(Light, true) => &["img/note_hold_hi.png"],
+            Hold(Conflict, false) => &["img/note_hold_dark.png"],
+            Hold(Conflict, true) => &["img/note_hold_dark_hi.png"],
+            Flick => &["img/arr.png"],
+            Bar => &["img/grey.png"],
+            ArcBody(false) => &["img/arc_body.png"],
+            ArcBody(true) => &["img/arc_body_hi.png"],
+            ArcCap => &["img/1080/arc_cap.png", "img/arc_cap.png"],
+            HeightIndicator => &["img/height_indicator.png"],
+            ArcTap(Light) => &["models/tap_l.png"],
+            ArcTap(Conflict) => &["models/tap_d.png"],
+            SfxArcTap(Light, false) => &["models/sfx_l_note.jpg"],
+            SfxArcTap(Light, true) => &["models/sfx_l_core.jpg"],
+            SfxArcTap(Conflict, false) => &["models/sfx_d_note.jpg"],
+            SfxArcTap(Conflict, true) => &["models/sfx_d_core.jpg"],
+            Track(Light) if self.colorless => &["img/track_colorless.png"],
+            Track(Light) => &["img/track.png"],
+            Track(Conflict) => &["img/track_dark.png"],
+            ExtraLane(Light) => &["img/track_extralane_light.png"],
+            ExtraLane(Conflict) => &["img/track_extralane_dark.png"],
+            Divider => &["img/track_lane_divider.png"],
+            CriticalLine if self.colorless => &["img/track_critical_line_colorless.png"],
+            CriticalLine => &["img/track_critical_line.png"],
+            ExtraCriticalLine if self.side == Conflict => &["img/track_critical_extra_dark.png"],
+            ExtraCriticalLine => &["img/track_critical_extra_light.png"],
+            SkyInputLine => &["img/air_input.png"],
+            SkyInputLabel => &["img/1080/skylabel.png", "img/skylabel.png"],
+            ParticleNote if self.colorless => &["particle/note_colorless.png"],
+            ParticleNote if self.side == Conflict => &["particle/note_conflict.png"],
+            ParticleNote => &["particle/note_light.png"],
+            ParticleSfxTap => &["particle/note_sfx.png"],
+            ParticleArc => &["particle/particle_arc.png"],
+            HitPure => &["img/hit_pure.png"],
+            HitFar => &["img/hit_far.png"],
+            HitLost => &["img/hit_lost.png"],
             _ => return None,
         };
-        Some(self.ui_root.join(file))
+        candidates
+            .iter()
+            .map(|relative| self.ui_root.join(relative))
+            .find(|path| path.is_file())
     }
 
     pub fn choices(preferences: &Preferences, kind: &str) -> Vec<String> {
@@ -122,6 +149,50 @@ impl SkinAssets {
                         .filter(|name| themes.contains(name))
                         .map(str::to_owned),
                 });
+            }
+        }
+        if choices.is_empty() {
+            let native_bg = root.join("img/bg/1080");
+            if native_bg.is_dir() {
+                let default_theme = themes[0];
+                let mut files: Vec<_> = fs::read_dir(&native_bg)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.is_file()
+                            && path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+                    })
+                    .collect();
+                files.sort();
+                for path in files {
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if stem.ends_with("_grey") {
+                        continue;
+                    }
+                    let lower = stem.to_ascii_lowercase();
+                    let side = if lower.contains("conflict") || lower.contains("dark") {
+                        "conflict"
+                    } else if lower.contains("colorless") {
+                        "colorless"
+                    } else if lower.contains("lephon") {
+                        "lephon"
+                    } else {
+                        "light"
+                    };
+                    choices.push(BackgroundChoice {
+                        name: stem.to_owned(),
+                        image: Some(path),
+                        side: Some(side.into()),
+                        theme: Some(default_theme.into()),
+                        external: false,
+                    });
+                }
             }
         }
         if choices.is_empty() {
@@ -197,6 +268,9 @@ impl SkinAssets {
             (Texture::Divider, "Track/TrackLaneDivider.png"),
             (Texture::ParticleArc, "Particle/ParticleArc.png"),
             (Texture::ParticleSfxTap, "Particle/ParticleSfxTap.png"),
+            (Texture::HitPure, "Particle/HitPure.png"),
+            (Texture::HitFar, "Particle/HitFar.png"),
+            (Texture::HitLost, "Particle/HitLost.png"),
             (Texture::ArcCap, "Note/ArcCap.png"),
             (Texture::ArcTapShadow, "Note/ArcTapShadow.png"),
             (Texture::HeightIndicator, "Note/HeightIndicator.png"),
@@ -284,11 +358,19 @@ impl SkinAssets {
                 textures.insert(texture, path);
             }
         }
-        if let Some(path) = preferences.external_background.clone().or_else(|| {
-            let entry = background?;
-            let name = entry["file"].as_str().or(entry["name"].as_str())?;
-            asset(&field.join("Background"), name, "jpg")
-        }) {
+        if let Some(path) = preferences
+            .external_background
+            .clone()
+            .or_else(|| {
+                let entry = background?;
+                let name = entry["file"].as_str().or(entry["name"].as_str())?;
+                asset(&field.join("Background"), name, "jpg")
+            })
+            .or_else(|| {
+                let name = preferences.selected_background.as_deref()?;
+                asset(&root.join("img/bg/1080"), name, "jpg").filter(|path| path.is_file())
+            })
+        {
             textures.insert(Texture::Background(side), path);
         }
         let note_color = |key| named_color(note, &selected_side, key);
@@ -319,10 +401,20 @@ impl SkinAssets {
             }
             model
         });
+        let cover = [
+            "UI/UnknownCover.jpg",
+            "UI/UnknownCover.png",
+            "img/default_jacket_256.jpg",
+            "img/default_jacket.jpg",
+        ]
+        .into_iter()
+        .map(|relative| root.join(relative))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| root.join("UI/UnknownCover.jpg"));
         Self {
             textures,
             colorless: selected_side == "colorless",
-            cover: root.join("UI/UnknownCover.jpg"),
+            cover,
             ui_root: root.clone(),
             side,
             combo_color: theme_color("combo-text-color").map_or_else(
@@ -360,8 +452,8 @@ impl SkinAssets {
             sounds: SkinSounds {
                 tap: hit_sound("Tap.wav", "tap.wav"),
                 arc: hit_sound("Arc.wav", "arc.wav"),
-                shutter_open: AudioFile::open(root.join("Sound/ShutterOpen.wav")),
-                shutter_close: AudioFile::open(root.join("Sound/ShutterClose.wav")),
+                shutter_open: hit_sound("ShutterOpen.wav", "shutter_open.wav"),
+                shutter_close: hit_sound("ShutterClose.wav", "shutter_close.wav"),
             },
         }
     }
@@ -384,6 +476,12 @@ fn read_skin_spec(root: &Path) -> Value {
                 .ok()
         })
         .unwrap_or(Value::Null)
+}
+
+fn read_pack_manifest(root: &Path) -> Option<Value> {
+    let path = root.join("skin.json");
+    let bytes = fs::read(&path).ok()?;
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
 type Collection<'a> = (&'a Value, &'a Value);

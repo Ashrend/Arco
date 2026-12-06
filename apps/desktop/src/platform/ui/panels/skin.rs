@@ -157,10 +157,35 @@ impl ViewportWindow {
             let action = Action::SkinSelect(kind as u8);
             frame.dropdown(location, action, value, enabled);
         }
+        let pack_y = background_row + 226.;
+        let pack_label = format!("皮肤包：{}", SkinAssets::pack_label(&self.preferences));
+        frame.text(
+            Rect::new(rect.x + 43., pack_y, 330., 38.),
+            pack_label,
+            24.,
+            frame.colors.text,
+            Align::Left,
+        );
         frame.button(
-            Rect::new(box_x, background_row + 226., 200., 38.),
+            Rect::new(box_x, pack_y, 130., 38.),
+            Action::SkinFolderPick,
+            "选择皮肤包",
+            22.,
+            true,
+            false,
+        );
+        frame.button(
+            Rect::new(box_x + 140., pack_y, 110., 38.),
+            Action::SkinFolderReset,
+            "恢复默认",
+            22.,
+            self.preferences.skin_folder.is_some(),
+            false,
+        );
+        frame.button(
+            Rect::new(box_x + 260., pack_y, 117., 38.),
             Action::SkinReload,
-            "重载皮肤文件夹",
+            "重载皮肤",
             22.,
             true,
             false,
