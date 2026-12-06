@@ -116,18 +116,22 @@ impl ChartView {
     }
 
     pub fn preview(&self) -> Preview<'_> {
+        self.preview_for(false)
+    }
+
+    pub fn preview_for(&self, hide_edit_overlays: bool) -> Preview<'_> {
         Preview {
             chart: self.editor.chart(),
             timeline: &self.timeline,
             time: self.time(),
             group: self.editor.interaction_group(),
-            grid_density: if self.show_grid && !self.is_playing() {
+            grid_density: if self.show_grid && !hide_edit_overlays {
                 self.grid_density
             } else {
                 0.
             },
             selected: self.editor.selection(),
-            draft: if self.is_playing() {
+            draft: if hide_edit_overlays {
                 None
             } else {
                 self.editor.preview()

@@ -121,7 +121,7 @@ impl ViewportWindow {
             .filter(|c| {
                 c.gesture == Gesture::Playfield
                     && self.chart.document.is_some()
-                    && !self.chart.is_playing()
+                    && !self.is_player_mode()
             })
             .map(|c| c.began + HOLD)
     }

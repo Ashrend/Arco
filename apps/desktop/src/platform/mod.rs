@@ -900,7 +900,7 @@ impl ViewportWindow {
     }
 
     fn click(&mut self) {
-        if self.chart.is_playing() || self.chart.document.is_none() {
+        if self.is_player_mode() || self.chart.document.is_none() {
             return;
         }
         let Some(layout) = self.ui_layout(Instant::now()) else {
@@ -922,7 +922,7 @@ impl ViewportWindow {
     }
 
     fn update_pointer_draft(&mut self) {
-        if !self.chart.is_playing() && self.chart.editor.wants_motion() {
+        if !self.is_player_mode() && self.chart.editor.wants_motion() {
             let pointer = self.pointer_target();
             self.chart.editor.move_pointer(pointer);
         }
@@ -943,7 +943,7 @@ impl ViewportWindow {
     }
 
     fn configure_edit_cursor(&mut self) {
-        let editing = self.chart.document.is_some() && !self.chart.is_playing();
+        let editing = self.chart.document.is_some() && !self.is_player_mode();
         let editor = &self.chart.editor;
         self.playfield.hide_track_cursor = !editing || !editor.shows_track_cursor();
         self.playfield.wall_follows_track = editing && editor.wall_follows_track();
@@ -999,16 +999,18 @@ impl ViewportWindow {
         let pointer = self.playfield_pointer(&layout, &ui);
         self.playfield.track.phase = self.chart.track_phase();
         let playing = self.chart.is_playing();
+        let player_mode = self.is_player_mode();
         self.configure_edit_cursor();
         self.configure_spectrum(layout.player > 0.);
-        let preview = self.chart.preview();
+        let preview = self.chart.preview_for(layout.player > 0. || player_mode);
         let frame = if self.chart.document.is_some() {
             self.playfield
                 .render_preview(viewport, pointer, preview, now)
         } else {
             self.playfield.prepare_frame(viewport, None)
         };
-        if self.chart.document.is_some() && layout.player == 0. && !playing && pointer.is_some() {
+        if self.chart.document.is_some() && layout.player == 0. && !player_mode && pointer.is_some()
+        {
             ui::cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
         }
         match self.graphics.draw(&self.window, &frame, &layout, &ui)? {

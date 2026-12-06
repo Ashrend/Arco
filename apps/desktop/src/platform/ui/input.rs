@@ -200,7 +200,7 @@ impl ViewportWindow {
         let point = layout.logical_point(pointer);
         (layout.player == 0.
             && self.chart.document.is_some()
-            && !self.chart.is_playing()
+            && !self.is_player_mode()
             && frame.hit(point).is_none()
             && layout.permits_playfield(point))
         .then_some(pointer)
@@ -388,8 +388,7 @@ impl ViewportWindow {
             return;
         }
         if pressed {
-            if !self.chart.is_playing() && self.chart.document.is_some() && self.ui_hit().is_none()
-            {
+            if !self.is_player_mode() && self.chart.document.is_some() && self.ui_hit().is_none() {
                 self.open_marking_menu(false);
             }
         } else if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned) {

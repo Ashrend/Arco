@@ -459,6 +459,10 @@ impl ViewportWindow {
         self.window.request_redraw();
     }
 
+    pub(in crate::platform) fn is_player_mode(&self) -> bool {
+        self.ui.playback.player || self.obs.is_recording()
+    }
+
     pub(super) fn ui_switching_document(&self) -> bool {
         self.ui.shutter.is_some()
     }

@@ -367,6 +367,10 @@ impl Editor {
         }
     }
 
+    pub fn staging_preview(&self) -> Option<DraftPreview<'_>> {
+        self.engine.staging().map(StagingOverlay::as_draft_preview)
+    }
+
     pub fn preview(&self) -> Option<DraftPreview<'_>> {
         if let Some(transfer) = &self.transfer {
             return Some(transfer.preview());
@@ -377,7 +381,7 @@ impl Editor {
                 hidden: None,
             });
         }
-        self.engine.staging().map(StagingOverlay::as_draft_preview)
+        self.staging_preview()
     }
 
     pub fn activate(&mut self, tool: Tool) {

@@ -418,7 +418,7 @@ impl ViewportWindow {
                         | ToggleArcTap
                         | ToggleCreation
                 );
-                if !editing || (self.chart.document.is_some() && !self.chart.is_playing()) {
+                if !editing || (self.chart.document.is_some() && !self.is_player_mode()) {
                     self.invoke_ui_action(action);
                 }
             }
@@ -438,10 +438,12 @@ impl ViewportWindow {
             && self.ui.focus.is_none()
             && self.ui.menu.is_none()
             && self.ui.shutter.is_none()
-            && self
-                .ui
-                .panel
-                .is_none_or(|p| matches!(p, Panel::Properties | Panel::Timing | Panel::Groups));
+            && self.ui.panel.is_none_or(|p| {
+                matches!(
+                    p,
+                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                )
+            });
         let mut preview = None;
         let mut scroll = None;
         if enabled {
