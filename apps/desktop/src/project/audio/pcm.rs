@@ -1,21 +1,19 @@
 use super::super::{AudioFile, ProjectResult, SkinSounds};
-use super::{resample, stretch::Stretch};
+use super::{AnalyzedAudio, resample, stretch::Stretch};
 use arcade_playback::{HitSound, OutputTiming, PlaybackRate, SoundCue};
 use rodio::{Decoder, Source};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::Cursor,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 #[derive(Clone)]
 pub(crate) struct PlaybackRequest {
     pub music: AudioFile,
+    pub analyzed: Option<Arc<AnalyzedAudio>>,
     pub source_ms: i64,
     pub chart_ms: i64,
     pub end_ms: i64,
@@ -97,6 +95,47 @@ struct Voice {
     index: usize,
 }
 
+struct MemoryPcm {
+    audio: Arc<AnalyzedAudio>,
+    sample: usize,
+}
+
+impl MemoryPcm {
+    fn new(audio: Arc<AnalyzedAudio>, source_ms: i64) -> Self {
+        let frame = source_ms.max(0) as u128 * u128::from(audio.sample_rate) / 1000;
+        let sample = (frame * u128::from(audio.channels)).min(audio.pcm.len() as u128) as usize;
+        Self { audio, sample }
+    }
+}
+
+impl Iterator for MemoryPcm {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let sample = *self.audio.pcm.get(self.sample)?;
+        self.sample += 1;
+        Some(sample)
+    }
+}
+
+impl Source for MemoryPcm {
+    fn current_span_len(&self) -> Option<usize> {
+        None // The channel count and rate stay fixed until EOF.
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        rodio::ChannelCount::new(self.audio.channels).unwrap()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        rodio::SampleRate::new(self.audio.sample_rate).unwrap()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 pub(super) struct PcmMixer {
     music: Box<dyn Iterator<Item = f32> + Send>,
     channels: usize,
@@ -118,32 +157,52 @@ impl PcmMixer {
         hz: u32,
         channels: u16,
         cache: &ClipCache,
-        stopped: &AtomicBool,
+        cancelled: impl Fn() -> bool,
     ) -> ProjectResult<Self> {
-        let mut source = Decoder::try_from(File::open(&request.music.path)?)?;
-        let duration = request.music.duration.as_millis() as i64;
-        let music: Box<dyn Iterator<Item = f32> + Send> = if request.source_ms >= duration {
-            Box::new(std::iter::empty())
-        } else {
-            if request.source_ms > 0 {
-                source.try_seek(Duration::from_millis(request.source_ms as u64))?;
-            }
-            Box::new(Stretch::new(
-                resample::convert(source, channels, hz),
-                usize::from(channels),
-                hz,
-                request.rate,
-            ))
-        };
+        let source: Box<dyn Iterator<Item = f32> + Send> =
+            if let Some(audio) = request.analyzed.as_ref().filter(|audio| {
+                audio.sample_rate > 0 && audio.channels > 0 && !audio.pcm.is_empty()
+            }) {
+                let input = MemoryPcm::new(audio.clone(), request.source_ms);
+                if input.sample == audio.pcm.len()
+                    || (audio.sample_rate == hz && audio.channels == channels)
+                {
+                    Box::new(input)
+                } else {
+                    resample::convert(input, channels, hz)
+                }
+            } else {
+                let mut input = Decoder::try_from(File::open(&request.music.path)?)?;
+                if request.source_ms >= request.music.duration.as_millis() as i64 {
+                    Box::new(std::iter::empty())
+                } else {
+                    if request.source_ms > 0 {
+                        input.try_seek(Duration::from_millis(request.source_ms as u64))?;
+                    }
+                    resample::convert(input, channels, hz)
+                }
+            };
+        let music = Box::new(Stretch::new(
+            source,
+            usize::from(channels),
+            hz,
+            request.rate,
+        ));
         let cue = request.cues.partition_point(|cue| {
             cue.time.0 < request.chart_ms
                 || (!request.include_start && cue.time.0 == request.chart_ms)
         });
         let timing = OutputTiming::new(request.rate, request.source_ms);
         let mut clips = HashMap::new();
-        let unique: HashSet<_> = request.cues[cue..].iter().map(|cue| &cue.sound).collect();
+        let mut unique = HashSet::new();
+        for batch in request.cues[cue..].chunks(256) {
+            if cancelled() {
+                break;
+            }
+            unique.extend(batch.iter().map(|cue| &cue.sound));
+        }
         for sound in unique {
-            if stopped.load(Ordering::Acquire) {
+            if cancelled() {
                 break;
             }
             let (asset, group) = sound_asset(sound, &request.effects);

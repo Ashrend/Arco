@@ -101,6 +101,7 @@ impl ProtocolContext<'_> {
             .flatten()
             .map(|overlay| {
                 Timeline::new(&overlay.preview_chart, self.base_bpm, self.speed_setting)
+                    .with_render_chart(self.editor.chart())
             });
         let timeline = staged_timeline.as_ref().unwrap_or(self.timeline);
         if let Some(renderer) = self.renderer.as_mut()
@@ -674,7 +675,10 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
     let staged_timeline = include_staging
         .then(|| ctx.editor.staging())
         .flatten()
-        .map(|overlay| Timeline::new(&overlay.preview_chart, ctx.base_bpm, ctx.speed_setting));
+        .map(|overlay| {
+            Timeline::new(&overlay.preview_chart, ctx.base_bpm, ctx.speed_setting)
+                .with_render_chart(ctx.editor.chart())
+        });
     let timeline = staged_timeline.as_ref().unwrap_or(ctx.timeline);
     let report = analyze_occlusion_multi_speed(
         ctx.editor.chart(),

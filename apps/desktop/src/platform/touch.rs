@@ -38,7 +38,7 @@ impl ViewportWindow {
             let handled = self.ui_left(true);
             let gesture = if !handled {
                 Gesture::Playfield
-            } else if self.touch_has_slider() {
+            } else if self.ui_has_slider() {
                 Gesture::Slider
             } else if self.touch_can_scroll() {
                 Gesture::List

@@ -68,28 +68,32 @@ impl SceneCopy {
     }
 
     /// Copy the cached scene into `target` texel for texel.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn blit(&self, device: &gpu::Device, target: &gpu::TextureView) -> gpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("Scene copy encoder"),
         });
-        {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("Scene copy"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.binding, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        self.encode_into(&mut encoder, target);
         encoder.finish()
+    }
+
+    pub(super) fn encode_into(&self, encoder: &mut gpu::CommandEncoder, target: &gpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("Scene copy"),
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    store: gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.binding, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

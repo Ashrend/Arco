@@ -23,6 +23,10 @@ mod input;
 mod message;
 mod motion;
 mod panels;
+#[cfg(all(test, windows))]
+mod performance_probe;
+#[cfg(all(test, windows))]
+mod play_toggle_test;
 mod radial;
 mod songlist;
 #[cfg(all(test, windows))]
@@ -70,9 +74,64 @@ pub(super) struct UiState {
     rebind: Option<u8>,
     held_keys: HashSet<KeyCode>,
     last_combo: u64,
-    /// The last combo above 0, which is what the label keeps showing through a break.
+    /// The last combo above 0, kept for EditorHud compatibility.
     last_nonzero_combo: u64,
     combo_pulsed: Option<Instant>,
+    score_roll: ScoreRoll,
+}
+
+/// Affdata `ArcScoreManager.RollScore`: smoothly interpolates upward score changes over 0.5 s
+/// during playback, snapping immediately when paused or seeking backward.
+#[derive(Default)]
+struct ScoreRoll {
+    start: f64,
+    target: f64,
+    value: f64,
+    elapsed: f32,
+    last_frame: Option<Instant>,
+}
+
+impl ScoreRoll {
+    const DURATION: f32 = 0.5;
+
+    fn snap(&mut self, value: u64) {
+        let v = value as f64;
+        self.start = v;
+        self.target = v;
+        self.value = v;
+        self.elapsed = Self::DURATION;
+    }
+
+    fn update(&mut self, now: Instant, playing: bool, target: u64) {
+        let dt = self.last_frame.replace(now).map_or(0.0, |prev| {
+            now.saturating_duration_since(prev).as_secs_f32().min(0.1)
+        });
+        let target_f = target as f64;
+        if target_f != self.target {
+            if !playing || target_f < self.value {
+                self.snap(target);
+                return;
+            }
+            self.start = self.value;
+            self.target = target_f;
+            self.elapsed = 0.0;
+        }
+        self.elapsed = (self.elapsed + dt).min(Self::DURATION);
+        self.value =
+            self.start + (self.target - self.start) * f64::from(self.elapsed / Self::DURATION);
+    }
+
+    fn displayed(&self, fallback: u64) -> u64 {
+        if self.last_frame.is_none() {
+            fallback
+        } else {
+            self.value.round().max(0.0) as u64
+        }
+    }
+
+    fn is_rolling(&self) -> bool {
+        self.elapsed < Self::DURATION && (self.target - self.value).abs() > 0.5
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -164,20 +223,38 @@ impl Shutter {
     }
 }
 
-#[derive(Default)]
 struct Transition {
     started: Option<Instant>,
+    duration: Duration,
     player: bool,
     from: f32,
 }
 
+impl Default for Transition {
+    fn default() -> Self {
+        Self {
+            started: None,
+            duration: Duration::from_millis(300),
+            player: false,
+            from: 0.,
+        }
+    }
+}
+
 impl Transition {
+    const FULL_DURATION_SECS: f32 = 0.3;
+    const MIN_DURATION_SECS: f32 = 0.05;
+
     fn value(&self, now: Instant) -> f32 {
         let target = if self.player { 1. } else { 0. };
         let Some(started) = self.started else {
             return target;
         };
-        let t = (now.saturating_duration_since(started).as_secs_f32() / 0.3).clamp(0., 1.);
+        let duration = self.duration.as_secs_f32();
+        if duration <= 0. {
+            return target;
+        }
+        let t = (now.saturating_duration_since(started).as_secs_f32() / duration).clamp(0., 1.);
         let eased = if self.player {
             t.powi(3)
         } else {
@@ -186,19 +263,29 @@ impl Transition {
         self.from + (target - self.from) * eased
     }
 
-    fn set(&mut self, player: bool, now: Instant) {
-        if self.player == player {
+    fn set(&mut self, player: bool, now: Instant, animate: bool) {
+        if self.player == player && (animate || self.started.is_none()) {
             return;
         }
-        self.from = self.value(now);
+        let current = self.value(now);
+        let target = if player { 1. } else { 0. };
         self.player = player;
+        if !animate || (target - current).abs() < 1e-4 {
+            self.from = target;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return;
+        }
+        self.from = current;
+        let secs = (Self::FULL_DURATION_SECS * (target - current).abs())
+            .clamp(Self::MIN_DURATION_SECS, Self::FULL_DURATION_SECS);
+        self.duration = Duration::from_secs_f32(secs);
         self.started = Some(now);
     }
 
     fn animates(&self, now: Instant) -> bool {
-        self.started.is_some_and(|started| {
-            now.saturating_duration_since(started) < Duration::from_millis(300)
-        })
+        self.started
+            .is_some_and(|started| now.saturating_duration_since(started) < self.duration)
     }
 }
 
@@ -313,7 +400,7 @@ impl ViewportWindow {
             },
             chart_clock: self.ui.chart_clock,
             progress,
-            score: score.points,
+            score: self.ui.score_roll.displayed(score.points),
             combo: score.combo,
             combo_break_from: self.ui.last_nonzero_combo,
             combo_pulse,
@@ -350,15 +437,21 @@ impl ViewportWindow {
             notice: self.notice.as_deref(),
         };
         editor_hud(&mut frame, layout, &state);
-        if !state.chart_loaded && layout.player == 0. {
-            frame.entrance_layer(layout.bounds, startup, |frame| {
-                arcade_presentation::ui::welcome_card(frame, layout)
-            });
+        if !state.chart_loaded && layout.player < 1. {
+            frame.slide_layer(
+                [0., 24. * layout.player],
+                1. - layout.player,
+                !self.ui.playback.player && layout.player < 0.01,
+                |frame| {
+                    frame.entrance_layer(layout.bounds, startup, |frame| {
+                        arcade_presentation::ui::welcome_card(frame, layout)
+                    });
+                },
+            );
         }
-        if layout.player == 1. {
-            return frame;
+        if layout.player < 1. {
+            self.draw_ui_panels(&mut frame, layout);
         }
-        self.draw_ui_panels(&mut frame, layout);
         if let Some(shutter) = &self.ui.shutter {
             let amount = shutter.amount(Instant::now());
             // Arcaea 7.0.260c (§1.11): SHUTTER_SCALE_DIV = 1280.0.
@@ -381,7 +474,9 @@ impl ViewportWindow {
                 self.draw_message(frame, layout)
             });
         }
-        if let Some(action) = self.ui.keyboard_focus {
+        if layout.player == 0.
+            && let Some(action) = self.ui.keyboard_focus
+        {
             frame.focus_ring(action);
         }
         frame
@@ -399,6 +494,7 @@ impl ViewportWindow {
         self.desktop_animates(now)
             || self.ui.playback.animates(now)
             || self.ui.shutter.is_some()
+            || self.ui.score_roll.is_rolling()
             || self
                 .ui
                 .combo_pulsed
@@ -439,7 +535,11 @@ impl ViewportWindow {
     }
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
-        let combo = self.chart.score().combo;
+        let score = self.chart.score();
+        self.ui
+            .score_roll
+            .update(now, self.chart.is_playing(), score.points);
+        let combo = score.combo;
         if combo > 0 {
             self.ui.last_nonzero_combo = combo;
         }
@@ -450,9 +550,9 @@ impl ViewportWindow {
         }
         self.ui.last_combo = combo;
         if self.ui.playback.player && !self.chart.is_playing() {
-            self.ui.playback.set(false, now);
+            self.ui.playback.set(false, now, self.preferences.ui_motion);
         } else if self.obs.is_recording() && self.ui.held.is_none() && self.chart.is_playing() {
-            self.ui.playback.set(true, now);
+            self.ui.playback.set(true, now, self.preferences.ui_motion);
         }
     }
 
@@ -562,27 +662,42 @@ impl ViewportWindow {
         self.window.set_ime_allowed(false);
     }
 
+    pub(super) fn exit_fullscreen_preview(&mut self) {
+        if !self.ui.playback.player || self.obs.is_recording() {
+            return;
+        }
+        self.stop_ui_playback(Instant::now());
+    }
+
+    fn stop_ui_playback(&mut self, now: Instant) {
+        self.chart.pause(now);
+        self.ui.playback.set(false, now, self.preferences.ui_motion);
+        self.ui.held = None;
+        self.ui.ignore_held_playback = true;
+        self.window.request_redraw();
+    }
+
     fn toggle_ui_playback(&mut self, full_window: bool) {
         if self.chart.document.is_none() {
             self.announce("请先加载谱面".into());
             return;
         }
         let now = Instant::now();
-        if self.ui.playback.player || self.chart.is_playing() {
-            self.chart.pause(now);
-            self.ui.playback.set(false, now);
-            self.ui.held = None;
-            self.ui.ignore_held_playback = true;
-        } else {
-            if full_window {
-                self.close_ui_panel();
-            }
-            self.chart.toggle_playback(now);
-            if full_window {
-                self.chart.editor.select_creation_tool(Tool::Select);
-            }
-            self.ui.playback.set(full_window, now);
+        if self.ui.playback.player || (!full_window && self.chart.is_playing()) {
+            self.stop_ui_playback(now);
+            return;
         }
+        if full_window {
+            self.close_ui_panel();
+            self.close_marking_menu();
+            self.ui.held = None;
+            self.ui.pressed = None;
+            self.ui.slider = None;
+            self.chart.editor.cancel();
+            self.chart.editor.select_creation_tool(Tool::Select);
+            self.ui.playback.set(true, now, self.preferences.ui_motion);
+        }
+        self.chart.play(now);
         self.window.request_redraw();
     }
 
@@ -660,6 +775,15 @@ impl ViewportWindow {
     pub(super) fn clear_key_state(&mut self) {
         self.ui.held_keys.clear();
         self.modifiers = winit::keyboard::ModifiersState::empty();
+    }
+
+    pub(super) fn dismiss_empty_properties(&mut self) {
+        if self.ui.panel == Some(Panel::Properties)
+            && !self.preferences.pin_properties
+            && self.chart.editor.selection().is_empty()
+        {
+            self.close_ui_panel();
+        }
     }
 
     fn close_ui_panel(&mut self) {
@@ -772,4 +896,41 @@ pub(super) fn cursor_information(
     let rect = Rect::new(x, 80., 268., height);
     ui.surface(rect);
     ui.text(rect.inset(8.), lines, 23., ui.colors.text, Align::Left);
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::Transition;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn transition_blends_smoothly_and_reverses_mid_flight_without_jumping() {
+        let t0 = Instant::now();
+        let mut tr = Transition::default();
+        assert_eq!(tr.value(t0), 0.);
+        assert!(!tr.animates(t0));
+
+        // Enter fullscreen preview.
+        tr.set(true, t0, true);
+        assert!(tr.animates(t0));
+        assert!((tr.value(t0) - 0.).abs() < 1e-5);
+        let t_mid = t0 + Duration::from_millis(180);
+        let mid = tr.value(t_mid);
+        assert!(mid > 0.1 && mid < 0.9, "mid={mid}");
+
+        // Reverse mid-animation: must start from `mid` with zero discontinuity and scale duration.
+        tr.set(false, t_mid, true);
+        assert!((tr.value(t_mid) - mid).abs() < 1e-5);
+        assert!(tr.animates(t_mid));
+        let t_ret = t_mid + Duration::from_millis(30);
+        assert!(tr.value(t_ret) < mid);
+        let t_done = t_mid + Duration::from_millis(350);
+        assert!((tr.value(t_done) - 0.).abs() < 1e-5);
+        assert!(!tr.animates(t_done));
+
+        // Reduced motion (`animate = false`) snaps immediately.
+        tr.set(true, t_done, false);
+        assert!((tr.value(t_done) - 1.).abs() < 1e-5);
+        assert!(!tr.animates(t_done));
+    }
 }

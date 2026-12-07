@@ -396,6 +396,14 @@ impl ViewportWindow {
                     true,
                     false,
                 );
+                let monitor =
+                    setting_card(frame, body, 3, "性能监视", "在右下角显示设备负载与渲染统计");
+                toggle(
+                    frame,
+                    monitor,
+                    Action::TogglePerformanceMonitor,
+                    self.preferences.performance_monitor,
+                );
             }
         }
         let now = std::time::Instant::now();

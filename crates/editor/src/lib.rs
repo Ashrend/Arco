@@ -516,10 +516,18 @@ impl Editor {
     }
 
     pub fn cancel(&mut self) -> bool {
-        if self.cancel_interaction() {
+        if self.cancel_pending() {
             return true;
         }
-        self.engine.reject_proposal()
+        if self.selection.is_empty() {
+            return false;
+        }
+        self.set_selection([]);
+        true
+    }
+
+    fn cancel_pending(&mut self) -> bool {
+        self.cancel_interaction() || self.engine.reject_proposal()
     }
 
     pub fn end_range_selection(&mut self) {
@@ -597,7 +605,7 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
-        if !self.cancel() && self.engine.undo().is_some() {
+        if !self.cancel_pending() && self.engine.undo().is_some() {
             self.prune_selection();
         }
     }
@@ -803,8 +811,11 @@ impl Editor {
             }
             return true;
         }
-        if !modifiers.multiple && self.attached_target(pointer).is_none() {
-            self.selection.clear();
+        if !self.selection.is_empty() && self.attached_target(pointer).is_none() {
+            if !modifiers.multiple {
+                self.set_selection([]);
+            }
+            return true;
         }
         false
     }

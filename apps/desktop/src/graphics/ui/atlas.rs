@@ -71,21 +71,63 @@ pub struct Glyph {
     pub tile: Option<Tile>,
 }
 
+impl Glyph {
+    fn can_cache(self) -> bool {
+        self.tile.is_some() || self.metrics.width == 0 || self.metrics.height == 0
+    }
+}
+
 struct PreparedThumbnail {
     slot: usize,
     source: Thumbnail,
     image: Option<RgbaImage>,
 }
 
+struct GlyphCache {
+    skin: HashMap<(usize, u16, u16), Glyph>,
+    desktop: HashMap<(char, u16, bool), Glyph>,
+    outline: HashMap<(u8, char, u16, u16), Glyph>,
+    shelf: Shelf,
+    full: bool,
+}
+
+impl GlyphCache {
+    fn new() -> Self {
+        Self {
+            skin: HashMap::new(),
+            desktop: HashMap::new(),
+            outline: HashMap::new(),
+            shelf: Shelf::new(GLYPH_ROW, THUMBNAIL_ROW),
+            full: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.skin.clear();
+        self.desktop.clear();
+        self.outline.clear();
+        self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
+        self.full = false;
+    }
+
+    fn alloc(&mut self, width: u32, height: u32) -> Option<Tile> {
+        if width > SIZE - 2 || height >= THUMBNAIL_ROW - GLYPH_ROW {
+            return None;
+        }
+        let tile = self.shelf.alloc(width, height);
+        self.full |= tile.is_none();
+        tile
+    }
+}
+
 pub struct Atlas {
     pub texture: gpu::Texture,
     images: Vec<Tile>,
-    glyphs: HashMap<(usize, u16, u16), Glyph>,
-    shelf: Shelf,
+    glyphs: GlyphCache,
     fonts: Vec<Option<fontdue::Font>>,
+    combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
     locale: arcade_presentation::ui::FontLocale,
-    desktop_glyphs: HashMap<(char, u16, bool), Glyph>,
     small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; THUMBNAIL_SLOTS],
     thumbnail_job: Option<ImageJob<PreparedThumbnail>>,
@@ -181,10 +223,9 @@ impl Atlas {
             small_commands,
             desktop_fonts: super::text::DesktopFonts::load()?,
             locale: Default::default(),
-            desktop_glyphs: HashMap::new(),
             fonts,
-            glyphs: HashMap::new(),
-            shelf: Shelf::new(GLYPH_ROW, THUMBNAIL_ROW),
+            combo_embolden: false,
+            glyphs: GlyphCache::new(),
             thumbnails: Default::default(),
             thumbnail_job: None,
             accept_thumbnail_job: false,
@@ -203,23 +244,29 @@ impl Atlas {
 
     pub fn set_skin(&mut self, queue: &gpu::Queue, root: &Path) {
         self.reload_thumbnails();
+        let prefer_native = crate::project::SkinAssets::prefers_native_root(root);
         for &(sprite, relative, bytes, limit) in IMAGES {
             if !is_customizable(sprite) {
                 continue;
             }
             let tile = self.images[sprite as usize];
-            let image = load_first_skin_image(root, relative, native_ui_candidates(sprite))
-                .map(|image| {
-                    image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle)
-                })
-                .unwrap_or_else(|| fit(decode(bytes).expect("Bundled editor skin"), limit));
+            let image =
+                load_first_skin_image(root, relative, native_ui_candidates(sprite), prefer_native)
+                    .map(|image| {
+                        image::imageops::resize(
+                            &image,
+                            tile.width,
+                            tile.height,
+                            FilterType::Triangle,
+                        )
+                    })
+                    .unwrap_or_else(|| fit(decode(bytes).expect("Bundled editor skin"), limit));
             upload(queue, &self.texture, tile, image.as_raw());
         }
         for &(sprite, width, height, candidates) in HUD_SPRITES {
             let tile = self.images[sprite as usize];
-            if let Some(image) = candidates
-                .iter()
-                .find_map(|relative| crate::project::load_image(&root.join(relative)).ok())
+            if let Some(image) =
+                load_first_skin_image(root, candidates[0], &candidates[1..], prefer_native)
             {
                 let resized =
                     image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle);
@@ -235,30 +282,55 @@ impl Atlas {
     fn reload_skin_fonts(&mut self, root: &Path) {
         let defaults = default_skin_fonts().expect("Bundled skin fonts");
         let candidates: [&[&str]; 4] = [
-            &["Fonts/L2-Regular.ttf", "Fonts/NotoSans-Regular.ttf"],
-            &["Fonts/L2-Semibold.ttf", "Fonts/Exo-SemiBold.ttf"],
-            &["Fonts/Exo-Regular.ttf"],
-            // The combo label face. GeosansLight is what Arcaea ships, but it is not
-            // redistributable, so the bundled skin falls back to an OFL face and an
-            // external skin pack can drop the original in.
-            &["Fonts/GeosansLight.ttf", "Fonts/Exo-Regular.ttf"],
+            &[
+                "Fonts/L2-Regular.ttf",
+                "fonts/L2-Regular.ttf",
+                "Fonts/NotoSans-Regular.ttf",
+                "fonts/NotoSans-Regular.ttf",
+            ],
+            &[
+                "Fonts/L2-Semibold.ttf",
+                "fonts/L2-Semibold.ttf",
+                "Fonts/Exo-SemiBold.ttf",
+                "fonts/Exo-SemiBold.ttf",
+            ],
+            &["Fonts/Exo-Regular.ttf", "fonts/Exo-Regular.ttf"],
+            &[
+                "Fonts/GeosansLight-Bold.ttf",
+                "fonts/GeosansLight-Bold.ttf",
+                "Fonts/GeosansLight.ttf",
+                "fonts/GeosansLight.ttf",
+                "Fonts/Exo-Regular.ttf",
+                "fonts/Exo-Regular.ttf",
+            ],
         ];
+        let mut combo_embolden = false;
         self.fonts = defaults
             .into_iter()
             .zip(candidates)
-            .map(|(fallback, files)| {
+            .enumerate()
+            .map(|(index, (fallback, files))| {
                 files
                     .iter()
                     .find_map(|relative| {
-                        let bytes = std::fs::read(root.join(relative)).ok()?;
-                        font(bytes).ok()
+                        let path = crate::project::join_rel(root, relative);
+                        let face = font(std::fs::read(&path).ok()?).ok()?;
+                        if index == 3 {
+                            combo_embolden = path
+                                .file_name()
+                                .is_some_and(|name| name.eq_ignore_ascii_case("GeosansLight.ttf"));
+                        }
+                        Some(face)
                     })
                     .or(fallback)
             })
             .collect();
-        self.glyphs.clear();
-        self.desktop_glyphs.clear();
-        self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
+        self.combo_embolden = combo_embolden;
+        self.glyphs.reset();
+    }
+
+    pub fn combo_embolden(&self) -> bool {
+        self.combo_embolden
     }
 
     pub fn sprite(&self, sprite: Sprite) -> Tile {
@@ -275,12 +347,22 @@ impl Atlas {
         Some(available.map_or(self.images[sprite as usize], |i| tiles[i]))
     }
     pub fn begin_frame(&mut self, locale: arcade_presentation::ui::FontLocale) {
-        if self.locale != locale || self.shelf.y + self.shelf.height >= THUMBNAIL_ROW - 360 {
+        if self.locale != locale || self.glyphs.full {
             self.locale = locale;
-            self.glyphs.clear();
-            self.desktop_glyphs.clear();
-            self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
+            self.glyphs.reset();
         }
+    }
+
+    pub(super) fn restart_glyph_layout(&mut self) -> bool {
+        if self.glyphs.full {
+            self.glyphs.reset();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn glyph_shelf_full(&self) -> bool {
+        self.glyphs.full
     }
 
     pub fn reload_thumbnails(&mut self) {
@@ -353,7 +435,7 @@ impl Atlas {
     }
 
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
-        let preferred = self.skin_face(face);
+        let preferred = Self::skin_face(face);
         let index = if face.is_desktop() {
             0
         } else {
@@ -363,19 +445,22 @@ impl Atlas {
         };
         if face.is_desktop() || index == 0 {
             let semibold = matches!(face, Font::Semibold | Font::SkinSemibold);
-            if let Some(glyph) = self.desktop_glyphs.get(&(character, size, semibold)) {
+            if let Some(glyph) = self.glyphs.desktop.get(&(character, size, semibold)) {
                 return *glyph;
             }
             let (metrics, coverage) =
                 self.desktop_fonts
                     .rasterize(self.locale, character, size, semibold);
             let glyph = self.upload_glyph(queue, metrics, coverage);
-            self.desktop_glyphs
-                .insert((character, size, semibold), glyph);
+            if glyph.can_cache() {
+                self.glyphs
+                    .desktop
+                    .insert((character, size, semibold), glyph);
+            }
             return glyph;
         }
         let key = (preferred, index, size);
-        if let Some(glyph) = self.glyphs.get(&key) {
+        if let Some(glyph) = self.glyphs.skin.get(&key) {
             return *glyph;
         }
         let (metrics, coverage) = self.fonts[preferred]
@@ -384,13 +469,91 @@ impl Atlas {
             .rasterize_indexed(index, f32::from(size));
         let (metrics, coverage) = super::text::trim_ink(metrics, coverage);
         let glyph = self.upload_glyph(queue, metrics, coverage);
-        self.glyphs.insert(key, glyph);
+        if glyph.can_cache() {
+            self.glyphs.skin.insert(key, glyph);
+        }
+        glyph
+    }
+
+    /// Returns the skin font's pair adjustment in device pixels.
+    pub fn kern(&self, left: char, right: char, size: u16, face: Font) -> f32 {
+        Self::skin_kern(&self.fonts, left, right, size, face)
+    }
+
+    fn skin_kern(
+        fonts: &[Option<fontdue::Font>],
+        left: char,
+        right: char,
+        size: u16,
+        face: Font,
+    ) -> f32 {
+        if face.is_desktop() {
+            return 0.0;
+        }
+        let Some(font) = &fonts[Self::skin_face(face)] else {
+            return 0.0;
+        };
+        let left_idx = font.lookup_glyph_index(left);
+        let right_idx = font.lookup_glyph_index(right);
+        if left_idx == 0 || right_idx == 0 {
+            return 0.0;
+        }
+        font.horizontal_kern_indexed(left_idx, right_idx, f32::from(size))
+            .unwrap_or(0.0)
+    }
+
+    /// Rasterizes a solid glyph silhouette expanded by `radius_tenths / 10.0` device pixels.
+    pub fn dilated_glyph(
+        &mut self,
+        queue: &gpu::Queue,
+        character: char,
+        size: u16,
+        face: Font,
+        radius_tenths: u16,
+    ) -> Glyph {
+        let radius_tenths = radius_tenths.max(5);
+        let key = (face as u8, character, size, radius_tenths);
+        if let Some(glyph) = self.glyphs.outline.get(&key) {
+            return *glyph;
+        }
+        let preferred = Self::skin_face(face);
+        let index = if face.is_desktop() {
+            0
+        } else {
+            self.fonts[preferred]
+                .as_ref()
+                .map_or(0, |font| font.lookup_glyph_index(character))
+        };
+        let (metrics, coverage) = if face.is_desktop() || index == 0 {
+            let semibold = matches!(face, Font::Semibold | Font::SkinSemibold);
+            self.desktop_fonts
+                .rasterize(self.locale, character, size, semibold)
+        } else {
+            let (metrics, coverage) = self.fonts[preferred]
+                .as_ref()
+                .expect("indexed skin font")
+                .rasterize_indexed(index, f32::from(size));
+            super::text::trim_ink(metrics, coverage)
+        };
+        let glyph = if coverage.is_empty() || metrics.width == 0 || metrics.height == 0 {
+            Glyph {
+                metrics,
+                tile: None,
+            }
+        } else {
+            let (out_metrics, dilated) =
+                dilate_glyph(metrics, &coverage, f32::from(radius_tenths) * 0.1);
+            self.upload_glyph(queue, out_metrics, dilated)
+        };
+        if glyph.can_cache() {
+            self.glyphs.outline.insert(key, glyph);
+        }
         glyph
     }
 
     pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
         if !face.is_desktop()
-            && let Some(metrics) = self.fonts[self.skin_face(face)]
+            && let Some(metrics) = self.fonts[Self::skin_face(face)]
                 .as_ref()
                 .and_then(|font| font.horizontal_line_metrics(f32::from(size)))
         {
@@ -399,7 +562,7 @@ impl Atlas {
         self.desktop_fonts.line_bounds(self.locale, size)
     }
 
-    fn skin_face(&self, face: Font) -> usize {
+    fn skin_face(face: Font) -> usize {
         match face {
             Font::Skin => 0,
             Font::SkinSemibold => 1,
@@ -413,7 +576,7 @@ impl Atlas {
         let tile = if coverage.is_empty() {
             None
         } else {
-            self.shelf
+            self.glyphs
                 .alloc(metrics.width as u32, metrics.height as u32)
         };
         if let Some(tile) = tile {
@@ -430,6 +593,52 @@ impl Atlas {
         }
         Glyph { metrics, tile }
     }
+}
+
+fn dilate_glyph(metrics: Metrics, coverage: &[u8], radius_px: f32) -> (Metrics, Vec<u8>) {
+    let r = radius_px.ceil() as i32;
+    let pad = r as usize;
+    let src_w = metrics.width;
+    let src_h = metrics.height;
+    let out_w = src_w + pad * 2;
+    let out_h = src_h + pad * 2;
+    let mut offsets = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            if dist <= radius_px + 1.0 {
+                offsets.push((dx, dy, dist));
+            }
+        }
+    }
+    let mut dilated = vec![0u8; out_w * out_h];
+    for oy in 0..out_h {
+        let sy_base = oy as i32 - r;
+        for ox in 0..out_w {
+            let sx_base = ox as i32 - r;
+            let mut out = 0.0_f32;
+            for &(dx, dy, dist) in &offsets {
+                let sx = sx_base + dx;
+                let sy = sy_base + dy;
+                if sx >= 0 && (sx as usize) < src_w && sy >= 0 && (sy as usize) < src_h {
+                    let c = coverage[sy as usize * src_w + sx as usize];
+                    if c > 0 {
+                        let sample = (f32::from(c) / 255.0 + radius_px - dist).clamp(0.0, 1.0);
+                        out = out.max(sample);
+                    }
+                }
+            }
+            dilated[oy * out_w + ox] = (out * 255.0).round() as u8;
+        }
+    }
+    let out_metrics = Metrics {
+        xmin: metrics.xmin - r,
+        ymin: metrics.ymin - r,
+        width: out_w,
+        height: out_h,
+        ..metrics
+    };
+    (out_metrics, dilated)
 }
 
 fn glyph_pixels(width: usize, height: usize, coverage: &[u8]) -> Vec<u8> {
@@ -449,7 +658,144 @@ fn glyph_pixels(width: usize, height: usize, coverage: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::glyph_pixels;
+    use super::{
+        Atlas, Font, GLYPH_ROW, Glyph, GlyphCache, Metrics, assets, dilate_glyph, font,
+        glyph_pixels,
+    };
+
+    #[test]
+    fn skin_kern_scales_format_zero_pairs_and_skips_unavailable_pairs() {
+        let exo_bytes = assets!("Fonts/Exo-Regular.ttf");
+        let exo = font(exo_bytes).unwrap();
+        let one = exo.lookup_glyph_index('1');
+        let adjustment = -200_i16;
+        // Replace Exo's optional DSIG directory entry with a synthetic Format 0 kern table.
+        let mut bytes = exo_bytes.to_vec();
+        let offset = bytes.len() as u32;
+        let table = [0, 1, 0, 20, 1, 1, 6, 0, 0, one, one, adjustment as u16];
+        bytes.extend(table.iter().flat_map(|word| word.to_be_bytes()));
+        let table_count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        let (records, _) = bytes[12..12 + 16 * table_count].as_chunks_mut::<16>();
+        let record = records.iter_mut().find(|r| &r[..4] == b"DSIG").unwrap();
+        record[..4].copy_from_slice(b"kern");
+        record[4..8].fill(0);
+        record[8..12].copy_from_slice(&offset.to_be_bytes());
+        record[12..16].copy_from_slice(&(table.len() as u32 * 2).to_be_bytes());
+        records.sort_by_key(|r| [r[0], r[1], r[2], r[3]]);
+
+        let kerned = font(bytes).unwrap();
+        let units_per_em = kerned.units_per_em();
+        let fonts = [Some(kerned.clone()), None, Some(exo), Some(kerned)];
+        for size in [100, 200] {
+            let expected = f32::from(adjustment) * f32::from(size) / units_per_em;
+            let actual = Atlas::skin_kern(&fonts, '1', '1', size, Font::SkinCombo);
+            assert!((actual - expected).abs() < 0.001);
+        }
+        for face in [
+            Font::Regular,
+            Font::Semibold,
+            Font::Caption,
+            Font::Score,
+            Font::SkinSemibold,
+        ] {
+            assert_eq!(Atlas::skin_kern(&fonts, '1', '1', 100, face), 0.0);
+        }
+        assert_eq!(
+            Atlas::skin_kern(&fonts, '1', '0', 100, Font::SkinCombo),
+            0.0
+        );
+        assert_eq!(
+            Atlas::skin_kern(&fonts, '1', '\u{10ffff}', 100, Font::SkinCombo),
+            0.0
+        );
+    }
+
+    #[test]
+    fn dilation_preserves_solids_and_shifts_antialiased_edges() {
+        for (coverage, radius, expected) in [
+            (&[255, 0][..], 0.5, &[255, 128][..]),
+            (&[255, 0][..], 1.0, &[255, 255][..]),
+            (&[255, 128, 0][..], 0.5, &[255, 255, 0][..]),
+            (&[255, 128, 0][..], 1.0, &[255, 255, 128][..]),
+        ] {
+            let metrics = Metrics {
+                width: coverage.len(),
+                height: 1,
+                ..Metrics::default()
+            };
+            let (padded, pixels) = dilate_glyph(metrics, coverage, radius);
+            assert_eq!([padded.xmin, padded.ymin], [-1, -1]);
+            let start = padded.width + 1;
+            assert_eq!(&pixels[start..start + expected.len()], expected);
+        }
+    }
+
+    #[test]
+    fn skin_ui_and_hud_use_native_candidates_then_legacy_and_decode_fallback() {
+        use super::*;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("arcade-skin-ui-{}-{stamp}", std::process::id()));
+        for (primary, native) in [
+            (
+                "UI/PlayPause/Play.png",
+                native_ui_candidates(Sprite::Play)[0],
+            ),
+            (HUD_SPRITES[0].3[0], HUD_SPRITES[0].3[1]),
+        ] {
+            for (relative, color) in [(primary, [255u8, 0, 0, 255]), (native, [0, 255, 0, 255])] {
+                let path = crate::project::join_rel(&root, relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                RgbaImage::from_pixel(1, 1, image::Rgba(color))
+                    .save(path)
+                    .unwrap();
+            }
+            let load = |prefer_native| {
+                load_first_skin_image(&root, primary, &[native], prefer_native).unwrap()
+            };
+            assert_eq!(load(true).get_pixel(0, 0).0, [0, 255, 0, 255]);
+            assert_eq!(load(false).get_pixel(0, 0).0, [255, 0, 0, 255]);
+            std::fs::write(crate::project::join_rel(&root, native), b"invalid image").unwrap();
+            assert_eq!(load(true).get_pixel(0, 0).0, [255, 0, 0, 255]);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn full_glyph_shelf_restarts_layout_and_allows_failed_glyph_to_be_cached() {
+        let mut cache = GlyphCache::new();
+        let metrics = Metrics {
+            width: 2000,
+            height: 1000,
+            ..Metrics::default()
+        };
+        let first = Glyph {
+            metrics,
+            tile: cache.alloc(2000, 1000),
+        };
+        assert!(first.can_cache());
+        cache.skin.insert((0, 1, 20), first);
+        cache.desktop.insert(('a', 20, false), first);
+        cache.outline.insert((0, 'a', 20, 10), first);
+        let missed = Glyph {
+            metrics,
+            tile: cache.alloc(2000, 1000),
+        };
+        assert!(cache.full);
+        assert!(!missed.can_cache());
+        cache.reset();
+        assert!(cache.skin.is_empty() && cache.desktop.is_empty() && cache.outline.is_empty());
+        let retried = Glyph {
+            metrics,
+            tile: cache.alloc(2000, 1000),
+        };
+        assert_eq!(retried.tile.unwrap().y, GLYPH_ROW);
+        assert!(retried.can_cache());
+        assert!(!cache.full);
+    }
 
     #[test]
     fn glyph_padding_retains_white_rgb_for_bilinear_sampling() {
@@ -624,10 +970,21 @@ fn default_skin_fonts() -> io::Result<Vec<Option<fontdue::Font>>> {
     ])
 }
 
-fn load_first_skin_image(root: &Path, primary: &str, fallbacks: &[&str]) -> Option<RgbaImage> {
-    std::iter::once(primary)
-        .chain(fallbacks.iter().copied())
-        .find_map(|relative| crate::project::load_image(&root.join(relative)).ok())
+fn load_first_skin_image(
+    root: &Path,
+    primary: &str,
+    fallbacks: &[&str],
+    prefer_native: bool,
+) -> Option<RgbaImage> {
+    let primary = std::slice::from_ref(&primary);
+    let (first, second) = if prefer_native {
+        (fallbacks, primary)
+    } else {
+        (primary, fallbacks)
+    };
+    first.iter().chain(second).find_map(|relative| {
+        crate::project::load_image(&crate::project::join_rel(root, relative)).ok()
+    })
 }
 
 fn native_ui_candidates(sprite: Sprite) -> &'static [&'static str] {
@@ -724,9 +1081,6 @@ fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
         return pixels;
     }
 
-    match sprite {
-        _ => {}
-    }
     pixels
 }
 

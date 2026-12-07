@@ -49,6 +49,21 @@ pub enum SceneAction {
         duration: f32,
         enabled: bool,
     },
+    Redline {
+        /// Visible duration in seconds.
+        duration: f32,
+        value: i32,
+    },
+    ArcahvDistort {
+        /// Fade duration in seconds.
+        duration: f32,
+        value: i32,
+    },
+    ArcahvDebris {
+        /// Fade duration in seconds.
+        duration: f32,
+        value: i32,
+    },
     Unknown {
         name: String,
         parameters: Vec<SceneParameter>,

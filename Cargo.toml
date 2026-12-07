@@ -6,3 +6,7 @@ resolver = "3"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/Ashrend/Arcade-Go"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

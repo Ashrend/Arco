@@ -35,6 +35,11 @@ pub(super) const SIDES: [&str; 4] = ["light", "conflict", "colorless", "lephon"]
 
 impl ViewportWindow {
     pub(super) fn draw_ui_panels(&self, frame: &mut Frame, layout: &Layout) {
+        let player = layout.player;
+        let opacity = (1. - player).clamp(0., 1.);
+        let interactive = !self.ui.playback.player && player < 0.01;
+        let left_shift = (layout.left_rail + Layout::PROPERTIES) * player;
+        let right_shift = (layout.right_rail + Layout::TIMING) * player;
         let props = self.chart.document.is_some()
             && self.ui.menu.is_none()
             && (layout.properties_docked
@@ -42,29 +47,37 @@ impl ViewportWindow {
                 || self.ui.panel == Some(Panel::Properties));
         let opening = self.entrance(self.ui.panel_opened);
         if props {
-            frame.entrance_layer(
-                layout.bounds,
-                if self.ui.panel == Some(Panel::Properties) {
-                    opening
-                } else {
-                    0.
-                },
-                |f| self.draw_properties(f, layout),
-            );
-        }
-        if layout.timing_docked && !matches!(self.ui.panel, Some(Panel::Timing | Panel::Groups)) {
-            self.draw_timing(frame, layout);
-        }
-        if let Some(panel) = self.ui.panel {
-            frame.entrance_layer(layout.bounds, opening, |frame| match panel {
-                Panel::Properties => {}
-                Panel::Timing => self.draw_timing(frame, layout),
-                Panel::Groups => self.draw_groups(frame, layout),
-                Panel::AgentMcp => self.draw_agent_mcp(frame, layout),
-                panel => self.draw_dialog(frame, layout, panel),
+            frame.slide_layer([-left_shift, 0.], opacity, interactive, |f| {
+                f.entrance_layer(
+                    layout.bounds,
+                    if self.ui.panel == Some(Panel::Properties) {
+                        opening
+                    } else {
+                        0.
+                    },
+                    |f| self.draw_properties(f, layout),
+                );
             });
         }
-        if let Some(menu) = self.ui.menu {
+        if layout.timing_docked && !matches!(self.ui.panel, Some(Panel::Timing | Panel::Groups)) {
+            frame.slide_layer([right_shift, 0.], opacity, interactive, |f| {
+                self.draw_timing(f, layout)
+            });
+        }
+        if let Some(panel) = self.ui.panel {
+            frame.slide_layer([0., 0.], opacity, interactive, |frame| {
+                frame.entrance_layer(layout.bounds, opening, |frame| match panel {
+                    Panel::Properties => {}
+                    Panel::Timing => self.draw_timing(frame, layout),
+                    Panel::Groups => self.draw_groups(frame, layout),
+                    Panel::AgentMcp => self.draw_agent_mcp(frame, layout),
+                    panel => self.draw_dialog(frame, layout, panel),
+                });
+            });
+        }
+        if let Some(menu) = self.ui.menu
+            && interactive
+        {
             self.draw_marking_menu(frame, layout, menu);
         }
     }

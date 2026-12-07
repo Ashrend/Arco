@@ -1,4 +1,5 @@
 mod arc_relationships;
+mod render_index;
 mod scene;
 mod score;
 mod sounds;
@@ -8,11 +9,19 @@ mod transport;
 pub use sounds::{HitSound, SoundCue};
 pub use transport::{OutputTiming, PlaybackRate, Transport};
 
-use std::collections::HashMap;
+use arc_relationships::ArcSuccessors;
+use arcade_chart::{
+    ArcSpec, Chart, ChartTimeMs, EventId, EventKind, EventLocation, GroundLane, TimingGroupId,
+};
 
-use arcade_chart::{Chart, ChartTimeMs, EventId, EventKind, GroundLane, TimingGroupId};
+pub use render_index::{
+    ArcCandidate, ArcCandidatePath, ArcScroll, ArcSortKey, ConnectionCandidate, IndexedArc,
+    IndexedGround, IndexedInputHold, IndexedInstantHit, IndexedNormalArc, RenderGroup, RenderIndex,
+    StaticTraceData, arc_base_order, arc_sort_key, arc_world, flick_world, ground_anchor,
+    split_offset,
+};
 
-pub use scene::{CameraFrame, SceneFrame};
+pub use scene::{CameraFrame, RedlineCue, SceneFrame};
 pub use score::{JudgmentKind, Score, calc_official_score, hp_damage, judge_window};
 pub use timing::{BeatLine, ScrollMap, Step};
 
@@ -20,11 +29,13 @@ pub struct Timeline {
     velocity_per_base: f64,
     explicit_end: Option<ChartTimeMs>,
     root: ScrollMap,
-    groups: HashMap<TimingGroupId, ScrollMap>,
+    groups: Vec<(TimingGroupId, ScrollMap)>,
     end: ChartTimeMs,
     scene: scene::SceneTimeline,
     arc_relationships: arc_relationships::ArcRelationships,
     ground_taps: Vec<GroundTap>,
+    render: RenderIndex,
+    render_successors: Option<ArcSuccessors>,
     judge: score::JudgeTimeline,
     sounds: std::sync::Arc<[SoundCue]>,
 }
@@ -35,6 +46,8 @@ pub struct GroundTap {
     pub time: ChartTimeMs,
     pub lane: GroundLane,
     pub group: Option<TimingGroupId>,
+    pub scroll_slot: usize,
+    pub offset: f64,
 }
 
 impl Timeline {
@@ -64,10 +77,14 @@ impl Timeline {
             end: compute_chart_end(chart),
             scene: scene::SceneTimeline::new(chart),
             arc_relationships: arc_relationships::ArcRelationships::new(chart),
-            ground_taps: collect_ground_taps(chart),
+            ground_taps: Vec::new(),
+            render: RenderIndex::default(),
+            render_successors: None,
             judge: score::JudgeTimeline::default(),
             sounds: sounds::schedule(chart),
         };
+        timeline.ground_taps = collect_ground_taps(chart, &timeline);
+        timeline.render = RenderIndex::new(chart, &timeline);
         timeline.judge = score::JudgeTimeline::new(chart, &timeline);
         timeline
     }
@@ -80,46 +97,98 @@ impl Timeline {
         scene_changed: bool,
         affected_groups: &[Option<TimingGroupId>],
     ) {
-        if timing_changed {
-            if affected_groups.is_empty() || affected_groups.contains(&None) {
-                self.root = ScrollMap::new(chart.events(), self.velocity_per_base);
-            }
-            self.groups
-                .retain(|id, _| chart.timing_group(*id).is_some());
-            if affected_groups.is_empty() {
-                for group in chart.timing_groups() {
-                    self.groups.insert(
-                        group.id,
-                        ScrollMap::new(group.events(), self.velocity_per_base),
-                    );
-                }
-            } else {
-                for group_id in affected_groups.iter().flatten().copied() {
-                    if let Some(group) = chart.timing_group(group_id) {
-                        self.groups.insert(
-                            group_id,
-                            ScrollMap::new(group.events(), self.velocity_per_base),
-                        );
-                    }
-                }
-            }
+        if timing_changed && (affected_groups.is_empty() || affected_groups.contains(&None)) {
+            self.root = ScrollMap::new(chart.events(), self.velocity_per_base);
         }
+        let mut old_groups = std::mem::take(&mut self.groups).into_iter().peekable();
+        self.groups = chart
+            .timing_groups()
+            .iter()
+            .map(|group| {
+                while old_groups.peek().is_some_and(|(id, _)| *id < group.id) {
+                    old_groups.next();
+                }
+                let prior = old_groups.next_if(|(id, _)| *id == group.id);
+                let dirty = timing_changed
+                    && (affected_groups.is_empty() || affected_groups.contains(&Some(group.id)));
+                let scroll = match prior {
+                    Some((_, map)) if !dirty => map,
+                    _ => ScrollMap::new(group.events(), self.velocity_per_base),
+                };
+                (group.id, scroll)
+            })
+            .collect();
         if scene_changed {
             self.scene = scene::SceneTimeline::new(chart);
         }
         if self.explicit_end.is_none() {
             self.end = compute_chart_end(chart);
         }
-        self.ground_taps = collect_ground_taps(chart);
+        self.ground_taps = collect_ground_taps(chart, self);
         self.arc_relationships = arc_relationships::ArcRelationships::new(chart);
+        self.render_successors = None;
+        self.render = RenderIndex::new(chart, self);
         self.sounds = sounds::schedule(chart);
         self.judge = score::JudgeTimeline::new(chart, self);
     }
 
     pub fn scroll(&self, group: Option<TimingGroupId>) -> &ScrollMap {
+        self.scroll_by_slot(self.scroll_slot(group))
+    }
+
+    pub fn scroll_slot(&self, group: Option<TimingGroupId>) -> usize {
         group
-            .and_then(|id| self.groups.get(&id))
-            .unwrap_or(&self.root)
+            .and_then(|id| self.groups.binary_search_by_key(&id, |(key, _)| *key).ok())
+            .map_or(0, |index| index + 1)
+    }
+
+    pub fn scroll_count(&self) -> usize {
+        self.groups.len() + 1
+    }
+
+    pub fn scroll_by_slot(&self, slot: usize) -> &ScrollMap {
+        if slot == 0 {
+            &self.root
+        } else {
+            &self.groups[slot - 1].1
+        }
+    }
+
+    pub fn render_index(&self) -> &RenderIndex {
+        &self.render
+    }
+
+    /// Index the committed events when staged timing and scene state drives a draft preview.
+    pub fn with_render_chart(mut self, chart: &Chart) -> Self {
+        self.render_successors = Some(ArcSuccessors::new(chart));
+        self.render = RenderIndex::new(chart, &self);
+        self
+    }
+
+    fn arc_successors(&self) -> &ArcSuccessors {
+        self.render_successors
+            .as_ref()
+            .unwrap_or(&self.arc_relationships.successors)
+    }
+
+    pub fn arc_has_trace_successor(&self, id: EventId) -> bool {
+        self.arc_successors().has_trace(id)
+    }
+
+    pub fn arc_shadow_successor(&self, id: EventId) -> Option<EventLocation> {
+        self.arc_successors().shadow(id)
+    }
+
+    pub fn draft_has_trace_successor(&self, id: EventId, spec: &ArcSpec) -> bool {
+        self.arc_successors().trace_for(id, spec)
+    }
+
+    pub fn arc_shadow_successor_for_spec(
+        &self,
+        id: EventId,
+        spec: &ArcSpec,
+    ) -> Option<EventLocation> {
+        self.arc_successors().shadow_for(id, spec)
     }
 
     pub fn end(&self) -> ChartTimeMs {
@@ -202,7 +271,7 @@ fn compute_chart_end(chart: &Chart) -> ChartTimeMs {
     ChartTimeMs(end.0.max(0).saturating_add(4_000))
 }
 
-fn collect_ground_taps(chart: &Chart) -> Vec<GroundTap> {
+fn collect_ground_taps(chart: &Chart, timeline: &Timeline) -> Vec<GroundTap> {
     let mut ground_taps: Vec<GroundTap> = chart
         .entries()
         .filter_map(|(location, event)| {
@@ -216,11 +285,14 @@ fn collect_ground_taps(chart: &Chart) -> Vec<GroundTap> {
             {
                 return None;
             }
+            let scroll_slot = timeline.scroll_slot(location.group);
             Some(GroundTap {
                 id: event.id,
                 time: tap.timing,
                 lane: tap.lane,
                 group: location.group,
+                scroll_slot,
+                offset: timeline.scroll_by_slot(scroll_slot).offset_at(tap.timing),
             })
         })
         .collect();

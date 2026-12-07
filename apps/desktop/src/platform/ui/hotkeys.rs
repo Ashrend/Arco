@@ -193,7 +193,6 @@ const BINDINGS: &[Binding] = &[
     binding!("ending", "跳转到结尾", End, 0, Limit(true)),
     binding!(MULTIPLE, "多选", ControlLeft, 0, SelectionModifier),
     binding!(RANGE, "段落选择", ShiftLeft, 0, SelectionModifier),
-    binding!("player-play", "整窗播放", Enter, 0, Act(PlayInPlayer)),
 ];
 
 const HOTKEY_VISIBLE_ROWS: usize = 12;
@@ -227,10 +226,7 @@ const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
             "reselect-lane",
         ],
     ),
-    (
-        "播放控制",
-        &["hold-preview", "hold-play", "play", "player-play"],
-    ),
+    ("播放控制", &["hold-preview", "hold-play", "play"]),
     (
         "时间跳转",
         &[
@@ -390,7 +386,7 @@ impl ViewportWindow {
             active.clone().find(|binding| {
                 !self.preferences.hotkeys.contains_key(binding.id)
                     && binding.modifiers == modifiers
-                    && (binding.key == key || (binding.key == Enter && key == NumpadEnter))
+                    && binding.key == key
             })
         };
         rebound.or_else(ordinary)

@@ -318,7 +318,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             }
         }
         "skin" => {
-            settings.skin_folder = optional(value).map(std::fs::canonicalize).transpose()?;
+            settings.skin_folder = optional(value).map(dunce::canonicalize).transpose()?;
             if let Some(path) = &settings.skin_folder
                 && !path.is_dir()
             {

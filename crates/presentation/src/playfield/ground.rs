@@ -1,17 +1,31 @@
-use arcade_chart::{ChartTimeMs, Event, EventKind, TimingGroupAttributes, TimingGroupId};
-use arcade_playback::{BeatLine, SceneFrame, ScrollMap};
+use arcade_chart::{ChartTimeMs, Event, EventKind, TimingGroupAttributes};
+use arcade_playback::flick_world as flick_center;
+use arcade_playback::{BeatLine, IndexedGround, SceneFrame, ScrollMap};
 
 use super::{
-    CameraMode, GuideAxis, NoteHit, Preview, SkinSide, Texture, Vertex,
+    CameraMode, CameraRig, GuideAxis, NoteHit, Preview, SkinSide, Texture, Vertex,
     flash::LongFlashes,
     mesh::{MINIMUM_HALF_PIXELS, Material, selected_tint, strip},
     track::lane_center,
 };
 
 const NOTE_HALF_WIDTH: f32 = 2.47 * 1.53 * 0.5;
+const AFFDATA_TAP_HALF_WIDTH: f32 = 3.82 * 0.5;
+const AFFDATA_HOLD_HALF_WIDTH: f32 = 3.825 * 0.5;
 
-pub(super) fn approach_opacity(now: ChartTimeMs, note: ChartTimeMs) -> f32 {
+/// Affdata `ArcadeAlphaAppearance.TapAlpha`: fades notes in across world distance `90..100`.
+pub(super) fn tap_alpha(distance: f32) -> f32 {
+    ((90.0 - distance) / 10.0).clamp(0.0, 1.0)
+}
+
+fn approach_opacity(now: ChartTimeMs, note: ChartTimeMs) -> f32 {
     ((9000.0 - note.0.saturating_sub(now.0) as f32) / 1000.0).clamp(0.0, 1.0)
+}
+
+/// Affdata `ArcadeAlphaAppearance.TapLength`: scales tap depth by distance and scroll speed.
+fn tap_length(distance: f32, velocity: f32) -> f32 {
+    let speed_factor = (velocity.abs() * 0.015).clamp(1.0, 1.5);
+    (2.0 + 3.4 * (distance / 100.0) * speed_factor).max(0.0)
 }
 
 pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine]) {
@@ -43,6 +57,7 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
 pub(super) struct GroundStyle {
     pub side: SkinSide,
     pub camera: CameraMode,
+    pub rig: CameraRig,
     pub hold_opacity: f32,
 }
 
@@ -53,6 +68,7 @@ pub(super) fn draw_notes(
     style: GroundStyle,
     scene: &SceneFrame,
     flashes: &mut LongFlashes,
+    scratch: &mut super::NoteScratch,
 ) {
     let mut layers = Layers {
         holds: vertices,
@@ -61,29 +77,37 @@ pub(super) fn draw_notes(
     let style = Style {
         side: style.side,
         camera: style.camera,
+        rig: style.rig,
         is_draft: false,
         hold_opacity: style.hold_opacity,
     };
-    draw_group(
-        &mut layers,
-        preview,
-        style,
-        None,
-        preview.chart.events(),
-        None,
-        flashes,
-    );
-    for group in preview.chart.timing_groups() {
-        if scene.is_group_hidden(group.id) {
+    let timeline = preview.timeline;
+    for (slot, index) in timeline.render_index().groups.iter().enumerate() {
+        if index.id.is_some_and(|id| scene.is_group_hidden(id)) {
             continue;
         }
+        let group = slot
+            .checked_sub(1)
+            .map(|index| &preview.chart.timing_groups()[index]);
+        let attributes = group.map(|group| &group.attributes);
+        let events = group.map_or_else(|| preview.chart.events(), |group| group.events());
+        let now_offset = scratch.offsets[index.scroll_slot];
+        index.ground_candidates(
+            preview.time,
+            now_offset,
+            preview.auto_judge || attributes.is_some_and(TimingGroupAttributes::no_input),
+            &mut scratch.ground,
+        );
         draw_group(
             &mut layers,
             preview,
             style,
-            Some(group.id),
-            group.events(),
-            Some(&group.attributes),
+            (timeline.scroll_by_slot(index.scroll_slot), now_offset),
+            scratch
+                .ground
+                .iter()
+                .map(|note| (&events[note.event_index], Some(note))),
+            attributes,
             flashes,
         );
     }
@@ -100,6 +124,7 @@ pub(super) fn draw_notes(
                 .and_then(|d| d.group_attributes(preview.chart, id))
                 .or_else(|| preview.chart.timing_group(id).map(|g| &g.attributes))
         });
+        let slot = timeline.scroll_slot(draft.group);
         draw_group(
             &mut layers,
             preview,
@@ -107,8 +132,8 @@ pub(super) fn draw_notes(
                 is_draft: true,
                 ..style
             },
-            draft.group,
-            std::slice::from_ref(&draft.event),
+            (timeline.scroll_by_slot(slot), scratch.offsets[slot]),
+            std::iter::once((&draft.event, None)),
             attributes,
             flashes,
         );
@@ -125,28 +150,29 @@ struct Layers<'a> {
 struct Style {
     side: SkinSide,
     camera: CameraMode,
+    rig: CameraRig,
     is_draft: bool,
     hold_opacity: f32,
 }
 
-fn draw_group(
+fn draw_group<'a>(
     layers: &mut Layers<'_>,
     preview: &Preview<'_>,
     Style {
         side,
         camera,
+        rig,
         is_draft,
         hold_opacity,
     }: Style,
-    group: Option<TimingGroupId>,
-    events: &[Event],
+    (scroll, now_offset): (&ScrollMap, f64),
+    events: impl IntoIterator<Item = (&'a Event, Option<&'a IndexedGround>)>,
     attributes: Option<&TimingGroupAttributes>,
     flashes: &mut LongFlashes,
 ) {
-    let scroll = preview.timeline.scroll(group);
     let now = preview.time;
     let no_input = attributes.is_some_and(TimingGroupAttributes::no_input);
-    for event in events {
+    for (event, indexed) in events {
         if !is_draft && preview.draft.is_some_and(|draft| draft.hides(event.id)) {
             continue;
         }
@@ -159,20 +185,31 @@ fn draw_group(
             EventKind::Tap(note)
                 if note.lane.is_valid() && preview.note_visible(note.timing, no_input) =>
             {
-                let distance = scroll.distance(now, note.timing) as f32;
+                let offset =
+                    indexed.map_or_else(|| scroll.offset_at(note.timing), |entry| entry.offsets[0]);
+                let distance = (offset - now_offset) as f32;
                 if !(-100.0..100.0).contains(&distance) {
                     continue;
                 }
-                let depth_scale = if camera == CameraMode::Gameplay {
-                    (2.0 + 5.1 * (distance / 100.0).max(0.0)) * 1.53
+                let length = if camera == CameraMode::Gameplay {
+                    tap_length(
+                        distance,
+                        indexed.map_or_else(
+                            || scroll.velocity_at(note.timing) as f32,
+                            |entry| entry.velocity,
+                        ),
+                    )
                 } else {
                     2.0
                 };
-                let length = 0.64 * depth_scale;
-                let alpha = approach_opacity(now, note.timing);
+                let alpha = tap_alpha(distance);
                 if alpha == 0.0 {
                     continue;
                 }
+                let tap_half_width = match rig {
+                    CameraRig::Native => AFFDATA_TAP_HALF_WIDTH,
+                    CameraRig::ArcadePlus => NOTE_HALF_WIDTH,
+                };
                 Material {
                     color: selected_tint(if is_draft { alpha * 0.65 } else { alpha }, selected),
                     note: hit,
@@ -180,7 +217,7 @@ fn draw_group(
                 }
                 .floor(
                     layers.foreground,
-                    strip(lane_center(note.lane), NOTE_HALF_WIDTH),
+                    strip(lane_center(note.lane), tap_half_width),
                     [-distance - length, -distance],
                     0.04,
                 );
@@ -189,17 +226,29 @@ fn draw_group(
                 if note.lane.is_valid() && preview.note_visible(note.end_timing, no_input) =>
             {
                 let judging = preview.auto_judge && !no_input && note.timing <= now;
+                let offsets = indexed.map_or_else(
+                    || {
+                        [
+                            scroll.offset_at(note.timing),
+                            scroll.offset_at(note.end_timing),
+                        ]
+                    },
+                    |entry| entry.offsets,
+                );
                 let span = hold_span(
-                    scroll,
-                    now,
-                    [note.timing, note.end_timing],
-                    no_input || judging,
+                    offsets.map(|offset| (offset - now_offset) as f32),
+                    (no_input || judging) && note.timing <= now,
                 );
                 let fade_after = if attributes.is_some_and(TimingGroupAttributes::fading_holds) {
-                    scroll.first_hold_judge(
-                        note.timing,
-                        note.end_timing,
-                        preview.chart.timing_point_density_factor,
+                    indexed.map_or_else(
+                        || {
+                            scroll.first_hold_judge(
+                                note.timing,
+                                note.end_timing,
+                                preview.chart.timing_point_density_factor,
+                            )
+                        },
+                        |entry| entry.first_hold_judge,
                     )
                 } else {
                     note.timing
@@ -212,16 +261,28 @@ fn draw_group(
                     } else {
                         1.0
                     };
-                    let alpha = approach_opacity(now, note.timing)
-                        * hold_opacity
-                        * if is_draft { 0.65 } else { 1.0 };
-                    if alpha == 0.0 {
-                        continue;
-                    }
-                    let mut color = selected_tint(alpha, selected);
-                    for channel in &mut color[..3] {
-                        *channel *= brightness;
-                    }
+                    let (hold_half_width, color) = match rig {
+                        CameraRig::Native => {
+                            // Affdata `ArcHoldNoteManager`: flash/miss multiplier modulates alpha.
+                            let alpha =
+                                hold_opacity * brightness * if is_draft { 0.65 } else { 1.0 };
+                            if alpha == 0.0 {
+                                continue;
+                            }
+                            (AFFDATA_HOLD_HALF_WIDTH, selected_tint(alpha, selected))
+                        }
+                        CameraRig::ArcadePlus => {
+                            let alpha = hold_opacity * if is_draft { 0.65 } else { 1.0 };
+                            if alpha == 0.0 {
+                                continue;
+                            }
+                            let mut color = selected_tint(alpha, selected);
+                            for channel in &mut color[..3] {
+                                *channel *= brightness;
+                            }
+                            (NOTE_HALF_WIDTH, color)
+                        }
+                    };
                     Material {
                         color,
                         note: hit,
@@ -229,14 +290,16 @@ fn draw_group(
                     }
                     .floor(
                         layers.holds,
-                        strip(lane_center(note.lane), NOTE_HALF_WIDTH),
+                        strip(lane_center(note.lane), hold_half_width),
                         bounds,
                         0.03,
                     );
                 }
             }
             EventKind::Flick(note) if preview.note_visible(note.timing, no_input) => {
-                let distance = scroll.distance(now, note.timing) as f32;
+                let offset =
+                    indexed.map_or_else(|| scroll.offset_at(note.timing), |entry| entry.offsets[0]);
+                let distance = (offset - now_offset) as f32;
                 let alpha = approach_opacity(now, note.timing);
                 if (-100.0..100.0).contains(&distance) && alpha > 0.0 {
                     Material {
@@ -255,10 +318,6 @@ fn draw_group(
     }
 }
 
-pub(super) fn flick_center([x, y]: [f32; 2], z: f32) -> [f32; 3] {
-    [x * 8.5 - 4.25, y * 5.5 + 0.02, z]
-}
-
 fn flick_quad(position: [f32; 2], [dx, dy]: [f32; 2], z: f32) -> [[f32; 3]; 4] {
     // The source sprite points up. atan2 also gives a vertical arrow for zero velocity.
     let [x, y, z] = flick_center(position, z);
@@ -274,21 +333,70 @@ fn flick_quad(position: [f32; 2], [dx, dy]: [f32; 2], z: f32) -> [[f32; 3]; 4] {
     .map(|[u, v]| [x + u * cos + v * sin, y - u * sin + v * cos, z])
 }
 
-fn hold_span(
-    scroll: &ScrollMap,
-    now: ChartTimeMs,
-    times: [ChartTimeMs; 2],
-    clip_start: bool,
-) -> Option<[f32; 2]> {
-    let mut near = if clip_start && times[0] <= now {
-        0.0
-    } else {
-        scroll.distance(now, times[0]) as f32
-    };
-    let mut far = scroll.distance(now, times[1]) as f32;
+fn hold_span([mut near, mut far]: [f32; 2], clip_start: bool) -> Option<[f32; 2]> {
+    if clip_start {
+        near = 0.0;
+    }
     if far < near {
         std::mem::swap(&mut near, &mut far);
     }
     let [start, end] = [near.max(-100.0), far.min(100.0)];
     (near.is_finite() && far.is_finite() && start < end).then_some([-end, -start])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passed_taps_shrink_with_signed_distance() {
+        // ArcadeAlphaAppearance.TapLength: past the judgment plane the note
+        // continues shrinking, including under negative BPM.
+        assert!((tap_length(-25.0, 100.0) - 0.725).abs() < 1e-6);
+        assert_eq!(tap_length(-100.0, 100.0), 0.0);
+        assert_eq!(tap_length(-25.0, -100.0), tap_length(-25.0, 100.0));
+        assert_eq!(tap_length(0.0, 100.0), 2.0);
+    }
+
+    #[test]
+    fn hold_clipped_to_judgment_is_visible_with_both_endpoints_outside_the_offset_window() {
+        use crate::playfield::{Playfield, Viewport};
+        use arcade_playback::Timeline;
+        let chart =
+            arcade_aff::decode(b"-\ntiming(0,10000,4);timing(1000,-10000,4);hold(0,2000,1);")
+                .unwrap()
+                .chart;
+        let timeline = Timeline::for_aff(&chart);
+        let mut playfield = Playfield::default();
+        let viewport = Viewport::new([0, 0], [1280, 720]).unwrap();
+        let preview = Preview {
+            chart: &chart,
+            timeline: &timeline,
+            time: ChartTimeMs(1000),
+            group: None,
+            grid_density: 0.0,
+            selected: &[],
+            draft: None,
+            auto_judge: true,
+            play_start: None,
+        };
+        let frame = playfield.prepare_preview(viewport, None, preview);
+        assert!(frame.vertices.iter().any(|v| {
+            v.texture == Texture::Hold(SkinSide::Light, true) && v.position[2] == 0.0
+        }));
+        let frame = playfield.prepare_preview(
+            viewport,
+            None,
+            Preview {
+                auto_judge: false,
+                ..preview
+            },
+        );
+        assert!(
+            !frame
+                .vertices
+                .iter()
+                .any(|v| matches!(v.texture, Texture::Hold(_, _)))
+        );
+    }
 }

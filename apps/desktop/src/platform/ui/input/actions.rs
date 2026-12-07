@@ -1,14 +1,16 @@
 use std::time::Instant;
 
 use arcade_chart::Timing;
-use arcade_editor::{Availability, CommandExecContext, CommandInvocation, Property, PropertyField};
+use arcade_editor::{
+    Availability, CommandExecContext, CommandInvocation, NoteAction, Property, PropertyField,
+};
 use arcade_presentation::ui::{Action, Panel};
 
 use super::{ViewportWindow, is_dropdown};
 use crate::{
     platform::{
-        ChartView, edit_panel::parse_property, project_commands::invalid, system::open_path,
-        ui::panels,
+        ChartView, PerformanceMonitor, edit_panel::parse_property, project_commands::invalid,
+        system::open_path, ui::panels,
     },
     project::{Difficulty, ProjectResult, SkinAssets, background_folder},
 };
@@ -26,7 +28,7 @@ impl ViewportWindow {
             None
         };
         self.close_marking_menu();
-        if self.ui.dropdown.is_some() && !is_dropdown(action) {
+        if self.ui.dropdown.is_some() && action != Action::Play && !is_dropdown(action) {
             self.ui.dropdown = None;
         }
         let result = if let Some(item) = menu_item {
@@ -85,6 +87,7 @@ impl ViewportWindow {
             | Action::ToggleAntialiasing
             | Action::ToggleSharpen
             | Action::ToggleMotion
+            | Action::TogglePerformanceMonitor
             | Action::ToggleMica
             | Action::PinProperties
             | Action::PinTiming => {
@@ -96,6 +99,9 @@ impl ViewportWindow {
                     Action::LightAppearance => prefs.appearance = crate::project::Appearance::Light,
                     Action::DarkAppearance => prefs.appearance = crate::project::Appearance::Dark,
                     Action::ToggleMotion => prefs.ui_motion = !prefs.ui_motion,
+                    Action::TogglePerformanceMonitor => {
+                        prefs.performance_monitor = !prefs.performance_monitor;
+                    }
                     Action::ToggleMica => prefs.mica = !prefs.mica,
                     Action::ToggleVsync => prefs.vsync = !prefs.vsync,
                     Action::ToggleAntialiasing => prefs.antialiasing = !prefs.antialiasing,
@@ -105,6 +111,12 @@ impl ViewportWindow {
                 }
                 prefs.save(&self.preferences_path)?;
                 self.preferences = prefs;
+                if action == Action::TogglePerformanceMonitor {
+                    self.performance = self
+                        .preferences
+                        .performance_monitor
+                        .then(PerformanceMonitor::new);
+                }
                 if matches!(action, Action::PinProperties | Action::PinTiming) {
                     self.close_ui_panel();
                 }
@@ -117,7 +129,7 @@ impl ViewportWindow {
             }
             Action::MessageScroll => {}
             Action::Play | Action::PlayInPlayer => {
-                self.toggle_ui_playback(action == Action::PlayInPlayer)
+                self.toggle_ui_playback(action == Action::PlayInPlayer);
             }
             Action::Open => self.pick_project()?,
             Action::Folder => self.run_ui_command("folder")?,
@@ -212,7 +224,12 @@ impl ViewportWindow {
                 self.chart.editor.set_arc_tap_standalone(standalone)
             }
             Action::Reselect(field) => self.chart.editor.begin_reselect(field),
-            Action::Note(action) => self.chart.apply_note_action(action)?,
+            Action::Note(action) => {
+                self.chart.apply_note_action(action)?;
+                if action == NoteAction::Cancel {
+                    self.dismiss_empty_properties();
+                }
+            }
             Action::SelectParent => self.chart.editor.select_parent_arc()?,
             Action::SeparateArcTaps => self.chart.editor.separate_arc_taps()?,
             Action::Group(group) => {
@@ -375,9 +392,13 @@ impl ViewportWindow {
                 if let Some(path) = self.file_dialog("选择第三方皮肤包文件夹").pick_folder()
                 {
                     let mut prefs = self.preferences.clone();
-                    prefs.skin_folder = Some(std::fs::canonicalize(&path).unwrap_or(path));
+                    let normalized = dunce::canonicalize(&path)
+                        .unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
+                    prefs.skin_folder = Some(normalized);
                     prefs.selected_background = None;
                     prefs.external_background = None;
+                    prefs.selected_note = None;
+                    prefs.selected_theme = None;
                     prefs.save(&self.preferences_path)?;
                     self.preferences = prefs;
                     self.reload_skin()?;
@@ -393,11 +414,16 @@ impl ViewportWindow {
                 prefs.skin_folder = None;
                 prefs.selected_background = None;
                 prefs.external_background = None;
+                prefs.selected_note = None;
+                prefs.selected_theme = None;
                 prefs.save(&self.preferences_path)?;
                 self.preferences = prefs;
                 self.reload_skin()?;
                 self.reload_background_catalog();
-                self.announce("已恢复默认内置皮肤".into());
+                self.announce(format!(
+                    "已恢复默认皮肤目录 · {}",
+                    SkinAssets::pack_label(&self.preferences)
+                ));
             }
             Action::SkinSide(index) => {
                 self.ui.dropdown = None;

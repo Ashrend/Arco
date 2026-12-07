@@ -298,7 +298,7 @@ fn save(app: &mut ViewportWindow, layout: &Layout, output: &Path, name: &str) {
     };
     let status = app
         .graphics
-        .draw(&app.window, &scene, layout, &frame)
+        .draw(&app.window, &scene, layout, &frame, None)
         .unwrap();
     assert!(
         matches!(status, DrawStatus::Presented),

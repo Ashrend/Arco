@@ -76,26 +76,30 @@ impl SceneFilter {
             resources,
         }
     }
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn render(&self, device: &gpu::Device, output: &gpu::TextureView) -> gpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("Viewport filtering"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: output,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color::BLACK),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.resources, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        self.encode_into(&mut encoder, output);
         encoder.finish()
+    }
+
+    pub(super) fn encode_into(&self, encoder: &mut gpu::CommandEncoder, output: &gpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("Viewport filtering"),
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                view: output,
+                depth_slice: None,
+                resolve_target: None,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    store: gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.resources, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

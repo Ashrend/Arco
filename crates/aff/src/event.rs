@@ -569,23 +569,39 @@ impl<'source> EventReader<'_, 'source> {
 fn scene_action(name: &str, parameters: Vec<SceneParameter>) -> SceneAction {
     use SceneParameter::{Decimal, Integer};
 
+    let numeric_pair = match *parameters.as_slice() {
+        [Decimal(duration), Integer(value)] => Some((duration, value)),
+        [Integer(duration), Integer(value)] => Some((duration as f32, value)),
+        _ => None,
+    };
     match (name, parameters.as_slice()) {
-        ("trackhide", []) => SceneAction::TrackHide,
-        ("trackshow", []) => SceneAction::TrackShow,
-        ("trackdisplay", &[Decimal(duration), Integer(value)]) => {
-            SceneAction::TrackDisplay { duration, value }
-        }
+        ("trackhide", []) => return SceneAction::TrackHide,
+        ("trackshow", []) => return SceneAction::TrackShow,
+        // Arcade-Plus preserves integer-form hidegroup as a raw scene control.
         ("hidegroup", &[Decimal(_), Integer(value)]) => {
-            SceneAction::HideGroup { enabled: value > 0 }
+            return SceneAction::HideGroup { enabled: value > 0 };
         }
-        ("enwidencamera", &[Decimal(duration), Integer(value)]) => SceneAction::EnwidenCamera {
+        _ => {}
+    }
+    match (name, numeric_pair) {
+        ("trackdisplay", Some((duration, value))) => SceneAction::TrackDisplay { duration, value },
+        ("enwidencamera", Some((duration, value))) => SceneAction::EnwidenCamera {
             duration,
             enabled: value > 0,
         },
-        ("enwidenlanes", &[Decimal(duration), Integer(value)]) => SceneAction::EnwidenLanes {
+        ("enwidenlanes", Some((duration, value))) => SceneAction::EnwidenLanes {
             duration,
             enabled: value > 0,
         },
+        ("redline", Some((duration, value))) if duration >= 0.0 => {
+            SceneAction::Redline { duration, value }
+        }
+        ("arcahvdistort", Some((duration, value))) if duration >= 0.0 => {
+            SceneAction::ArcahvDistort { duration, value }
+        }
+        ("arcahvdebris", Some((duration, value))) if duration >= 0.0 => {
+            SceneAction::ArcahvDebris { duration, value }
+        }
         _ => SceneAction::Unknown {
             name: name.to_owned(),
             parameters,

@@ -151,13 +151,13 @@ impl ApplicationHandler for Probe {
                     .unwrap();
                 assert!(matches!(
                     app.graphics
-                        .draw(&app.window, &frame, &layout, &Frame::default())
+                        .draw(&app.window, &frame, &layout, &Frame::default(), None)
                         .unwrap(),
                     DrawStatus::Presented
                 ));
                 assert!(matches!(
                     app.graphics
-                        .draw(&app.window, &frame, &layout, &Frame::default())
+                        .draw(&app.window, &frame, &layout, &Frame::default(), None)
                         .unwrap(),
                     DrawStatus::Unchanged
                 ));
@@ -194,7 +194,7 @@ impl ApplicationHandler for Probe {
             assert!(frame.spectrum.as_ref().unwrap().style.centered);
             assert!(matches!(
                 app.graphics
-                    .draw(&app.window, &frame, &layout, &Frame::default())
+                    .draw(&app.window, &frame, &layout, &Frame::default(), None)
                     .unwrap(),
                 DrawStatus::Presented
             ));

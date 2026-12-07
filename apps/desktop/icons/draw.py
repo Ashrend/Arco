@@ -83,12 +83,28 @@ sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')
 
-# The central ribbon follows a note between the two converging lanes.
-n=1024
-icon=Image.new('RGBA',(n,n)); pixels=icon.load();mask=Image.new('L',(n,n));ImageDraw.Draw(mask).rounded_rectangle((32,32,991,991),radius=212,fill=255)
-for y in range(n):
-    for x in range(n):
-        t=min(1,(x*.35+y*.65)/n);pixels[x,y]=(round(107-65*t),round(70-41*t),round(185-96*t),255)
-icon.putalpha(mask); d=ImageDraw.Draw(icon)
-for poly,fill in [([(190,764),(432,263),(478,263),(346,764)],'#b6a1fa'), ([(627,263),(665,263),(849,764),(745,764)],'#8b73dd'), ([(316,678),(417,510),(566,481),(633,325),(726,325),(621,552),(478,581),(416,678)],'#faf7ff'), ([(571,325),(652,241),(739,325),(657,410)],'#e9dcff')]:d.polygon(poly,fill=fill)
-icon.resize((256,256),Image.Resampling.LANCZOS).save(OUT/'arcade-go.png');icon.save(OUT/'arcade-go.ico',sizes=[(k,k) for k in (16,20,24,32,40,48,64,128,256)]);icon.save(OUT/'arcade-go.icns')
+def application_icon():
+    size = 1024
+    scale = size // 128
+    image = Image.new('RGBA', (size, size))
+    draw = ImageDraw.Draw(image)
+    inset = 4 * scale
+    draw.rounded_rectangle(
+        (inset, inset, size - 1 - inset, size - 1 - inset),
+        radius=25 * scale,
+        fill='#2D1D16',
+    )
+
+    # Rotate one kite around the center. The gaps stay open at title-bar sizes.
+    kite = [(64, 20), (81, 42), (64, 58), (47, 42)]
+    for _ in range(4):
+        draw.polygon([(x * scale, y * scale) for x, y in kite], fill='#FF863E')
+        kite = [(128 - y, x) for x, y in kite]
+    return image
+
+
+icon = application_icon()
+icon.resize((256, 256), Image.Resampling.LANCZOS).save(OUT / 'arcade-go.png')
+ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+icon.save(OUT / 'arcade-go.ico', sizes=[(size, size) for size in ico_sizes])
+icon.save(OUT / 'arcade-go.icns')

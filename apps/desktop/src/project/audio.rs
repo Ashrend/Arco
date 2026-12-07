@@ -41,6 +41,11 @@ impl PreviewAudio {
         provider
     }
     pub fn configure(&mut self, settings: &AudioOutputSettings, compensate: bool) {
+        if self.settings != *settings || self.compensate != compensate {
+            self.music = None;
+            self.retry_at = None;
+            self.last_error = None;
+        }
         if self.settings != *settings {
             self.settings.clone_from(settings);
             self.stream = None;
@@ -56,9 +61,14 @@ impl PreviewAudio {
     }
 
     pub fn start(&mut self, request: PlaybackRequest) -> ProjectResult<()> {
-        self.stop();
+        self.retry_at = None;
+        if let Some(music) = self.music.as_mut().filter(|music| !music.failed()) {
+            music.start(request, self.clips.clone());
+            return Ok(());
+        }
+        self.music = None;
         self.last_status = None;
-        match MusicStream::start(
+        match MusicStream::open(
             request,
             &self.settings,
             self.compensate,
@@ -78,8 +88,13 @@ impl PreviewAudio {
         }
     }
     pub fn stop(&mut self) {
-        if let Some(music) = self.music.take() {
-            self.last_status = Some(music.status());
+        if let Some(music) = &mut self.music {
+            if music.failed() {
+                self.last_status = Some(music.status());
+                self.music = None;
+            } else {
+                music.stop();
+            }
         }
         self.retry_at = None;
     }
@@ -98,7 +113,7 @@ impl PreviewAudio {
             .and_then(MusicStream::chart_time)
     }
     pub fn has_stream(&self) -> bool {
-        self.music.is_some()
+        self.music.as_ref().is_some_and(MusicStream::is_playing)
     }
     pub fn status(&self) -> Option<AudioStatus> {
         self.music

@@ -32,8 +32,18 @@ impl ViewportWindow {
             return;
         }
         if self.modifiers.control_key() {
-            self.extension_hotkey(key);
+            if !self.is_player_mode() {
+                self.extension_hotkey(key);
+            }
         } else {
+            if key == KeyCode::Escape && self.is_player_mode() {
+                self.exit_fullscreen_preview();
+                self.update_status();
+                return;
+            }
+            if self.is_player_mode() {
+                return;
+            }
             match key {
                 KeyCode::Escape => self.invoke_ui_action(Action::Note(NoteAction::Cancel)),
                 KeyCode::KeyV => self.invoke_ui_action(Action::ToggleWall),

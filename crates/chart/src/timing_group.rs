@@ -50,9 +50,12 @@ impl TimingGroupAttributes {
             match part {
                 "noinput" => attributes.no_input = true,
                 "fadingholds" => attributes.fading_holds = true,
-                _ if part.starts_with("tracecol") => attributes.trace_col = true,
                 _ => {
-                    if let Some(angle) = angle(part, "anglex") {
+                    if let Some(rgb) = part.strip_prefix("tracecol") {
+                        // The official flag selects the gold trace texture regardless of RGB.
+                        attributes.trace_col |=
+                            rgb.len() == 6 && rgb.bytes().all(|byte| byte.is_ascii_hexdigit());
+                    } else if let Some(angle) = angle(part, "anglex") {
                         attributes.angle_x = angle;
                     } else if let Some(angle) = angle(part, "angley") {
                         attributes.angle_y = angle;

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     io::{self, Cursor},
     path::Path,
 };
@@ -112,8 +111,66 @@ const SPRITES: &[(Texture, &[u8])] = &[
     ),
 ];
 
+// Keep this count in sync with skin_textures in playfield.wgsl.
+pub(super) const TEXTURE_COUNT: u32 = 45;
+
+fn texture_slot(texture: Texture) -> u32 {
+    match texture {
+        Texture::Solid | Texture::ArcShadow | Texture::ArcConnection => 0,
+        Texture::Bar => 1,
+        Texture::Background(Light) => 2,
+        Texture::Background(Conflict) => 3,
+        Texture::BackgroundDarken => 4,
+        Texture::Track(Light) => 5,
+        Texture::Track(Conflict) => 6,
+        Texture::ExtraLane(Light) => 7,
+        Texture::ExtraLane(Conflict) => 8,
+        Texture::CriticalLine => 9,
+        Texture::ExtraCriticalLine => 10,
+        Texture::Divider => 11,
+        Texture::LaneHit => 12,
+        Texture::SkyInputLine => 13,
+        Texture::SkyInputLabel => 14,
+        Texture::ParticleNote => 15,
+        Texture::ParticleSfxTap => 16,
+        Texture::ParticleArc => 17,
+        Texture::ArcBody(false) => 18,
+        Texture::ArcBody(true) => 19,
+        Texture::ArcTap(Light) => 20,
+        Texture::ArcTap(Conflict) => 21,
+        Texture::ArcTapShadow | Texture::SfxArcTapShadow => 22,
+        Texture::Flick => 23,
+        Texture::ArcCap | Texture::ArcBackCap => 24,
+        Texture::HeightIndicator => 25,
+        Texture::SfxArcTap(Light, false) => 26,
+        Texture::SfxArcTap(Light, true) => 27,
+        Texture::SfxArcTap(Conflict, false) => 28,
+        Texture::SfxArcTap(Conflict, true) => 29,
+        Texture::Tap(Light) => 30,
+        Texture::Tap(Conflict) => 31,
+        Texture::Hold(Light, false) => 32,
+        Texture::Hold(Conflict, false) => 33,
+        Texture::Hold(Light, true) => 34,
+        Texture::Hold(Conflict, true) => 35,
+        Texture::Cover => 36,
+        Texture::HitPure => 37,
+        Texture::HitFar => 38,
+        Texture::HitLost => 39,
+        Texture::ApproachArrow => 40,
+        Texture::TraceBodyGold => 41,
+        Texture::Redline => 42,
+        Texture::ArcahvDistort => 43,
+        Texture::ArcahvDebris => 44,
+    }
+}
+
+pub(super) fn texture_info(texture: Texture) -> u32 {
+    let repeat_v = u32::from(matches!(texture, Texture::Track(_)));
+    texture_slot(texture) | (repeat_v << 16)
+}
+
 pub struct Skin {
-    bindings: HashMap<Texture, gpu::BindGroup>,
+    pub binding: gpu::BindGroup,
     pub background_aspect: Option<f32>,
 }
 
@@ -135,13 +192,16 @@ impl Skin {
     ) -> io::Result<Self> {
         let clamp = sampler(device, gpu::AddressMode::ClampToEdge);
         let repeat = sampler(device, gpu::AddressMode::Repeat);
-        let mut bindings = HashMap::new();
+        let mut views = [const { None }; TEXTURE_COUNT as usize];
+        let mut upload = |texture, image: &SkinImage| {
+            views[texture_slot(texture) as usize] = Some(image.upload(device, queue));
+        };
         let white = SkinImage {
             width: 1,
             height: 1,
             rgba: vec![255; 4],
         };
-        bindings.insert(Texture::Solid, white.upload(device, queue, layout, &clamp));
+        upload(Texture::Solid, &white);
         let limit = device.limits().max_texture_dimension_2d;
         let gameplay_image = |texture| {
             assets
@@ -149,7 +209,7 @@ impl Skin {
                 .and_then(|path| SkinImage::open(&path, limit))
         };
         let bar = gameplay_image(Texture::Bar).unwrap_or(white);
-        bindings.insert(Texture::Bar, bar.upload(device, queue, layout, &clamp));
+        upload(Texture::Bar, &bar);
         let mut background_aspect = None;
         let default_cover =
             include_bytes!("../../../../assets/skins/Arcade-Go/UI/UnknownCover.png");
@@ -158,22 +218,23 @@ impl Skin {
             .copied()
             .chain([(Texture::Cover, default_cover.as_slice())])
         {
-            let override_image = assets.and_then(|assets| {
-                let path = if texture == Texture::Cover {
-                    cover.or(Some(assets.cover.as_path()))
-                } else {
-                    assets.textures.get(&texture).map(|path| path.as_path())
-                };
-                path.and_then(|path| {
-                    SkinImage::open(path, device.limits().max_texture_dimension_2d)
+            let override_image = || {
+                assets.and_then(|assets| {
+                    let path = if texture == Texture::Cover {
+                        cover.or(Some(assets.cover.as_path()))
+                    } else {
+                        assets.textures.get(&texture).map(|path| path.as_path())
+                    };
+                    path.and_then(|path| {
+                        SkinImage::open(path, device.limits().max_texture_dimension_2d)
+                    })
                 })
-            });
-            let native_image = override_image
-                .is_none()
-                .then(|| gameplay_image(texture))
-                .flatten();
-            let use_source_alpha = native_image.is_some();
-            let chosen_external = override_image.or(native_image);
+            };
+            // SkinAssets resolves selected backgrounds, including explicit external files.
+            let prefer_native = assets.is_some_and(SkinAssets::prefers_native)
+                && !matches!(texture, Texture::Background(_) | Texture::Cover);
+            let (chosen_external, _) =
+                select_skin_image(prefer_native, override_image, || gameplay_image(texture));
             if let (Texture::Background(side), Some(image), Some(assets)) =
                 (texture, &chosen_external, assets)
                 && side == assets.side
@@ -188,61 +249,122 @@ impl Skin {
                         format!("Skin texture {texture:?} failed to decode. {error}"),
                     )
                 })?;
-            // These Unity shaders read the texture's RGB and supply alpha from note state.
-            if !use_source_alpha
-                && matches!(
-                    texture,
-                    Texture::Hold(..) | Texture::ArcTap(_) | Texture::SfxArcTap(..)
-                )
-            {
+            // Affdata NoteIndirect modes 1 (Hold) / 3 (ArcTap, including SFX)
+            // and Arcade/Track ignore texel alpha. Confirmed from the shipped
+            // DXBC: alpha comes from note state / renderer color instead.
+            if matches!(
+                texture,
+                Texture::Hold(..) | Texture::ArcTap(_) | Texture::SfxArcTap(..) | Texture::Track(_)
+            ) {
                 for pixel in image.rgba.chunks_exact_mut(4) {
                     pixel[3] = 255;
                 }
             }
-            let sampler = if matches!(texture, Texture::Track(_)) {
-                &repeat
-            } else {
-                &clamp
-            };
-            bindings.insert(texture, image.upload(device, queue, layout, sampler));
+            upload(texture, &image);
         }
         for (texture, label, kind) in [
             (Texture::HitPure, "PURE", HitTextKind::Pure),
             (Texture::HitFar, "FAR", HitTextKind::Far),
             (Texture::HitLost, "LOST", HitTextKind::Lost),
         ] {
-            let override_image = assets
-                .and_then(|assets| assets.textures.get(&texture))
-                .and_then(|path| SkinImage::open(path, limit));
-            let image = override_image
-                .or_else(|| gameplay_image(texture))
-                .unwrap_or_else(|| procedural_hit_label(label, kind));
-            bindings.insert(texture, image.upload(device, queue, layout, &clamp));
+            let (image, _) = select_skin_image(
+                assets.is_some_and(SkinAssets::prefers_native),
+                || {
+                    assets
+                        .and_then(|assets| assets.textures.get(&texture))
+                        .and_then(|path| SkinImage::open(path, limit))
+                },
+                || gameplay_image(texture),
+            );
+            let image = image.unwrap_or_else(|| procedural_hit_label(label, kind));
+            upload(texture, &image);
         }
         // Arcaea 7.0.260c (§7.10): approach_arrow centered on arc_cap, procedural open-source fallback.
-        let approach_arrow = assets
-            .and_then(|assets| assets.textures.get(&Texture::ApproachArrow))
-            .and_then(|path| SkinImage::open(path, limit))
-            .or_else(|| gameplay_image(Texture::ApproachArrow))
-            .unwrap_or_else(procedural_approach_arrow);
-        bindings.insert(
-            Texture::ApproachArrow,
-            approach_arrow.upload(device, queue, layout, &clamp),
+        let (approach_arrow, _) = select_skin_image(
+            assets.is_some_and(SkinAssets::prefers_native),
+            || {
+                assets
+                    .and_then(|assets| assets.textures.get(&Texture::ApproachArrow))
+                    .and_then(|path| SkinImage::open(path, limit))
+            },
+            || gameplay_image(Texture::ApproachArrow),
         );
+        let approach_arrow = approach_arrow.unwrap_or_else(procedural_approach_arrow);
+        upload(Texture::ApproachArrow, &approach_arrow);
+        // Official v7.0.0 `tracecol` gold trace and v3.0.0 Arcahv scene control textures,
+        // loading from external packs when present and falling back to open-source procedural art.
+        for (texture, fallback) in [
+            (
+                Texture::TraceBodyGold,
+                procedural_trace_body_gold as fn() -> SkinImage,
+            ),
+            (Texture::Redline, procedural_redline as fn() -> SkinImage),
+            (
+                Texture::ArcahvDistort,
+                procedural_arcahv_distort as fn() -> SkinImage,
+            ),
+            (
+                Texture::ArcahvDebris,
+                procedural_arcahv_debris as fn() -> SkinImage,
+            ),
+        ] {
+            let (image, _) = select_skin_image(
+                assets.is_some_and(SkinAssets::prefers_native),
+                || {
+                    assets
+                        .and_then(|assets| assets.textures.get(&texture))
+                        .and_then(|path| SkinImage::open(path, limit))
+                },
+                || gameplay_image(texture),
+            );
+            let image = image.unwrap_or_else(fallback);
+            upload(texture, &image);
+        }
+        let views = views
+            .each_ref()
+            .map(|view| view.as_ref().expect("skin texture slot"));
+        let binding = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("Playfield skin texture array"),
+            layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureViewArray(&views),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&clamp),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::Sampler(&repeat),
+                },
+            ],
+        });
         Ok(Self {
-            bindings,
+            binding,
             background_aspect,
         })
     }
+}
 
-    pub fn binding(&self, texture: Texture) -> &gpu::BindGroup {
-        let texture = match texture {
-            Texture::ArcShadow | Texture::ArcConnection => Texture::Solid,
-            Texture::ArcBackCap => Texture::ArcCap,
-            Texture::SfxArcTapShadow => Texture::ArcTapShadow,
-            _ => texture,
-        };
-        &self.bindings[&texture]
+// The bool identifies native provenance; alpha semantics are set by the material above.
+fn select_skin_image<T>(
+    prefer_native: bool,
+    legacy: impl FnOnce() -> Option<T>,
+    native: impl FnOnce() -> Option<T>,
+) -> (Option<T>, bool) {
+    if prefer_native {
+        if let Some(image) = native() {
+            return (Some(image), true);
+        }
+        (legacy(), false)
+    } else if let Some(image) = legacy() {
+        (Some(image), false)
+    } else {
+        let image = native();
+        let is_native = image.is_some();
+        (image, is_native)
     }
 }
 
@@ -457,6 +579,167 @@ fn procedural_approach_arrow() -> SkinImage {
     }
 }
 
+/// Open-source procedural golden trace body (`trace_body_gold.png`, `#f4b942` with bright core).
+fn procedural_trace_body_gold() -> SkinImage {
+    let (width, height) = (64u32, 64u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let u = (x as f32 + 0.5) / width as f32;
+            let d = (u - 0.5).abs() * 2.0; // 0 at center, 1 at edge
+            let core = (1.0 - (d / 0.42).min(1.0)).powi(2);
+            let body = (1.0 - ((d - 0.72).max(0.0) / 0.28).min(1.0)).powf(1.4);
+            let r = (244.0 + (255.0 - 244.0) * core).clamp(0.0, 255.0);
+            let g = (185.0 + (248.0 - 185.0) * core).clamp(0.0, 255.0);
+            let b = (66.0 + (214.0 - 66.0) * core).clamp(0.0, 255.0);
+            let a = (body * 255.0).round().clamp(0.0, 255.0);
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i] = r as u8;
+            rgba[i + 1] = g as u8;
+            rgba[i + 2] = b as u8;
+            rgba[i + 3] = a as u8;
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// Open-source procedural horizontal warning laser beam for `scenecontrol(t, redline, dur, 0)`.
+fn procedural_redline() -> SkinImage {
+    let (width, height) = (256u32, 64u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        let v = ((y as f32 + 0.5) / height as f32 - 0.5).abs() * 2.0;
+        let core = (1.0 - (v / 0.14).min(1.0)).powi(2);
+        let halo = (1.0 - v.min(1.0)).powf(2.6);
+        for x in 0..width {
+            let u = (x as f32 + 0.5) / width as f32;
+            let pulse = 0.88 + 0.12 * (u * 37.0).sin() * (u * 13.0).cos();
+            let intensity = ((halo * 0.78 + core * 0.95) * pulse).clamp(0.0, 1.0);
+            let r = 255.0_f32;
+            let g = (24.0 + 216.0 * core).clamp(0.0, 255.0);
+            let b = (56.0 + 188.0 * core).clamp(0.0, 255.0);
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i] = r as u8;
+            rgba[i + 1] = g as u8;
+            rgba[i + 2] = b as u8;
+            rgba[i + 3] = (intensity * 255.0).round() as u8;
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// Open-source procedural anomaly distortion veil for `scenecontrol(t, arcahvdistort, dur, alpha)`.
+fn procedural_arcahv_distort() -> SkinImage {
+    let (width, height) = (256u32, 256u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        let ny = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+        let scan = 0.5 + 0.5 * (y as f32 * 0.85).sin();
+        for x in 0..width {
+            let nx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+            let r_dist = (nx * nx * 0.85 + ny * ny).sqrt().clamp(0.0, 1.4);
+            let vignette = ((r_dist - 0.25) / 1.05).clamp(0.0, 1.0).powf(1.3);
+            let streak = ((ny * 14.0 + (nx * 5.0).sin() * 1.4).sin().abs().powi(6)) * 0.35;
+            let alpha = ((vignette * 0.72 + streak * (0.4 + 0.6 * vignette))
+                * (0.82 + 0.18 * scan))
+                .clamp(0.0, 0.92);
+            let r = (74.0 + 130.0 * streak + 40.0 * vignette).clamp(0.0, 255.0);
+            let g = (14.0 + 26.0 * streak).clamp(0.0, 255.0);
+            let b = (56.0 + 70.0 * (1.0 - vignette) + 45.0 * streak).clamp(0.0, 255.0);
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i] = r as u8;
+            rgba[i + 1] = g as u8;
+            rgba[i + 2] = b as u8;
+            rgba[i + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// Open-source procedural fractured glass shards for `scenecontrol(t, arcahvdebris, dur, alpha)`.
+fn procedural_arcahv_debris() -> SkinImage {
+    let (width, height) = (512u32, 198u32);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    // Deterministic fractured shards distributed predominantly along the left & right flanks.
+    let mut state = 0x5EED_CAFE_u32;
+    let mut next_f32 = || -> f32 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 8) as f32) / ((1u32 << 24) as f32)
+    };
+    for shard in 0..46u32 {
+        let side = if shard % 2 == 0 { -1.0_f32 } else { 1.0 };
+        let cx = if shard < 36 {
+            (0.5 + side * (0.22 + next_f32() * 0.27)) * width as f32
+        } else {
+            (0.15 + next_f32() * 0.70) * width as f32
+        };
+        let cy = (0.08 + next_f32() * 0.84) * height as f32;
+        let rx = 10.0 + next_f32() * 28.0;
+        let ry = 4.0 + next_f32() * 14.0;
+        let angle = next_f32() * std::f32::consts::TAU;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let tint_pick = next_f32();
+        let (cr, cg, cb) = if tint_pick < 0.45 {
+            (235.0_f32, 72.0, 128.0)
+        } else if tint_pick < 0.8 {
+            (168.0, 96.0, 224.0)
+        } else {
+            (242.0, 224.0, 250.0)
+        };
+        let shard_alpha = 0.42 + next_f32() * 0.45;
+        let bound = rx.max(ry).ceil() as i32 + 2;
+        let x0 = (cx as i32 - bound).max(0) as u32;
+        let x1 = (cx as i32 + bound).min(width as i32 - 1) as u32;
+        let y0 = (cy as i32 - bound).max(0) as u32;
+        let y1 = (cy as i32 + bound).min(height as i32 - 1) as u32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let lx = (dx * cos_a + dy * sin_a) / rx;
+                let ly = (-dx * sin_a + dy * cos_a) / ry;
+                // Faceted asymmetric diamond shard.
+                let dist = lx.abs() * 0.9 + ly.abs() * 1.15;
+                if dist <= 1.0 {
+                    let edge = ((1.0 - dist) * 5.0).clamp(0.0, 1.0);
+                    let facet = if ly < 0.0 { 1.15 } else { 0.82 };
+                    let a = (edge * shard_alpha).clamp(0.0, 1.0);
+                    let i = ((y * width + x) * 4) as usize;
+                    let dst_a = rgba[i + 3] as f32 / 255.0;
+                    let out_a = a + dst_a * (1.0 - a);
+                    if out_a > 0.0 {
+                        let blend = |src: f32, dst: u8| {
+                            ((src * facet).clamp(0.0, 255.0) * a + dst as f32 * dst_a * (1.0 - a))
+                                / out_a
+                        };
+                        rgba[i] = blend(cr, rgba[i]).round().clamp(0.0, 255.0) as u8;
+                        rgba[i + 1] = blend(cg, rgba[i + 1]).round().clamp(0.0, 255.0) as u8;
+                        rgba[i + 2] = blend(cb, rgba[i + 2]).round().clamp(0.0, 255.0) as u8;
+                        rgba[i + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
 impl SkinImage {
     fn open(path: &Path, limit: u32) -> Option<Self> {
         if !path.is_file() {
@@ -520,13 +803,7 @@ impl SkinImage {
         })
     }
 
-    fn upload(
-        &self,
-        device: &gpu::Device,
-        queue: &gpu::Queue,
-        layout: &gpu::BindGroupLayout,
-        sampler: &gpu::Sampler,
-    ) -> gpu::BindGroup {
+    fn upload(&self, device: &gpu::Device, queue: &gpu::Queue) -> gpu::TextureView {
         let size = gpu::Extent3d {
             width: self.width,
             height: self.height,
@@ -552,20 +829,35 @@ impl SkinImage {
             },
             size,
         );
-        let view = texture.create_view(&Default::default());
-        device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("Playfield skin texture bindings"),
-            layout,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        })
+        texture.create_view(&Default::default())
+    }
+}
+
+#[cfg(test)]
+mod skin_selection_tests {
+    use super::select_skin_image;
+
+    #[test]
+    fn skin_texture_priority_preserves_native_alpha_and_falls_back() {
+        assert_eq!(
+            select_skin_image(true, || Some("legacy"), || Some("native")),
+            (Some("native"), true)
+        );
+        assert_eq!(
+            select_skin_image(false, || Some("legacy"), || Some("native")),
+            (Some("legacy"), false)
+        );
+        assert_eq!(
+            select_skin_image(true, || Some("legacy"), || None),
+            (Some("legacy"), false)
+        );
+        assert_eq!(
+            select_skin_image(false, || None, || Some("native")),
+            (Some("native"), true)
+        );
+        assert_eq!(
+            select_skin_image::<()>(true, || None, || None),
+            (None, false)
+        );
     }
 }

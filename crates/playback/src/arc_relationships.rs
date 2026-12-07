@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
-use arcade_chart::{ArcLineType, Chart, ChartTimeMs, EventId, EventKind};
+use arcade_chart::{ArcLineType, ArcSpec, Chart, ChartTimeMs, EventId, EventKind, EventLocation};
 
 pub(crate) struct ArcRelationships {
     members: HashMap<EventId, Member>,
     input_windows: Vec<Vec<[ChartTimeMs; 2]>>,
+    pub(super) successors: ArcSuccessors,
 }
 
 struct Member {
@@ -99,6 +100,7 @@ impl ArcRelationships {
         Self {
             members,
             input_windows,
+            successors: ArcSuccessors::new(chart),
         }
     }
 
@@ -128,4 +130,101 @@ fn root(parent: &mut [usize], mut index: usize) -> usize {
         index = parent[index];
     }
     index
+}
+
+pub(super) struct ArcSuccessors {
+    starts: Vec<ArcStart>,
+    trace: std::collections::HashSet<EventId>,
+    shadow: HashMap<EventId, EventLocation>,
+}
+
+struct ArcStart {
+    id: EventId,
+    location: EventLocation,
+    timing: ChartTimeMs,
+    position: [f32; 2],
+    is_void: bool,
+}
+
+impl ArcSuccessors {
+    pub fn new(chart: &Chart) -> Self {
+        let arcs: Vec<_> = chart
+            .entries()
+            .filter_map(|(location, event)| {
+                let EventKind::Arc(arc) = &event.kind else {
+                    return None;
+                };
+                Some((location, event.id, &arc.spec))
+            })
+            .collect();
+        let mut starts: Vec<_> = arcs
+            .iter()
+            .filter_map(|&(location, id, spec)| {
+                (!spec.is_sized_tap()).then_some(ArcStart {
+                    id,
+                    location,
+                    timing: spec.timing,
+                    position: spec.start_position,
+                    is_void: spec.line_type != ArcLineType::Normal,
+                })
+            })
+            .collect();
+        // Stable sorting retains chart order for equal start times.
+        starts.sort_by_key(|start| start.timing);
+        let mut result = Self {
+            starts,
+            trace: Default::default(),
+            shadow: Default::default(),
+        };
+        for (_, id, spec) in arcs {
+            if result.trace_for(id, spec) {
+                result.trace.insert(id);
+            }
+            if spec.timing == spec.end_timing
+                && spec.line_type == ArcLineType::Normal
+                && !spec.is_sized_tap()
+                && let Some(location) = result.shadow_for(id, spec)
+            {
+                result.shadow.insert(id, location);
+            }
+        }
+        result
+    }
+
+    pub fn has_trace(&self, id: EventId) -> bool {
+        self.trace.contains(&id)
+    }
+
+    pub fn shadow(&self, id: EventId) -> Option<EventLocation> {
+        self.shadow.get(&id).copied()
+    }
+
+    pub fn trace_for(&self, id: EventId, spec: &ArcSpec) -> bool {
+        self.matches(id, spec, true).next().is_some()
+    }
+
+    pub fn shadow_for(&self, id: EventId, spec: &ArcSpec) -> Option<EventLocation> {
+        self.matches(id, spec, false)
+            .next_back()
+            .map(|start| start.location)
+    }
+
+    fn matches(
+        &self,
+        id: EventId,
+        spec: &ArcSpec,
+        is_void: bool,
+    ) -> impl DoubleEndedIterator<Item = &ArcStart> {
+        let lower = spec.end_timing.0.saturating_sub(9);
+        let upper = spec.end_timing.0.saturating_add(9);
+        let low = self.starts.partition_point(|other| other.timing.0 < lower);
+        let high = self.starts.partition_point(|other| other.timing.0 <= upper);
+        let end = spec.end_position;
+        self.starts[low..high].iter().filter(move |other| {
+            other.id != id
+                && other.is_void == is_void
+                && (end[0] - other.position[0]).abs() < 0.1
+                && (end[1] - other.position[1]).abs() < 0.00001
+        })
+    }
 }

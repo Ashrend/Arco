@@ -1,7 +1,8 @@
 use arcade_chart::GroundLane;
+use arcade_playback::RedlineCue;
 
 use super::{
-    GuideAxis, SkinSide, Texture, Vertex, Viewport,
+    CameraRig, GuideAxis, SkinSide, Texture, Vertex, Viewport,
     camera::Ray,
     mesh::{DIVIDER_HALF_PIXELS, MEASURE_HALF_PIXELS, MINIMUM_HALF_PIXELS, Material, strip},
 };
@@ -23,6 +24,10 @@ pub struct TrackStyle {
     pub lane_widen: f32,
     pub camera_widen: f32,
     pub background_darken: f32,
+    pub background_darken_scale: f32,
+    pub arcahv_distort: f32,
+    pub arcahv_debris: f32,
+    pub arcahv_debris_time: f32,
     pub background_aspect: Option<f32>,
     pub phase: f32,
 }
@@ -34,6 +39,10 @@ impl Default for TrackStyle {
             lane_widen: 0.0,
             camera_widen: 0.0,
             background_darken: 0.0,
+            background_darken_scale: 0.0,
+            arcahv_distort: 0.0,
+            arcahv_debris: 0.0,
+            arcahv_debris_time: 0.0,
             background_aspect: None,
             phase: 0.0,
         }
@@ -86,18 +95,20 @@ pub(super) fn lane_at(x: f64) -> u8 {
 }
 
 pub(super) fn lane_center(lane: GroundLane) -> f32 {
-    (lane.arc_x() - 0.5) * (2.0 * LANE_WIDTH)
+    arcade_playback::ground_anchor(lane)[0]
 }
 
 pub(super) fn draw(
     vertices: &mut Vec<Vertex>,
     viewport: Viewport,
     side: SkinSide,
+    rig: CameraRig,
     style: TrackStyle,
+    redlines: &[RedlineCue],
     beat_distances: &[f32],
 ) {
-    draw_surface(vertices, viewport, side, style);
-    draw_guides(vertices, style, beat_distances);
+    draw_surface(vertices, viewport, side, rig, style, redlines);
+    draw_guides(vertices, rig, style, beat_distances);
     draw_judgment_line(vertices, false, style);
     if style.lane_widen > 0.0 {
         draw_extra_lanes(vertices, side, style);
@@ -108,9 +119,11 @@ pub(super) fn draw_surface(
     vertices: &mut Vec<Vertex>,
     viewport: Viewport,
     side: SkinSide,
+    rig: CameraRig,
     style: TrackStyle,
+    redlines: &[RedlineCue],
 ) {
-    draw_background(vertices, viewport.backdrop(), side, style);
+    draw_background(vertices, viewport.backdrop(), side, rig, style, redlines);
     let length = [TRACK_END, TRACK_TAIL];
     track_material(side, [36.0, 988.0], style.opacity, style.phase).floor(
         vertices,
@@ -124,10 +137,20 @@ pub(super) fn draw_surface(
     }
 }
 
-pub(super) fn draw_guides(vertices: &mut Vec<Vertex>, style: TrackStyle, beat_distances: &[f32]) {
+pub(super) fn draw_guides(
+    vertices: &mut Vec<Vertex>,
+    rig: CameraRig,
+    style: TrackStyle,
+    beat_distances: &[f32],
+) {
     let gray = 120.0 / 255.0;
+    // Affdata `Beatline` prefab uses alpha 70/255; Arcade-Plus uses 100/255.
+    let alpha = match rig {
+        CameraRig::Native => 70.0 / 255.0,
+        CameraRig::ArcadePlus => 100.0 / 255.0,
+    };
     let line = Material {
-        color: [gray, gray, gray, 100.0 / 255.0],
+        color: [gray, gray, gray, alpha],
         ..Material::sprite(Texture::Bar)
     };
     for &distance in beat_distances {
@@ -148,15 +171,18 @@ pub(super) fn draw_guides(vertices: &mut Vec<Vertex>, style: TrackStyle, beat_di
 }
 
 pub(super) fn draw_expanded_surface(vertices: &mut Vec<Vertex>, side: SkinSide, style: TrackStyle) {
-    let edge = style.edge();
     let alpha = style.lane_widen * style.opacity;
     if alpha <= 0. {
         return;
     }
-    for x in [[-edge, -TRACK_EDGE], [TRACK_EDGE, edge]] {
-        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, [TRACK_END, TRACK_TAIL], 0.003);
+    // Affdata `ArcSceneControlManager.UpdateLane`: extra lanes 0 & 5 stay at full lane width
+    // `[-12.75, -8.5]` / `[8.5, 12.75]` and extend forward in Z (`53.5 + 100 * ratio`).
+    let outer = TRACK_EDGE + LANE_WIDTH;
+    let z_span = [TRACK_END * style.lane_widen, TRACK_TAIL];
+    for x in [[-outer, -TRACK_EDGE], [TRACK_EDGE, outer]] {
+        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, z_span, 0.003);
     }
-    draw_borders(vertices, side, edge, alpha, style.phase);
+    draw_borders(vertices, side, outer, alpha, style.phase);
 }
 
 pub(super) fn draw_expanded_dividers(vertices: &mut Vec<Vertex>, style: TrackStyle) {
@@ -175,26 +201,37 @@ pub(super) fn draw_judgment_line(vertices: &mut Vec<Vertex>, expanded: bool, sty
         1.,
     );
     if expanded && style.lane_widen > 0. {
-        let width = style.edge();
-        for x in [[-width, -TRACK_EDGE], [TRACK_EDGE, width]] {
+        let outer = TRACK_EDGE + LANE_WIDTH;
+        for x in [[-outer, -TRACK_EDGE], [TRACK_EDGE, outer]] {
             draw_critical_line(vertices, x, Texture::ExtraCriticalLine, style.lane_widen);
         }
     }
 }
 
-pub(super) fn draw_sky_input(vertices: &mut Vec<Vertex>, viewport: Viewport, style: TrackStyle) {
-    let sky_y = 5.5 + style.camera_widen * 2.745;
-    Material::sprite(Texture::SkyInputLine).wall(
+pub(super) fn draw_sky_input(
+    vertices: &mut Vec<Vertex>,
+    viewport: Viewport,
+    style: TrackStyle,
+    pulse: f32,
+) {
+    // Affdata `ArcSceneControlManager.UpdateEnwidenCameraRatio`: 5.5 * (1 + 0.5 * ratio) -> Arc y = 1.611.
+    let sky_y = 5.5 * (1.0 + style.camera_widen * 0.5);
+    let pulse = pulse.clamp(200.0 / 255.0, 1.0);
+    tint(Texture::SkyInputLine, pulse).wall(
         vertices,
         [-24_000.0, 24_000.0],
         strip(sky_y, 0.255),
         JUDGMENT_Z,
     );
-    let label_x = if viewport.is_wide() { 7.1 } else { 6.5 };
-    Material::sprite(Texture::SkyInputLabel).wall(
+    // Affdata `ArcCameraManager.ResetCamera`: smoothly anchors SkyInputLabel to the design edge.
+    // `SkyInputLabel` sprite bounds are 1.30 × 0.39 scaled by 0.6667 => half-extents (0.4333, 0.13).
+    let design = viewport.design_resolution();
+    let blend = viewport.aspect_blend() as f32;
+    let label_x = design[0] as f32 * 0.5 / 100.0 + (0.7 + (-0.1 - 0.7) * blend);
+    tint(Texture::SkyInputLabel, pulse * (200.0 / 255.0)).wall(
         vertices,
-        strip(label_x, 0.65),
-        strip(sky_y + 0.1, 0.195),
+        strip(label_x, 0.65 * 0.6667),
+        strip(sky_y + 0.13, 0.195 * 0.6667),
         JUDGMENT_Z + 0.01,
     );
 }
@@ -203,33 +240,147 @@ fn draw_background(
     vertices: &mut Vec<Vertex>,
     viewport: Viewport,
     side: SkinSide,
+    rig: CameraRig,
     style: TrackStyle,
+    redlines: &[RedlineCue],
 ) {
-    let aspect = viewport.aspect() / style.background_aspect.unwrap_or(1286.0 / 965.0);
-    let width = 1.0_f32.min(aspect);
-    let height = 1.0_f32.min(aspect.recip());
     let screen = [
         [-1.0, -1.0, 1.0],
         [-1.0, 1.0, 1.0],
         [1.0, 1.0, 1.0],
         [1.0, -1.0, 1.0],
     ];
-    Material {
-        uv: [
+    let standard_4_3 = style
+        .background_aspect
+        .is_none_or(|a| (1.25..=1.45).contains(&a));
+    let uv = if rig == CameraRig::Native && standard_4_3 {
+        // Affdata `ArcSkinManager.LateUpdate` + `ArcadeAlphaAppearance.BackgroundOffset` +
+        // `ArcBackgroundEdgeFill`: places the 1280×960 background in `DesignResolution` space
+        // with ultrawide vertical offset and ClampToEdge horizontal extension.
+        let [dw, dh] = viewport.design_resolution();
+        let (dw, dh) = (dw as f32, dh as f32);
+        let offset_y = if (dh - 720.0).abs() < 0.001 && dw > 1280.0 {
+            -dw * 50.0 / 1560.0
+        } else {
+            0.0
+        };
+        let half_u = dw / 2560.0;
+        let v_top = 0.5 + (offset_y - dh * 0.5) / 960.0;
+        let v_bottom = 0.5 + (offset_y + dh * 0.5) / 960.0;
+        [[0.5 - half_u, v_bottom], [0.5 + half_u, v_top]]
+    } else {
+        let aspect = viewport.aspect() / style.background_aspect.unwrap_or(1286.0 / 965.0);
+        let width = 1.0_f32.min(aspect);
+        let height = 1.0_f32.min(aspect.recip());
+        [
             [0.5 - width * 0.5, 0.5 + height * 0.5],
             [0.5 + width * 0.5, 0.5 - height * 0.5],
-        ],
+        ]
+    };
+    Material {
+        uv,
         screen_space: true,
         ..Material::sprite(Texture::Background(side))
     }
     .quad(vertices, screen);
-    if style.background_darken > 0.0 {
+
+    // Affdata `ArcSceneControlManager.UpdateArcahvEffects`: Arcahv anomaly overlays and
+    // redline warnings sit on the background layer behind BackgroundDarken and the 3D track.
+    if style.arcahv_distort > 0.0 {
         Material {
-            color: [0.0, 0.0, 0.0, style.background_darken],
+            uv,
+            color: [1.0, 1.0, 1.0, style.arcahv_distort.clamp(0.0, 1.0)],
+            screen_space: true,
+            ..Material::sprite(Texture::ArcahvDistort)
+        }
+        .quad(vertices, screen);
+    }
+    if style.arcahv_debris > 0.0 {
+        // Official `img/bg/1080/arcahv-debris.png` is 1918x743 (~2.581 aspect) spanning full width.
+        let t = style.arcahv_debris_time;
+        let dx = 0.014 * (t * 2.7).sin() + 0.007 * (t * 6.3).cos();
+        let dy = 0.018 * (t * 2.1).cos() + 0.008 * (t * 5.1).sin();
+        let half_w = 1.04_f32;
+        let half_h = (half_w * viewport.aspect() / (1918.0 / 743.0)).min(1.04);
+        Material {
+            color: [1.0, 1.0, 1.0, style.arcahv_debris.clamp(0.0, 1.0)],
+            screen_space: true,
+            ..Material::sprite(Texture::ArcahvDebris)
+        }
+        .quad(
+            vertices,
+            [
+                [-half_w + dx, -half_h + dy, 1.0],
+                [-half_w + dx, half_h + dy, 1.0],
+                [half_w + dx, half_h + dy, 1.0],
+                [half_w + dx, -half_h + dy, 1.0],
+            ],
+        );
+    }
+    for cue in redlines {
+        let fade_in = (cue.elapsed / 0.15).clamp(0.0, 1.0);
+        let fade_out_window = (cue.duration * 0.25).clamp(0.02, 0.15);
+        let remaining = (cue.duration - cue.elapsed).max(0.0);
+        let fade_out = (remaining / fade_out_window).clamp(0.0, 1.0);
+        let alpha = fade_in * fade_out;
+        if alpha <= 0.002 {
+            continue;
+        }
+        let seed = cue.seed as f32 * 0.73;
+        let shake_phase = (cue.elapsed - 0.15).max(0.0);
+        let jitter = if shake_phase > 0.0 {
+            0.011 * (shake_phase * 48.0 + seed).sin()
+                + 0.006 * (shake_phase * 83.0 + seed * 1.7).cos()
+        } else {
+            0.0
+        };
+        let center_y = 1.0 - 2.0 * cue.y + jitter;
+        // Official `img/redline.png` is 44px tall at 1080p -> 44/1080 half-height in NDC.
+        let half_h = 44.0 / 1080.0;
+        Material {
+            color: [1.0, 1.0, 1.0, alpha],
+            screen_space: true,
+            ..Material::sprite(Texture::Redline)
+        }
+        .quad(
+            vertices,
+            [
+                [-1.05, center_y - half_h, 1.0],
+                [-1.05, center_y + half_h, 1.0],
+                [1.05, center_y + half_h, 1.0],
+                [1.05, center_y - half_h, 1.0],
+            ],
+        );
+    }
+
+    if style.background_darken > 0.0 {
+        // Affdata `ArcSceneControlManager.UpdateBackgroundDarkenLayer`:
+        // max alpha 240/255, width 0.96 * backdrop, vertical scale 0.2/1.2 -> (1.2..1.5)/1.2.
+        let blend = viewport.aspect_blend() as f32;
+        let shown_scale_y = 1.2 + (1.5 - 1.2) * blend;
+        let scale_t = style.background_darken_scale.clamp(0.0, 1.0);
+        let scale_y = (0.2 + (shown_scale_y - 0.2) * scale_t) / 1.2;
+        let half_w = 0.96_f32;
+        let half_h = (half_w * viewport.aspect() * scale_y).max(0.15);
+        Material {
+            color: [
+                0.0,
+                0.0,
+                0.0,
+                style.background_darken.clamp(0.0, 1.0) * (240.0 / 255.0),
+            ],
             screen_space: true,
             ..Material::sprite(Texture::BackgroundDarken)
         }
-        .quad(vertices, screen);
+        .quad(
+            vertices,
+            [
+                [-half_w, -half_h, 1.0],
+                [-half_w, half_h, 1.0],
+                [half_w, half_h, 1.0],
+                [half_w, -half_h, 1.0],
+            ],
+        );
     }
 }
 
@@ -269,16 +420,17 @@ fn draw_borders(vertices: &mut Vec<Vertex>, side: SkinSide, edge: f32, alpha: f3
 }
 
 fn draw_extra_lanes(vertices: &mut Vec<Vertex>, side: SkinSide, style: TrackStyle) {
-    let width = style.edge();
+    let outer = TRACK_EDGE + LANE_WIDTH;
     let alpha = style.lane_widen * style.opacity;
-    for x in [[-width, -TRACK_EDGE], [TRACK_EDGE, width]] {
-        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, [TRACK_END, TRACK_TAIL], 0.003);
+    let z_span = [TRACK_END * style.lane_widen, TRACK_TAIL];
+    for x in [[-outer, -TRACK_EDGE], [TRACK_EDGE, outer]] {
+        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, z_span, 0.003);
         draw_critical_line(vertices, x, Texture::ExtraCriticalLine, style.lane_widen);
     }
     for edge in [-TRACK_EDGE, TRACK_EDGE] {
         draw_divider(vertices, edge, alpha);
     }
-    draw_borders(vertices, side, width, alpha, style.phase);
+    draw_borders(vertices, side, outer, alpha, style.phase);
 }
 
 fn draw_critical_line(vertices: &mut Vec<Vertex>, x: [f32; 2], texture: Texture, alpha: f32) {

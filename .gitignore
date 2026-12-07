@@ -49,6 +49,7 @@
 tests/
 tests.rs
 *_test.rs
+!/apps/desktop/src/platform/ui/play_toggle_test.rs
 
 !/apps/desktop/icons/commands.png
 !/apps/desktop/icons/draw.py

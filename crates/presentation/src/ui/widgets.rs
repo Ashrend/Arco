@@ -4,7 +4,6 @@ use arcade_editor::{NoteAction, PropertyField, ReselectField, Tool};
 use super::{Palette, Rect, Sector};
 
 pub type Color = [u8; 4];
-pub const WHITE: Color = [242, 241, 245, 255];
 
 /// Fluent 2 corner radii in design units: 4 px for controls and 8 px for cards at 100% scaling.
 pub const RADIUS_CONTROL: f32 = 6.;
@@ -174,11 +173,23 @@ pub struct EditMark {
     pub preedit: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TextEffect {
     None,
-    Shadow(Color),
-    Outline(Color),
+    Shadow {
+        color: Color,
+        offset: [f32; 2],
+    },
+    Outline {
+        color: Color,
+        radius: f32,
+    },
+    OutlineShadow {
+        outline: Color,
+        outline_radius: f32,
+        shadow: Color,
+        shadow_offset: [f32; 2],
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +269,7 @@ pub enum Paint {
         align: Align,
         font: Font,
         tabular: bool,
+        compress: bool,
     },
     Line {
         from: [f32; 2],
@@ -449,6 +461,7 @@ pub enum Action {
     ToggleSharpen,
     ToggleMica,
     ToggleMotion,
+    TogglePerformanceMonitor,
     PinProperties,
     PinTiming,
     ToggleTime,
@@ -555,6 +568,7 @@ pub enum Action {
 pub struct Hit {
     pub rect: Rect,
     pub action: Option<Action>,
+    pub editor_chrome: bool,
     sector: Option<Sector>,
 }
 
@@ -651,12 +665,28 @@ impl Frame {
                     rect,
                     size,
                     spacing,
+                    effect,
                     font,
                     ..
                 } => {
                     transform(rect);
                     *size *= scale;
                     *spacing *= scale;
+                    match effect {
+                        TextEffect::None => {}
+                        TextEffect::Shadow { offset, .. } => {
+                            *offset = offset.map(|value| value * scale);
+                        }
+                        TextEffect::Outline { radius, .. } => *radius *= scale,
+                        TextEffect::OutlineShadow {
+                            outline_radius,
+                            shadow_offset,
+                            ..
+                        } => {
+                            *outline_radius *= scale;
+                            *shadow_offset = shadow_offset.map(|value| value * scale);
+                        }
+                    }
                     if *font == Font::Regular {
                         *font = Font::Skin;
                     }
@@ -715,6 +745,7 @@ impl Frame {
         let mut items = Vec::new();
         for hit in &self.hits {
             if let Some(action) = hit.action
+                && action != Action::PlayInPlayer
                 && self.hit(hit.rect.center()) == Some(*hit)
                 && !items.contains(&action)
             {
@@ -781,6 +812,15 @@ impl Frame {
         self.hits.push(Hit {
             rect,
             action: None,
+            editor_chrome: false,
+            sector: None,
+        });
+    }
+    pub(super) fn block_editor_chrome(&mut self, rect: Rect) {
+        self.hits.push(Hit {
+            rect,
+            action: None,
+            editor_chrome: true,
             sector: None,
         });
     }
@@ -788,6 +828,7 @@ impl Frame {
         self.hits.push(Hit {
             rect,
             action: Some(action),
+            editor_chrome: false,
             sector: None,
         });
     }
@@ -795,6 +836,7 @@ impl Frame {
         self.hits.push(Hit {
             rect: anchor,
             action: Some(action),
+            editor_chrome: false,
             sector: Some(sector),
         });
     }
@@ -878,7 +920,34 @@ impl Frame {
             align,
             font,
             tabular,
+            compress: false,
         });
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hud_label_fitted(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        color: Color,
+        effect: TextEffect,
+        align: Align,
+        font: Font,
+    ) {
+        if self.paints() {
+            self.emit(Paint::HudLabel {
+                rect,
+                value: value.into(),
+                size,
+                spacing: 0.0,
+                color,
+                effect,
+                align,
+                font,
+                tabular: false,
+                compress: true,
+            });
+        }
     }
     pub fn text(
         &mut self,
@@ -1017,6 +1086,77 @@ impl Frame {
             }
             if let Some(sector) = &mut hit.sector {
                 sector.center[1] += shift;
+            }
+        }
+    }
+
+    /// Translate and fade a UI chrome layer for mode-switch enter/exit transitions.
+    /// When `interactive` is false, hit regions emitted inside `draw` are discarded
+    /// so exiting chrome never intercepts pointer clicks or keyboard focus.
+    pub fn slide_layer(
+        &mut self,
+        offset: [f32; 2],
+        opacity: f32,
+        interactive: bool,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let opacity = opacity.clamp(0., 1.);
+        if opacity <= 0. && !interactive {
+            return;
+        }
+        let first = self.paint.len();
+        let hit_start = self.hits.len();
+        let pointer = self.pointer;
+        self.pointer = if interactive {
+            pointer.map(|[x, y]| [x - offset[0], y - offset[1]])
+        } else {
+            None
+        };
+        draw(self);
+        self.pointer = pointer;
+        if opacity < 1. {
+            self.fade_from(first, opacity);
+        }
+        let [dx, dy] = offset;
+        if dx != 0. || dy != 0. {
+            for paint in &mut self.paint[first..] {
+                match paint {
+                    Paint::Surface { rect, .. }
+                    | Paint::Fill { rect, .. }
+                    | Paint::Image { rect, .. }
+                    | Paint::ImageClipped { rect, .. }
+                    | Paint::Label { rect, .. }
+                    | Paint::HudLabel { rect, .. }
+                    | Paint::Thumbnail { rect, .. }
+                    | Paint::SkinFill { rect, .. }
+                    | Paint::Shadow { rect, .. }
+                    | Paint::Ring { rect, .. } => {
+                        rect.x += dx;
+                        rect.y += dy;
+                    }
+                    Paint::Sector { sector, .. } => {
+                        sector.center[0] += dx;
+                        sector.center[1] += dy;
+                    }
+                    Paint::Line { from, to, .. } => {
+                        from[0] += dx;
+                        from[1] += dy;
+                        to[0] += dx;
+                        to[1] += dy;
+                    }
+                }
+            }
+        }
+        if !interactive {
+            self.hits.truncate(hit_start);
+        } else if dx != 0. || dy != 0. {
+            for hit in &mut self.hits[hit_start..] {
+                hit.rect.x += dx;
+                hit.rect.y += dy;
+                if let Some(sector) = &mut hit.sector {
+                    sector.center[0] += dx;
+                    sector.center[1] += dy;
+                }
             }
         }
     }
@@ -1358,7 +1498,15 @@ impl Frame {
                     fade(color);
                     match effect {
                         TextEffect::None => {}
-                        TextEffect::Shadow(c) | TextEffect::Outline(c) => fade(c),
+                        TextEffect::Shadow { color, .. } | TextEffect::Outline { color, .. } => {
+                            fade(color);
+                        }
+                        TextEffect::OutlineShadow {
+                            outline, shadow, ..
+                        } => {
+                            fade(outline);
+                            fade(shadow);
+                        }
                     }
                 }
                 Paint::Surface { stroke, fill, .. } => {

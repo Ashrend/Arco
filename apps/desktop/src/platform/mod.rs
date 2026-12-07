@@ -4,6 +4,7 @@ mod icon;
 mod input;
 mod mcp_bridge;
 mod obs_session;
+mod performance;
 mod project_commands;
 mod radial_menu;
 mod system;
@@ -46,6 +47,7 @@ use crate::project::{Preferences, SkinAssets, config_directory};
 use chart_view::ChartView;
 use mcp_bridge::{LiveMcpBridge, McpUserEvent};
 use obs_session::ObsSession;
+use performance::PerformanceMonitor;
 use ui::UiState;
 
 pub fn run() -> Result<(), Box<dyn Error>> {
@@ -121,6 +123,12 @@ struct ViewportWindow {
     notice_until: Option<Instant>,
     next_maintenance: Instant,
     next_play_frame: Option<Instant>,
+    performance: Option<PerformanceMonitor>,
+    occluded: bool,
+    last_title: String,
+    last_title_at: Option<Instant>,
+    #[cfg(windows)]
+    monitor_refresh: Option<(Instant, Option<u32>)>,
     preferences: Preferences,
     preferences_path: PathBuf,
     obs: ObsSession,
@@ -198,11 +206,9 @@ impl ApplicationHandler<McpUserEvent> for App {
                 if viewport.ui_wheel(notches) {
                     return;
                 }
-                for _ in 0..notches.unsigned_abs() {
-                    viewport
-                        .chart
-                        .seek_grid(Step::Subdivision(viewport.chart.grid_density), notches > 0);
-                }
+                viewport
+                    .chart
+                    .seek_grid_steps(Step::Subdivision(viewport.chart.grid_density), notches);
                 viewport.update_pointer_draft();
                 viewport.update_status();
             }
@@ -249,7 +255,9 @@ impl ApplicationHandler<McpUserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 viewport.pointer = Some([position.x, position.y]);
                 viewport.ui_motion();
-                viewport.update_pointer_draft();
+                if !viewport.ui_has_slider() {
+                    viewport.update_pointer_draft();
+                }
                 viewport.window.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
@@ -265,8 +273,19 @@ impl ApplicationHandler<McpUserEvent> for App {
                 viewport.update_pointer_draft();
                 viewport.window.request_redraw();
             }
-            WindowEvent::Occluded(true) if viewport.contact.is_some() => viewport.cancel_touch(),
-            WindowEvent::Occluded(false) => viewport.window.request_redraw(),
+            WindowEvent::Occluded(occluded) => {
+                viewport.occluded = occluded;
+                if occluded {
+                    if let Some(monitor) = &mut viewport.performance {
+                        monitor.clear_frames();
+                    }
+                    if viewport.contact.is_some() {
+                        viewport.cancel_touch();
+                    }
+                } else {
+                    viewport.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     viewport.key_state(key, event.state.is_pressed());
@@ -320,10 +339,19 @@ impl ApplicationHandler<McpUserEvent> for App {
             viewport.close_after_obs = false;
             viewport.close(event_loop);
         }
-        if viewport.next_play_frame.is_some_and(|next| next <= now) {
-            viewport.next_play_frame = None;
-            viewport.window.request_redraw();
-        }
+        let performance_deadline = viewport.performance.as_ref().and_then(|monitor| {
+            if viewport.occluded
+                || viewport.obs.is_recording()
+                || viewport.window.is_minimized() == Some(true)
+            {
+                None
+            } else if monitor.deadline() <= now {
+                viewport.window.request_redraw();
+                None
+            } else {
+                Some(monitor.deadline())
+            }
+        });
         let maintaining = viewport.chart.has_maintenance();
         if maintaining && now >= viewport.next_maintenance {
             viewport.next_maintenance = now + Duration::from_millis(500);
@@ -338,10 +366,9 @@ impl ApplicationHandler<McpUserEvent> for App {
                 viewport.announce(notice);
             }
         }
-        let deadline = viewport
-            .next_play_frame
+        let mut deadline = maintaining
+            .then_some(viewport.next_maintenance)
             .into_iter()
-            .chain(maintaining.then_some(viewport.next_maintenance))
             .chain(
                 viewport
                     .chart
@@ -353,7 +380,27 @@ impl ApplicationHandler<McpUserEvent> for App {
             .chain(viewport.menu_deadline())
             .chain(viewport.touch_deadline())
             .chain(viewport.scroll_deadline())
+            .chain(performance_deadline)
             .min();
+        if let Some(next) = viewport.next_play_frame {
+            // Keep the phase deadline until draw() consumes it.
+            let remaining = next.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                viewport.window.request_redraw();
+            } else if deadline.is_none_or(|pending| next < pending) {
+                #[cfg(windows)]
+                if remaining <= Duration::from_millis(2) {
+                    system::wait_for_frame(next);
+                    viewport.window.request_redraw();
+                } else {
+                    deadline = Some(next - Duration::from_micros(1500));
+                }
+                #[cfg(not(windows))]
+                {
+                    deadline = Some(next);
+                }
+            }
+        }
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -405,10 +452,11 @@ impl ViewportWindow {
             }
         };
         chart.configure(&preferences);
+        let last_title = chart.title();
         let window = Arc::new(
             event_loop.create_window(
                 icon::window_attributes()?
-                    .with_title(chart.title())
+                    .with_title(last_title.clone())
                     .with_inner_size(LogicalSize::new(width, height))
                     .with_fullscreen(
                         preferences
@@ -445,6 +493,14 @@ impl ViewportWindow {
             notice_until: None,
             next_maintenance: Instant::now(),
             next_play_frame: None,
+            performance: preferences
+                .performance_monitor
+                .then(PerformanceMonitor::new),
+            occluded: false,
+            last_title,
+            last_title_at: None,
+            #[cfg(windows)]
+            monitor_refresh: None,
             preferences,
             preferences_path,
             obs: ObsSession::new(configuration.join("OBS.json")),
@@ -471,6 +527,7 @@ impl ViewportWindow {
                 Err(err) => viewport.write_runtime_log(&err),
             }
         }
+        viewport.playfield.editor_view = true;
         viewport.playfield.grid_x =
             arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
         viewport.playfield.grid_y =
@@ -484,9 +541,29 @@ impl ViewportWindow {
         Ok(viewport)
     }
 
-    fn update_status(&self) {
-        self.window.set_title(&self.chart.title());
+    fn update_status(&mut self) {
+        self.update_title(Instant::now(), self.chart.is_playing());
         self.window.request_redraw();
+    }
+
+    fn update_title(&mut self, now: Instant, playback_frame: bool) {
+        if playback_frame
+            && (self.is_player_mode()
+                || self.preferences.fullscreen
+                || (self.chart.is_playing()
+                    && self.last_title_at.is_some_and(|last| {
+                        now.saturating_duration_since(last) < Duration::from_millis(200)
+                    }))
+                || self.window.fullscreen().is_some())
+        {
+            return;
+        }
+        let title = self.chart.title();
+        if self.last_title != title {
+            self.window.set_title(&title);
+            self.last_title = title;
+            self.last_title_at = Some(now);
+        }
     }
 
     fn announce(&mut self, notice: String) {
@@ -582,6 +659,7 @@ impl ViewportWindow {
             .graphics
             .set_skin(&assets, cover.as_deref().or(Some(&assets.cover)))?;
         self.apply_skin(assets, aspect);
+        self.window.request_redraw();
         Ok(())
     }
 
@@ -903,21 +981,26 @@ impl ViewportWindow {
     }
 
     fn click(&mut self) {
-        if self.is_player_mode() || self.chart.document.is_none() {
-            return;
-        }
         let Some(layout) = self.ui_layout(Instant::now()) else {
             return;
         };
-        if self
-            .playfield_pointer(&layout, &self.ui_hit_frame(&layout))
-            .is_none()
-        {
+        let Some(pointer) = self.editor_background_pointer(&layout, &self.ui_hit_frame(&layout))
+        else {
             return;
-        }
-        let pointer = self.pointer_target();
+        };
+        let pointer = if layout.permits_playfield(layout.logical_point(pointer)) {
+            self.pointer_target()
+        } else if self.chart.editor.has_operation() || self.chart.editor.selection().is_empty() {
+            return;
+        } else {
+            Pointer::default()
+        };
         let modifiers = self.selection_modifiers();
+        let had_selection = !self.chart.editor.selection().is_empty();
         self.chart.click(pointer, modifiers);
+        if had_selection && pointer.note.is_none() {
+            self.dismiss_empty_properties();
+        }
         if let Some(completed) = self.chart.editor.take_completed_prompt() {
             self.finish_script_prompt(completed);
         }
@@ -939,6 +1022,7 @@ impl ViewportWindow {
             return Pointer::default();
         };
         let pointer = self.playfield_pointer(&layout, &self.ui_hit_frame(&layout));
+        self.playfield.camera_rig_mix = layout.player;
         self.configure_edit_cursor();
         let preview = self.chart.preview();
         let frame = self.playfield.prepare_preview(viewport, pointer, preview);
@@ -976,9 +1060,13 @@ impl ViewportWindow {
     }
 
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let previous = self.next_play_frame.take();
         self.poll_skin_background();
         if self.window.is_minimized() == Some(true) {
             self.graphics.invalidate();
+            if let Some(monitor) = &mut self.performance {
+                monitor.clear_frames();
+            }
             return Ok(());
         }
         let size = self.window.inner_size();
@@ -1010,6 +1098,13 @@ impl ViewportWindow {
         self.configure_edit_cursor();
         self.configure_spectrum(layout.player > 0.);
         let preview = self.chart.preview_for(layout.player > 0. || player_mode);
+        self.playfield.set_static_trace_capacity(
+            if (playing || player_mode) && self.chart.editor.preview().is_none() {
+                self.graphics.static_trace_capacity()
+            } else {
+                0
+            },
+        );
         let frame = if self.chart.document.is_some() {
             self.playfield
                 .render_preview(viewport, pointer, preview, now)
@@ -1020,8 +1115,25 @@ impl ViewportWindow {
         {
             ui::cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
         }
-        match self.graphics.draw(&self.window, &frame, &layout, &ui)? {
-            DrawStatus::Presented | DrawStatus::Unchanged => {
+        let overlay_start = self.performance.as_mut().and_then(|monitor| {
+            (!self.obs.is_recording() && !self.occluded)
+                .then(|| monitor.paint(&mut ui, &layout, self.graphics.rendering_api(), now))
+        });
+        let status = self
+            .graphics
+            .draw(&self.window, &frame, &layout, &ui, overlay_start)?;
+        if let Some(monitor) = &mut self.performance {
+            match status {
+                DrawStatus::Presented if overlay_start.is_some() => {
+                    monitor.record_present(Instant::now(), previous.is_some() || was_playing);
+                }
+                DrawStatus::Occluded | DrawStatus::Lost => monitor.clear_frames(),
+                _ if overlay_start.is_none() => monitor.clear_frames(),
+                _ => {}
+            }
+        }
+        match status {
+            DrawStatus::Presented | DrawStatus::OverlayPresented | DrawStatus::Unchanged => {
                 if playing
                     || (self.chart.document.is_some() && self.playfield.has_judgment_animation())
                     || self.playfield.camera_is_settling()
@@ -1035,15 +1147,25 @@ impl ViewportWindow {
                     } else {
                         self.preferences.target_frame_rate
                     };
+                    let mut fps = fps;
+                    if playing && self.preferences.vsync {
+                        fps = self.vsync_frame_cap(fps, now);
+                    }
                     if fps > 0 {
-                        self.next_play_frame =
-                            Some(Instant::now() + Duration::from_secs_f64(1.0 / f64::from(fps)));
+                        let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+                        self.next_play_frame = Some(match previous {
+                            // An input redraw before the scheduled frame leaves that beat pending.
+                            Some(at) if at > now && at - now <= interval => at,
+                            _ => {
+                                next_frame_deadline(previous.filter(|at| *at <= now), now, interval)
+                            }
+                        });
                     } else {
                         self.window.request_redraw();
                     }
                 }
                 if was_playing {
-                    self.window.set_title(&self.chart.title());
+                    self.update_title(now, true);
                 }
             }
             DrawStatus::Occluded => {}
@@ -1056,6 +1178,55 @@ impl ViewportWindow {
         }
         Ok(())
     }
+
+    fn vsync_frame_cap(&mut self, fps: i32, _now: Instant) -> i32 {
+        #[cfg(windows)]
+        if fps > 0 {
+            let now = _now;
+            if self.monitor_refresh.is_none_or(|(sampled, _)| {
+                now.saturating_duration_since(sampled) >= Duration::from_secs(1)
+            }) {
+                let refresh = self
+                    .window
+                    .current_monitor()
+                    .and_then(|monitor| monitor.refresh_rate_millihertz());
+                self.monitor_refresh = Some((now, refresh));
+            }
+            if self
+                .monitor_refresh
+                .and_then(|(_, hz)| hz)
+                .is_some_and(|hz| (fps as u64) * 1000 >= u64::from(hz))
+            {
+                return 0;
+            }
+        }
+        fps
+    }
+}
+
+fn next_frame_deadline(previous: Option<Instant>, now: Instant, interval: Duration) -> Instant {
+    previous
+        .map(|at| at + interval)
+        .filter(|next| *next > now)
+        .unwrap_or(now + interval)
+}
+
+#[cfg(test)]
+#[test]
+fn frame_deadlines_keep_the_240_fps_phase_and_recover_from_misses() {
+    let start = Instant::now();
+    let interval = Duration::from_secs_f64(1. / 240.);
+    let mut previous = next_frame_deadline(None, start, interval);
+    for beat in 2..=240 {
+        let frame_start = previous + Duration::from_micros(350);
+        previous = next_frame_deadline(Some(previous), frame_start, interval);
+        assert_eq!(previous, start + interval * beat);
+    }
+    let late = previous + interval * 2;
+    assert_eq!(
+        next_frame_deadline(Some(previous), late, interval),
+        late + interval
+    );
 }
 
 struct DesktopGpuPreviewRenderer<'a> {

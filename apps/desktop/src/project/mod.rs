@@ -25,11 +25,13 @@ pub use media::load_image;
 pub use media::{AudioFile, ProjectMedia};
 pub use metadata::{Difficulty, ProjectMetadata};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
+pub(crate) use recovery::AutosaveJob;
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
 pub use settings::{
     Appearance, AudioOutputSettings, Preferences, SpectrumFrequency, SpectrumPreferences,
     config_directory, parse_resolution,
 };
+pub(crate) use skin::join_rel;
 pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, background_folder, resolve_background};
 pub use songlist::SonglistSettings;
 
@@ -40,6 +42,7 @@ pub const NEW_CHART: &[u8] = b"AudioOffset:0\n-\ntiming(0,100.00,4.00);";
 pub struct Document {
     path: PathBuf,
     original: Vec<u8>,
+    original_stamp: Option<recovery::DiskStamp>,
     pub project: Option<Project>,
 }
 
@@ -53,17 +56,19 @@ pub struct Project {
 impl Document {
     pub fn open(path: &Path) -> ProjectResult<(Self, DecodedChart)> {
         if path.is_dir() {
-            let root = path.canonicalize()?;
+            let root = dunce::canonicalize(path)?;
             let metadata = ProjectMetadata::load(&root)?;
             Project::open_chart(root, metadata.clone(), metadata.last_difficulty())
         } else {
-            let path = path.canonicalize()?;
+            let path = dunce::canonicalize(path)?;
+            let original_stamp = recovery::DiskStamp::read(&path).ok();
             let original = read_chart(&path)?;
             let decoded = arcade_aff::decode(&original)?;
             Ok((
                 Self {
                     path,
                     original,
+                    original_stamp,
                     project: None,
                 },
                 decoded,
@@ -112,6 +117,7 @@ impl Project {
         let mut media = ProjectMedia::load(&root, difficulty)?;
         let path = root.join(format!("{}.aff", difficulty.index()));
         write_if_missing(&path, NEW_CHART)?;
+        let original_stamp = recovery::DiskStamp::read(&path).ok();
         let original = read_chart(&path)?;
         let decoded = arcade_aff::decode(&original)?;
         media.find_effects(&root, &decoded.chart);
@@ -125,6 +131,7 @@ impl Project {
             Document {
                 path,
                 original,
+                original_stamp,
                 project: Some(project),
             },
             decoded,
@@ -150,14 +157,14 @@ fn write_if_missing(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_checked(path, bytes, || Ok(()))
+    write_checked(path, bytes, || Ok(())).map(|_| ())
 }
 
 fn write_checked(
     path: &Path,
     bytes: &[u8],
     check: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<recovery::DiskStamp>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -172,6 +179,10 @@ fn write_checked(
         .create_new(true)
         .open(&staging)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let stamp = file
+        .metadata()
+        .and_then(recovery::DiskStamp::from_metadata)
+        .ok();
     drop(file);
     let result = written
         .and_then(|()| check())
@@ -179,5 +190,5 @@ fn write_checked(
     if result.is_err() {
         let _ = fs::remove_file(staging);
     }
-    result
+    result.map(|()| stamp)
 }

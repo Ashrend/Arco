@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::project::{
-    AnalysisJob, AnalyzedAudio, AudioStatus, CachedAudioProvider, Difficulty, Document,
-    ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds, SnapshotKind,
+    AnalysisJob, AnalyzedAudio, AudioStatus, AutosaveJob, CachedAudioProvider, Difficulty,
+    Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds, SnapshotKind,
     WatchUpdate,
 };
 use arcade_aff::{DecodedChart, SortMode};
@@ -16,6 +16,8 @@ use arcade_chart::{Chart, ChartTimeMs};
 use arcade_editor::{EditError, Editor, NoteAction, Pointer, SelectionModifiers};
 use arcade_playback::{Step, Timeline, Transport};
 use arcade_presentation::playfield::Preview;
+
+const SCRUB_AUDIO_INTERVAL: Duration = Duration::from_millis(40);
 
 pub(super) struct ChartView {
     pub editor: Editor,
@@ -35,9 +37,15 @@ pub(super) struct ChartView {
     analysis_job: Option<AnalysisJob>,
     pub(super) analyzed_audio: Option<std::sync::Arc<AnalyzedAudio>>,
     pending_latency_alignment: bool,
+    last_scrub_audio: Option<Instant>,
+    pending_scrub_audio: bool,
+    #[cfg(test)]
+    seek_commits: usize,
     pub sort_mode: SortMode,
     watch: Option<ExternalWatch>,
     last_autosave: Instant,
+    last_autosaved_revision: u64,
+    autosave_job: Option<AutosaveJob>,
     preferences: Preferences,
     sounds: SkinSounds,
 }
@@ -77,8 +85,10 @@ impl ChartView {
                     .clamp(0, project.media.audio.duration.as_millis() as i64)
                     - decoded.chart.audio_offset.0
             });
+        let editor = Editor::new(decoded.chart);
         Self {
-            editor: Editor::new(decoded.chart),
+            last_autosaved_revision: editor.revision(),
+            editor,
             import_warnings: decoded.warnings,
             timeline,
             staging_timeline: None,
@@ -95,9 +105,14 @@ impl ChartView {
             analysis_job,
             analyzed_audio: None,
             pending_latency_alignment: false,
+            last_scrub_audio: None,
+            pending_scrub_audio: false,
+            #[cfg(test)]
+            seek_commits: 0,
             sort_mode: SortMode::Timing,
             watch: None,
             last_autosave: Instant::now(),
+            autosave_job: None,
             preferences,
             sounds: SkinSounds::default(),
         }
@@ -232,7 +247,8 @@ impl ChartView {
         {
             return;
         }
-        let timeline = timeline_for(self.document.as_ref(), &overlay.preview_chart, velocity);
+        let timeline = timeline_for(self.document.as_ref(), &overlay.preview_chart, velocity)
+            .with_render_chart(self.editor.chart());
         self.staging_timeline = Some((version, velocity, timeline));
     }
 
@@ -370,7 +386,6 @@ impl ChartView {
         score
     }
 
-
     pub fn rate(&self) -> u16 {
         self.transport.rate().percent()
     }
@@ -417,9 +432,9 @@ impl ChartView {
 
     pub fn pause(&mut self, now: Instant) {
         if self.is_playing() {
-            self.advance(now);
+            self.advance_playback(now, false);
             self.transport.pause();
-            self.audio.stop();
+            self.stop_playback_audio();
         }
     }
 
@@ -450,25 +465,41 @@ impl ChartView {
 
     pub fn toggle_playback(&mut self, at: Instant) {
         if self.is_playing() {
-            self.advance(at);
-            self.transport.pause();
-            self.audio.stop();
+            self.pause(at);
         } else {
             self.editor.cancel_interaction();
-            if self.time() >= self.timeline.end() {
-                self.transport.seek(self.start_time(), at);
-            }
-            self.transport.play(at);
-            self.track_phase_sample = Some(at);
-            self.start_audio(true);
+            self.play(at);
         }
     }
 
+    pub fn play(&mut self, at: Instant) {
+        if self.is_playing() {
+            return;
+        }
+        if self.time() >= self.timeline.end() {
+            self.transport.seek(self.start_time(), at);
+        }
+        self.transport.play(at);
+        self.track_phase_sample = Some(at);
+        self.start_audio(true);
+    }
+
     pub fn advance(&mut self, now: Instant) {
+        self.advance_playback(now, true);
+    }
+
+    fn advance_playback(&mut self, now: Instant, retry_audio: bool) {
         if !self.is_playing() {
             return;
         }
-        let retry = self.audio.should_resume(now);
+        if self.pending_scrub_audio {
+            // Keep the new visual position while the device still has the previous seek.
+            if retry_audio && self.scrub_audio_due(now) {
+                self.submit_scrub_audio(now);
+            }
+            return;
+        }
+        let retry = retry_audio && self.audio.should_resume(now);
         let follow_device = self.preferences.playback_sync || self.preferences.force_audio_sync;
         let device = if follow_device || self.pending_latency_alignment {
             self.audio.position().map(ChartTimeMs)
@@ -498,11 +529,19 @@ impl ChartView {
                     .advance_track_phase(self.phase, self.time(), elapsed);
         }
         if !self.is_playing() {
-            self.audio.stop();
+            self.stop_playback_audio();
             self.transport.seek(self.start_time(), now);
         } else if retry {
             self.start_audio(false);
         }
+    }
+
+    fn stop_playback_audio(&mut self) {
+        self.audio.stop();
+        self.pending_latency_alignment = false;
+        self.last_scrub_audio = None;
+        self.pending_scrub_audio = false;
+        self.track_phase_sample = None;
     }
 
     pub fn save(&mut self) -> Result<(), Box<dyn Error>> {
@@ -577,6 +616,10 @@ impl ChartView {
         self.editor
             .set_history_capacity(self.preferences.undo_buffer_size);
         self.saved_revision = u64::MAX;
+        self.last_autosaved_revision = u64::MAX;
+        if let Some(job) = &mut self.autosave_job {
+            job.revision = None;
+        }
         self.rebuild_timeline();
         self.seek(self.time().0);
         Ok(format!(
@@ -591,22 +634,12 @@ impl ChartView {
 
     pub fn maintain(&mut self, now: Instant, input_open: bool) -> Option<String> {
         self.advance(now);
-        let mut notice = None;
+        let notice = self.maintain_autosave(now);
         let document = self.document.as_ref()?;
-        if self.is_project()
-            && now.saturating_duration_since(self.last_autosave) >= Duration::from_secs(30)
-        {
-            self.last_autosave = now;
-            if !self.is_playing()
-                && let Err(error) = document.autosave(self.editor.chart(), self.sort_mode)
-            {
-                notice = Some(format!("自动保存失败 · {error}"));
-            }
-        }
         if self.is_playing() || self.editor.has_operation() || input_open {
             return notice;
         }
-        match self.watch.as_mut().and_then(|watch| watch.probe(document)) {
+        let watch_notice = match self.watch.as_mut().and_then(|watch| watch.probe(document)) {
             Some(WatchUpdate::Changed) if self.is_dirty() => {
                 Some("磁盘谱面已修改 · Ctrl+Shift+R 放弃内存更改并重载".into())
             }
@@ -615,35 +648,137 @@ impl ChartView {
                 Err(error) => format!("无法重载磁盘谱面 · {error}"),
             }),
             Some(WatchUpdate::Unavailable(error)) => Some(format!("无法访问磁盘谱面 · {error}")),
-            None => notice,
+            None => None,
+        };
+        match (notice, watch_notice) {
+            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+            (notice, watch_notice) => notice.or(watch_notice),
+        }
+    }
+
+    fn maintain_autosave(&mut self, now: Instant) -> Option<String> {
+        if self
+            .autosave_job
+            .as_ref()
+            .is_some_and(AutosaveJob::is_finished)
+        {
+            return match self.autosave_job.take().unwrap().finish() {
+                Ok(revision) => {
+                    if let Some(revision) = revision {
+                        self.last_autosaved_revision = revision;
+                    }
+                    None
+                }
+                Err(error) => Some(format!("自动保存失败 · {error}")),
+            };
+        }
+        if self.is_playing()
+            || self.autosave_job.is_some()
+            || now.saturating_duration_since(self.last_autosave) < Duration::from_secs(30)
+        {
+            return None;
+        }
+        self.last_autosave = now;
+        let revision = self.editor.revision();
+        if revision == self.last_autosaved_revision || !self.is_dirty() {
+            return None;
+        }
+        let project = self.document.as_ref()?.project.as_ref()?;
+        match project.start_autosave(self.editor.chart(), self.sort_mode, revision) {
+            Ok(job) => {
+                self.autosave_job = Some(job);
+                None
+            }
+            Err(error) => Some(format!("自动保存失败 · {error}")),
         }
     }
 
     pub fn seek_grid(&mut self, step: Step, forward: bool) {
+        self.seek_grid_steps(step, if forward { 1 } else { -1 });
+    }
+
+    pub fn seek_grid_steps(&mut self, step: Step, notches: i32) {
+        if notches == 0 {
+            return;
+        }
         let scroll = self.timeline.scroll(self.editor.interaction_group());
-        let next = scroll.adjacent_grid_time(self.time(), self.timeline.end(), step, forward);
+        let start = self.start_time();
+        let end = self.timeline.end();
+        let forward = notches > 0;
         let delta = if forward { 50 } else { -50 };
-        self.seek(next.map_or_else(|| self.time().0.saturating_add(delta), |time| time.0));
+        let mut target = self.time();
+        for _ in 0..notches.unsigned_abs() {
+            let next = scroll
+                .adjacent_grid_time(target, end, step, forward)
+                .unwrap_or_else(|| ChartTimeMs(target.0.saturating_add(delta)))
+                .clamp(start, end);
+            if next == target {
+                break;
+            }
+            target = next;
+        }
+        self.seek(target.0);
     }
 
     pub fn seek(&mut self, time: i64) {
-        let now = Instant::now();
-        self.transport.seek(
-            ChartTimeMs(time.clamp(self.start_time().0, self.timeline.end().0)),
-            now,
-        );
+        self.last_scrub_audio = None;
+        self.pending_scrub_audio = false;
+        self.seek_transport(time, Instant::now());
         if self.is_playing() {
             self.start_audio(true);
         }
     }
 
+    pub fn seek_scrub(&mut self, time: i64) {
+        let now = Instant::now();
+        self.seek_transport(time, now);
+        if self.is_playing() {
+            self.pending_scrub_audio = true;
+            if self.scrub_audio_due(now) {
+                self.submit_scrub_audio(now);
+            }
+        }
+    }
+
+    pub fn finish_scrub(&mut self) {
+        if self.pending_scrub_audio && self.is_playing() {
+            self.submit_scrub_audio(Instant::now());
+        }
+        self.last_scrub_audio = None;
+        self.pending_scrub_audio = false;
+    }
+
+    fn scrub_audio_due(&self, now: Instant) -> bool {
+        self.last_scrub_audio
+            .is_none_or(|last| now.saturating_duration_since(last) >= SCRUB_AUDIO_INTERVAL)
+    }
+
+    fn submit_scrub_audio(&mut self, now: Instant) {
+        self.last_scrub_audio = Some(now);
+        self.transport.seek(self.time(), now);
+        self.start_audio(true);
+    }
+
+    fn seek_transport(&mut self, time: i64, now: Instant) {
+        #[cfg(test)]
+        {
+            self.seek_commits += 1;
+        }
+        self.transport.seek(
+            ChartTimeMs(time.clamp(self.start_time().0, self.timeline.end().0)),
+            now,
+        );
+    }
+
     fn start_audio(&mut self, include_start: bool) {
+        self.pending_scrub_audio = false;
         self.pending_latency_alignment = false;
         self.transport
             .set_source_zero(ChartTimeMs(-self.source_offset()));
         if let Some(project) = self.document.as_ref().and_then(|doc| doc.project.as_ref()) {
             let request = PlaybackRequest {
                 music: project.media.audio.clone(),
+                analyzed: self.analyzed_audio.clone(),
                 source_ms: self.time().0 + self.source_offset(),
                 chart_ms: self.time().0,
                 end_ms: self.end_time(),
@@ -747,5 +882,131 @@ fn timeline_for(document: Option<&Document>, chart: &Chart, velocity: u32) -> Ti
         Timeline::new(chart, project.base_bpm(), velocity).with_end(ChartTimeMs(end))
     } else {
         Timeline::new(chart, 100.0, velocity)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autosave_writes_only_changed_revisions_in_the_background() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("arcade-go-autosave-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        // PCM16 mono WAV with a single silent sample.
+        fs::write(root.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
+        let mut view = ChartView::open(Some(root.clone())).unwrap();
+        let first_check = view.last_autosave + Duration::from_secs(30);
+        assert_eq!(view.maintain_autosave(first_check), None);
+        assert!(view.autosave_job.is_none());
+        let dir = root.join("Arcade/Autosave");
+        assert!(!dir.exists());
+
+        view.editor.set_audio_offset(12).unwrap();
+        let second_check = first_check + Duration::from_secs(30);
+        assert_eq!(view.maintain_autosave(second_check), None);
+        assert!(view.autosave_job.is_some());
+        let revision = view.editor.revision();
+        // A second edit while the worker owns the snapshot stays dirty.
+        view.editor.set_audio_offset(34).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !view.autosave_job.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < deadline, "autosave did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.maintain_autosave(second_check), None);
+        assert_eq!(view.last_autosaved_revision, revision);
+        assert!(view.is_dirty());
+        let project = view.document.as_ref().unwrap().project.as_ref().unwrap();
+        let (_, snapshot) = project.snapshot(SnapshotKind::Autosave, 0).unwrap();
+        assert_eq!(snapshot.chart.audio_offset, ChartTimeMs(12));
+
+        // Returning to the saved revision should skip it on subsequent checks.
+        view.editor.undo();
+        assert_eq!(view.editor.revision(), revision);
+        assert_eq!(
+            view.maintain_autosave(second_check + Duration::from_secs(30)),
+            None
+        );
+        assert!(view.autosave_job.is_none());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        drop(view);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grid_notches_reach_the_same_target_with_one_seek() {
+        let chart = b"-\ntiming(0,120,4);timing(1000,-240,4);timing(2000,0,4);(3000,2);";
+        for notches in [0_i32, 1, 15, -19, 40, -40] {
+            let open = || ChartView::from_open(None, arcade_aff::decode(chart).unwrap());
+            let mut batch = open();
+            let mut repeated = open();
+            for view in [&mut batch, &mut repeated] {
+                view.seek(1200);
+                view.play(Instant::now());
+            }
+            let step = Step::Subdivision(4.);
+            for _ in 0..notches.unsigned_abs() {
+                repeated.seek_grid(step, notches > 0);
+            }
+            batch.seek_grid_steps(step, notches);
+            assert_eq!(batch.time(), repeated.time());
+            assert_eq!(batch.transport.start(), repeated.transport.start());
+            assert_eq!(batch.seek_commits, 1 + usize::from(notches != 0));
+        }
+    }
+
+    #[test]
+    fn scrub_updates_the_transport_then_coalesces_audio_until_due_or_released() {
+        let decoded = arcade_aff::decode(b"-\ntiming(0,120,4);(3000,2);").unwrap();
+        let mut view = ChartView::from_open(None, decoded);
+        view.play(Instant::now());
+        view.seek_scrub(1000);
+        assert!(!view.pending_scrub_audio);
+        let submitted = view.last_scrub_audio.unwrap();
+        // Use a future marker so OS scheduling cannot expire the coalescing window.
+        let marker = submitted + Duration::from_secs(10);
+        view.last_scrub_audio = Some(marker);
+        view.seek_scrub(400);
+        view.seek_scrub(800);
+        view.advance(marker + Duration::from_millis(39));
+        assert_eq!(view.time(), ChartTimeMs(800));
+        assert!(view.pending_scrub_audio);
+        view.advance(marker + Duration::from_millis(40));
+        assert!(!view.pending_scrub_audio);
+        assert_eq!(view.transport.start(), Some(ChartTimeMs(800)));
+        view.seek_scrub(900);
+        assert!(view.pending_scrub_audio);
+        view.finish_scrub();
+        assert_eq!(view.time(), ChartTimeMs(900));
+        assert!(!view.pending_scrub_audio);
+        assert!(view.last_scrub_audio.is_none());
+    }
+
+    #[test]
+    fn rapid_pause_and_resume_start_a_fresh_judgment_run_at_the_paused_time() {
+        let decoded = arcade_aff::decode(b"-\ntiming(0,120,4);(1000,2);").unwrap();
+        let mut view = ChartView::from_open(None, decoded);
+        view.preferences.auto = true;
+        let start = Instant::now();
+        view.toggle_playback(start);
+        view.pending_latency_alignment = true;
+
+        let paused = start + Duration::from_millis(25);
+        view.pause(paused);
+        assert_eq!(view.time(), ChartTimeMs(25));
+        assert_eq!(view.preview().play_start, None);
+        assert_eq!(view.track_phase_sample, None);
+        assert!(!view.pending_latency_alignment);
+
+        let resumed = paused + Duration::from_millis(1);
+        view.advance(resumed);
+        assert_eq!(view.time(), ChartTimeMs(25));
+        view.toggle_playback(resumed);
+        assert_eq!(view.preview().play_start, Some(ChartTimeMs(25)));
+        view.advance(resumed + Duration::from_millis(25));
+        assert_eq!(view.time(), ChartTimeMs(50));
     }
 }

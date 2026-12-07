@@ -1102,9 +1102,13 @@ pub fn analyze_occlusion_multi_speed(
 
     let mut per_profile = Vec::with_capacity(settings.len() * aspect_list.len());
     for &setting in &settings {
-        let timeline_chart = draft.and_then(|d| d.chart).unwrap_or(chart);
-        let owned_timeline = (setting != current_speed_setting)
-            .then(|| Timeline::new(timeline_chart, base_bpm, setting));
+        let owned_timeline = (setting != current_speed_setting).then(|| {
+            if let Some(staged) = draft.and_then(|draft| draft.chart) {
+                Timeline::new(staged, base_bpm, setting).with_render_chart(chart)
+            } else {
+                Timeline::new(chart, base_bpm, setting)
+            }
+        });
         let timeline_ref = owned_timeline.as_ref().unwrap_or(current_timeline);
         for &aspect in &aspect_list {
             let report = analyze_occlusion_profile(

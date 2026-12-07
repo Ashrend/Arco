@@ -118,11 +118,14 @@ impl Score {
 pub(crate) struct JudgeTimeline {
     points: Vec<ChartTimeMs>,
     runs: Vec<Run>,
+    prefix_max_end: Vec<ChartTimeMs>,
+    completed: Vec<(ChartTimeMs, u64)>,
     total: u64,
 }
 
 struct Run {
     start: ChartTimeMs,
+    end: ChartTimeMs,
     bpm: f64,
     count: u64,
     shift_last: bool,
@@ -208,6 +211,37 @@ impl crate::ScrollMap {
         LongNote::new(start, end, self.bpm_at(start), density)
             .map_or(start, |note| at_offset(start, note.first_offset()))
     }
+
+    /// Whether a Hold or Arc has at least one judgment point strictly after `previous`
+    /// and at or before `now` (matching Affdata `ArcLongNote.HasJudgementBetween`).
+    pub fn long_note_judged_between(
+        &self,
+        start: ChartTimeMs,
+        end: ChartTimeMs,
+        previous: ChartTimeMs,
+        now: ChartTimeMs,
+        density: f32,
+    ) -> bool {
+        if now <= previous {
+            return false;
+        }
+        let Some(note) = LongNote::new(start, end, self.bpm_at(start), density) else {
+            return false;
+        };
+        let count = note.count();
+        if count == 1 {
+            let tick = at_offset(start, note.first_offset());
+            return tick > previous && tick <= now;
+        }
+        let run = Run {
+            start,
+            end,
+            bpm: note.bpm,
+            count,
+            shift_last: false,
+        };
+        run.through(now) > run.through(previous)
+    }
 }
 
 impl JudgeTimeline {
@@ -254,9 +288,26 @@ impl JudgeTimeline {
                 _ => {}
             }
         }
+        judge.index_runs();
         judge.points.sort_unstable();
         judge.total = judge.total.saturating_add(judge.points.len() as u64);
         judge
+    }
+
+    fn index_runs(&mut self) {
+        self.runs.sort_unstable_by_key(|run| run.start);
+        let mut max_end = ChartTimeMs(i64::MIN);
+        for run in &self.runs {
+            max_end = max_end.max(run.end);
+            self.prefix_max_end.push(max_end);
+            self.completed.push((run.end, run.count));
+        }
+        self.completed.sort_unstable_by_key(|&(end, _)| end);
+        let mut completed = 0_u64;
+        for (_, count) in &mut self.completed {
+            completed = completed.saturating_add(*count);
+            *count = completed;
+        }
     }
 
     fn add_long(
@@ -286,6 +337,7 @@ impl JudgeTimeline {
         } else {
             self.runs.push(Run {
                 start,
+                end,
                 bpm: note.bpm,
                 count,
                 shift_last,
@@ -302,12 +354,63 @@ impl JudgeTimeline {
         if self.total == 0 {
             return Score::default();
         }
-        let combo = self.runs.iter().fold(
-            self.points.partition_point(|tick| *tick <= time) as u64,
-            |combo, run| combo.saturating_add(run.through(time)),
-        );
-        let points =
-            (combo as f64 * (10_000_000. / self.total as f64 + 1.0)).round_ties_even() as u64;
+        let completed = self.completed.partition_point(|&(end, _)| end <= time);
+        let count = completed
+            .checked_sub(1)
+            .map_or(0, |index| self.completed[index].1);
+        let mut combo =
+            count.saturating_add(self.points.partition_point(|tick| *tick <= time) as u64);
+        let after = self.runs.partition_point(|run| run.start <= time);
+        let first = self.prefix_max_end[..after].partition_point(|&end| end <= time);
+        for run in &self.runs[first..after] {
+            if run.end > time {
+                combo = combo.saturating_add(run.through(time));
+            }
+        }
+        let points = calc_official_score(combo, 0, self.total, combo);
         Score { combo, points }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_prefix_and_active_runs_match_linear_scoring_after_seeks() {
+        let mut judge = JudgeTimeline::default();
+        for (start, end, bpm, connected) in [
+            (700, 1700, 120.0, true),
+            (-400, 2000, 170.0, false),
+            (50, 350, 240.0, false),
+            (100, 1700, 150.0, true),
+        ] {
+            judge.add_long(
+                ChartTimeMs(start),
+                ChartTimeMs(end),
+                bpm,
+                1.0,
+                JudgeLinks {
+                    incoming: connected,
+                    outgoing: connected,
+                },
+            );
+        }
+        judge.index_runs();
+        judge.points.sort_unstable();
+        judge.total += judge.points.len() as u64;
+        for millis in (-500..=2100).rev() {
+            let time = ChartTimeMs(millis);
+            let combo = judge.points.iter().filter(|&&tick| tick <= time).count() as u64
+                + judge.runs.iter().map(|run| run.through(time)).sum::<u64>();
+            assert_eq!(
+                judge.at(time),
+                Score {
+                    combo,
+                    points: calc_official_score(combo, 0, judge.total, combo),
+                },
+                "time {millis}"
+            );
+        }
     }
 }

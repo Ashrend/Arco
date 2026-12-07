@@ -12,6 +12,8 @@ use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
 use winit::window::Window;
 
+use super::RING_SLOTS;
+
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Vertex {
@@ -25,7 +27,10 @@ pub struct UiPass {
     atlas: Atlas,
     binding: gpu::BindGroup,
     pipeline: gpu::RenderPipeline,
-    buffer: gpu::Buffer,
+    buffers: [gpu::Buffer; RING_SLOTS],
+    cached_fingerprint: Option<u64>,
+    cached_slot: usize,
+    cached_vertex_count: u32,
     vertices: Vec<Vertex>,
 }
 
@@ -81,21 +86,27 @@ impl UiPass {
             atlas,
             binding,
             pipeline,
-            buffer: vertex_buffer(device, 65536),
+            buffers: std::array::from_fn(|_| vertex_buffer(device, 65536)),
+            cached_fingerprint: None,
+            cached_slot: RING_SLOTS - 1,
+            cached_vertex_count: 0,
             vertices: Vec::new(),
         })
     }
 
-    pub fn set_cover(&self, queue: &gpu::Queue, cover: Option<&Path>) {
+    pub fn set_cover(&mut self, queue: &gpu::Queue, cover: Option<&Path>) {
         self.atlas.set_cover(queue, cover);
+        self.cached_fingerprint = None;
     }
 
     pub fn set_skin(&mut self, queue: &gpu::Queue, root: &Path) {
         self.atlas.set_skin(queue, root);
+        self.cached_fingerprint = None;
     }
 
     pub(super) fn reload_thumbnails(&mut self) {
         self.atlas.reload_thumbnails();
+        self.cached_fingerprint = None;
     }
 
     pub(super) fn prepare_thumbnails(
@@ -104,7 +115,11 @@ impl UiPass {
         queue: &gpu::Queue,
         frame: &Frame,
     ) -> bool {
-        self.atlas.prepare_thumbnails(window, queue, frame)
+        let changed = self.atlas.prepare_thumbnails(window, queue, frame);
+        if changed {
+            self.cached_fingerprint = None;
+        }
+        changed
     }
 
     #[cfg(all(test, windows))]
@@ -116,6 +131,7 @@ impl UiPass {
         self.atlas.thumbnail(slot, source).is_some()
     }
 
+    #[cfg(test)]
     pub fn render(
         &mut self,
         device: &gpu::Device,
@@ -124,8 +140,87 @@ impl UiPass {
         layout: &Layout,
         frame: &Frame,
     ) -> gpu::CommandBuffer {
-        self.vertices.clear();
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("Editor UI encoder"),
+        });
+        self.encode_into(&mut encoder, device, queue, target, layout, frame, None);
+        encoder.finish()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shares encoder and GPU resources with frame composition"
+    )]
+    pub(super) fn encode_into(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        target: &gpu::TextureView,
+        layout: &Layout,
+        frame: &Frame,
+        fingerprint: Option<u64>,
+    ) {
+        if fingerprint.is_none() || fingerprint != self.cached_fingerprint {
+            self.upload_vertices(device, queue, layout, frame, fingerprint);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Editor UI composite"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Load,
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.binding, &[]);
+            pass.set_vertex_buffer(0, self.buffers[self.cached_slot].slice(..));
+            pass.draw(0..self.cached_vertex_count, 0..1);
+        }
+    }
+
+    fn upload_vertices(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        layout: &Layout,
+        frame: &Frame,
+        fingerprint: Option<u64>,
+    ) {
         self.atlas.begin_frame(frame.font_locale);
+        self.build_vertices(queue, layout, frame, true);
+        if self.atlas.restart_glyph_layout() {
+            // Discard every UV from the old shelf before submitting any vertices.
+            self.build_vertices(queue, layout, frame, false);
+        }
+        self.cached_slot = (self.cached_slot + 1) % RING_SLOTS;
+        let buffer = &mut self.buffers[self.cached_slot];
+        let bytes = bytemuck::cast_slice(&self.vertices);
+        if bytes.len() as u64 > buffer.size() {
+            *buffer = vertex_buffer(device, (bytes.len() as u64).next_power_of_two());
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(buffer, 0, bytes);
+        }
+        self.cached_vertex_count = self.vertices.len() as u32;
+        // A full shelf can still be retried on a later composition, as before.
+        self.cached_fingerprint = fingerprint.filter(|_| !self.atlas.glyph_shelf_full());
+    }
+
+    fn build_vertices(
+        &mut self,
+        queue: &gpu::Queue,
+        layout: &Layout,
+        frame: &Frame,
+        retry_on_full: bool,
+    ) {
+        self.vertices.clear();
         for (index, paint) in frame.paint.iter().enumerate() {
             match paint {
                 Paint::Surface {
@@ -280,6 +375,7 @@ impl UiPass {
                     align,
                     font,
                     tabular,
+                    compress,
                 } => {
                     self.hud_label(
                         queue,
@@ -294,6 +390,7 @@ impl UiPass {
                             align: *align,
                             font: *font,
                             tabular: *tabular,
+                            compress: *compress,
                         },
                     );
                 }
@@ -304,37 +401,10 @@ impl UiPass {
                     color,
                 } => self.line(layout, *from, *to, *width, *color),
             }
+            if retry_on_full && self.atlas.glyph_shelf_full() {
+                break;
+            }
         }
-        let bytes = bytemuck::cast_slice(&self.vertices);
-        if bytes.len() as u64 > self.buffer.size() {
-            self.buffer = vertex_buffer(device, (bytes.len() as u64).next_power_of_two());
-        }
-        if !bytes.is_empty() {
-            queue.write_buffer(&self.buffer, 0, bytes);
-        }
-        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
-            label: Some("Editor UI encoder"),
-        });
-        {
-            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                label: Some("Editor UI composite"),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Load,
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.binding, &[]);
-            pass.set_vertex_buffer(0, self.buffer.slice(..));
-            pass.draw(0..self.vertices.len() as u32, 0..1);
-        }
-        encoder.finish()
     }
 
     fn sprite(&mut self, layout: &Layout, rect: Rect, sprite: Sprite, color: Color) {
@@ -419,15 +489,15 @@ impl UiPass {
             .value
             .chars()
             .map(|ch| {
-                let printable = if ch.is_whitespace() && ch != '\u{3000}' {
+                if ch.is_whitespace() && ch != '\u{3000}' {
                     ' '
                 } else {
                     ch
-                };
-                (ch, self.atlas.glyph(queue, printable, size, label.font))
+                }
             })
+            .map(|ch| (ch, self.atlas.glyph(queue, ch, size, label.font)))
             .collect();
-        let cell_width = if label.tabular {
+        let cell_width = label.tabular.then(|| {
             let max_advance = ('0'..='9')
                 .map(|digit| {
                     self.atlas
@@ -437,24 +507,27 @@ impl UiPass {
                 })
                 .fold(0.0_f32, f32::max);
             (max_advance * 0.95).round().max(1.0)
-        } else {
-            0.0
-        };
-        let spacing = label.spacing * layout.scale;
-        let total_width: f32 = glyphs
-            .iter()
-            .map(|(ch, glyph)| {
-                if label.tabular && ch.is_ascii_digit() {
-                    cell_width
-                } else {
-                    glyph.metrics.advance_width
-                }
-            })
-            .sum::<f32>()
-            + spacing * glyphs.len().saturating_sub(1) as f32;
+        });
+        let edges = [
+            label.rect.x * layout.scale,
+            label.rect.right() * layout.scale,
+        ];
+        let layout_run = layout_hud_run(
+            &glyphs,
+            cell_width,
+            label.spacing * layout.scale,
+            label.align,
+            edges,
+            |left, right| self.atlas.kern(left, right, size, label.font),
+        );
+        let compression = layout_run.compression(label.compress, label.align, edges);
         // Center optically on cap-height ('0' for digits, 'H' for mixed text) so labels with or
         // without descenders (e.g. "Beyond 11" vs "Future 10") share the exact same baseline.
-        let reference_ch = if label.tabular { '0' } else { 'H' };
+        let reference_ch = if label.tabular || matches!(label.font, Font::Score | Font::SkinCombo) {
+            '0'
+        } else {
+            'H'
+        };
         let reference = self.atlas.glyph(queue, reference_ch, size, label.font);
         let bounds = if reference.tile.is_some() {
             [
@@ -468,70 +541,133 @@ impl UiPass {
         vertical.include(bounds, 0.0);
         let cy = label.rect.center()[1] * layout.scale;
         let baseline = (cy + vertical.center_offset()).round();
-        let left = label.rect.x * layout.scale;
-        let right = label.rect.right() * layout.scale;
-        let start_x = match label.align {
-            Align::Left => left,
-            Align::Center => (left + right - total_width) * 0.5,
-            Align::Right => right - total_width,
-        }
-        .round();
-
-        let mut draw_pass = |offset: [f32; 2], color: Color| {
-            let mut cursor = 0.0_f32;
-            for (ch, glyph) in &glyphs {
-                let metrics = glyph.metrics;
-                let step = if label.tabular && ch.is_ascii_digit() {
-                    cell_width
-                } else {
-                    metrics.advance_width
-                } + spacing;
-                if let Some(tile) = glyph.tile {
-                    let center_bias = if label.tabular && ch.is_ascii_digit() {
-                        (cell_width - metrics.advance_width) * 0.5
-                    } else {
-                        0.0
-                    };
-                    let rect = device_rect(
-                        layout,
-                        [
-                            start_x
-                                + (cursor + center_bias + metrics.xmin as f32).round()
-                                + offset[0],
-                            baseline - (metrics.height as f32 + metrics.ymin as f32) + offset[1],
-                        ],
-                        [tile.width as f32, tile.height as f32],
-                    );
-                    self.quad_uv(layout, rect, tile.edges(), color, clip);
-                }
-                cursor += step;
-            }
+        let embolden_combo = label.font == Font::SkinCombo
+            && matches!(label.effect, TextEffect::None)
+            && self.atlas.combo_embolden();
+        let dilation_radius = match label.effect {
+            // Expand each edge of GeosansLight to match Arcade-One's GeosansLight-Bold weight.
+            TextEffect::None if embolden_combo => Some((f32::from(size) * 0.006).clamp(0.5, 2.5)),
+            TextEffect::Outline { radius, .. }
+            | TextEffect::OutlineShadow {
+                outline_radius: radius,
+                ..
+            } => Some((radius * layout.scale).clamp(0.55, 3.0)),
+            TextEffect::None | TextEffect::Shadow { .. } => None,
         };
+        let dilated_glyphs: Vec<(char, atlas::Glyph)> = if let Some(radius) = dilation_radius {
+            let radius_tenths = (radius * 10.0).round() as u16;
+            glyphs
+                .iter()
+                .map(|&(ch, _)| {
+                    (
+                        ch,
+                        self.atlas
+                            .dilated_glyph(queue, ch, size, label.font, radius_tenths),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let effect_clip = if compression.is_some() {
+            hud_outline_clip(label.rect, layout.bounds, dilation_radius, layout.scale)
+        } else {
+            layout.bounds
+        };
+        let mut draw_glyphs =
+            |list: &[(char, atlas::Glyph)], offset: [f32; 2], color: Color, clip| {
+                for ((&(ch, glyph), &cursor), &(_, base)) in
+                    list.iter().zip(&layout_run.positions).zip(&glyphs)
+                {
+                    if let Some(tile) = glyph.tile {
+                        let metrics = glyph.metrics;
+                        // Apply symmetric padding after snapping the base position.
+                        let ink_x = hud_ink_x(
+                            cursor,
+                            base.metrics,
+                            cell_width.filter(|_| ch.is_ascii_digit()),
+                        );
+                        let padding_offset = (metrics.xmin - base.metrics.xmin) as f32;
+                        let top = baseline - (metrics.height as f32 + metrics.ymin as f32);
+                        let (position, size) = if let Some(compression) = compression {
+                            let [sx, sy] = compression.scale;
+                            (
+                                [
+                                    compression.x(ink_x + padding_offset) + offset[0],
+                                    cy + (top - cy) * sy + offset[1],
+                                ],
+                                [tile.width as f32 * sx, tile.height as f32 * sy],
+                            )
+                        } else {
+                            (
+                                [
+                                    layout_run.start_x + ink_x + padding_offset + offset[0],
+                                    top + offset[1],
+                                ],
+                                [tile.width as f32, tile.height as f32],
+                            )
+                        };
+                        let rect = device_rect(layout, position, size);
+                        self.quad_uv(layout, rect, tile.edges(), color, clip);
+                    }
+                }
+            };
 
         match label.effect {
             TextEffect::None => {}
-            TextEffect::Shadow(shadow) => {
-                let d = (1.4 * layout.scale).clamp(1.0, 2.5);
-                draw_pass([d * 0.45, d * 1.15], shadow);
+            TextEffect::Shadow { color, offset } => {
+                let [dx, dy] = offset;
+                let shadow_clip = Rect::new(
+                    label.rect.x + dx.min(0.0),
+                    label.rect.y + dy.min(0.0),
+                    label.rect.width + dx.abs(),
+                    label.rect.height + dy.abs(),
+                )
+                .intersect(layout.bounds);
+                let px_offset = offset.map(|v| v * layout.scale);
+                draw_glyphs(
+                    &glyphs,
+                    px_offset,
+                    hud_effect_color(color, label.color[3]),
+                    shadow_clip,
+                );
             }
-            TextEffect::Outline(outline) => {
-                let r = (1.1 * layout.scale).clamp(0.85, 1.85);
-                let d = (r * 0.707).max(0.75);
-                for offset in [
-                    [-r, 0.0],
-                    [r, 0.0],
-                    [0.0, -r],
-                    [0.0, r],
-                    [-d, -d],
-                    [d, -d],
-                    [-d, d],
-                    [d, d],
-                ] {
-                    draw_pass(offset, outline);
-                }
+            TextEffect::Outline { color, .. } => {
+                draw_glyphs(
+                    &dilated_glyphs,
+                    [0.0, 0.0],
+                    hud_effect_color(color, label.color[3]),
+                    effect_clip,
+                );
+            }
+            TextEffect::OutlineShadow {
+                outline,
+                shadow,
+                shadow_offset,
+                ..
+            } => {
+                draw_glyphs(
+                    &dilated_glyphs,
+                    shadow_offset.map(|offset| offset * layout.scale),
+                    hud_effect_color(shadow, label.color[3]),
+                    effect_clip,
+                );
+                draw_glyphs(
+                    &dilated_glyphs,
+                    [0.0, 0.0],
+                    hud_effect_color(outline, label.color[3]),
+                    effect_clip,
+                );
             }
         }
-        draw_pass([0.0, 0.0], label.color);
+        // Use one silhouette pass so overlapping masks cannot change Combo's opacity.
+        let face = if embolden_combo {
+            &dilated_glyphs
+        } else {
+            &glyphs
+        };
+        draw_glyphs(face, [0.0, 0.0], label.color, clip);
     }
 
     fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
@@ -911,6 +1047,137 @@ struct HudLabel<'a> {
     align: Align,
     font: Font,
     tabular: bool,
+    compress: bool,
+}
+
+struct HudRunLayout {
+    positions: Vec<f32>,
+    start_x: f32,
+    ink_min: f32,
+    ink_max: f32,
+    total_width: f32,
+}
+
+#[derive(Clone, Copy)]
+struct HudCompression {
+    scale: [f32; 2],
+    anchor_x: f32,
+    origin_x: f32,
+}
+
+impl HudCompression {
+    fn x(self, ink_x: f32) -> f32 {
+        self.anchor_x + (ink_x - self.origin_x) * self.scale[0]
+    }
+}
+
+impl HudRunLayout {
+    fn compression(
+        &self,
+        compress: bool,
+        align: Align,
+        [left, right]: [f32; 2],
+    ) -> Option<HudCompression> {
+        let has_ink = self.ink_min <= self.ink_max;
+        let (anchor_x, origin_x, natural_width) = match align {
+            Align::Left if has_ink => (left, 0.0, self.ink_max.max(self.total_width)),
+            Align::Left => (left, 0.0, self.total_width),
+            Align::Center if has_ink => (
+                (left + right) * 0.5,
+                (self.ink_min + self.ink_max) * 0.5,
+                (self.ink_max - self.ink_min).max(self.total_width),
+            ),
+            Align::Center => (
+                (left + right) * 0.5,
+                self.total_width * 0.5,
+                self.total_width,
+            ),
+            Align::Right => (right, self.total_width, self.total_width),
+        };
+        let scale = hud_compression(compress, natural_width, right - left);
+        (scale[0] < 1.0).then(|| HudCompression {
+            scale,
+            anchor_x: anchor_x.round(),
+            origin_x,
+        })
+    }
+}
+
+fn hud_compression(compress: bool, natural_width: f32, avail_width: f32) -> [f32; 2] {
+    if !compress || avail_width <= 0.0 || natural_width <= avail_width {
+        return [1.0, 1.0];
+    }
+    let sx = (avail_width / natural_width).clamp(0.35, 1.0);
+    [sx, 0.5 + 0.5 * sx]
+}
+
+fn layout_hud_run(
+    glyphs: &[(char, atlas::Glyph)],
+    cell_width: Option<f32>,
+    spacing: f32,
+    align: Align,
+    [left, right]: [f32; 2],
+    kern: impl Fn(char, char) -> f32,
+) -> HudRunLayout {
+    let mut positions = Vec::with_capacity(glyphs.len());
+    let mut cursor = 0.0;
+    let mut ink_min = f32::INFINITY;
+    let mut ink_max = f32::NEG_INFINITY;
+    let mut previous = None;
+    for &(ch, glyph) in glyphs {
+        if cell_width.is_none()
+            && let Some(prev) = previous
+        {
+            cursor += kern(prev, ch);
+        }
+        positions.push(cursor);
+        let digit_cell = cell_width.filter(|_| ch.is_ascii_digit());
+        if glyph.tile.is_some() {
+            let ink_x = hud_ink_x(cursor, glyph.metrics, digit_cell);
+            ink_min = ink_min.min(ink_x);
+            ink_max = ink_max.max(ink_x + glyph.metrics.width as f32);
+        }
+        cursor += digit_cell.unwrap_or(glyph.metrics.advance_width) + spacing;
+        previous = Some(ch);
+    }
+    let total_width = if glyphs.is_empty() {
+        0.0
+    } else {
+        cursor - spacing
+    };
+    let start_x = match align {
+        Align::Left => left,
+        // Arcade-One centers Combo by the geometry of the visible glyphs.
+        Align::Center if ink_min <= ink_max => (left + right - (ink_min + ink_max)) * 0.5,
+        Align::Center => (left + right - total_width) * 0.5,
+        Align::Right => right - total_width,
+    }
+    .round();
+    HudRunLayout {
+        positions,
+        start_x,
+        ink_min,
+        ink_max,
+        total_width,
+    }
+}
+
+fn hud_ink_x(cursor: f32, metrics: fontdue::Metrics, digit_cell: Option<f32>) -> f32 {
+    let center_bias = digit_cell.map_or(0.0, |width| (width - metrics.advance_width) * 0.5);
+    (cursor + center_bias + metrics.xmin as f32).round()
+}
+
+fn hud_outline_clip(rect: Rect, bounds: Rect, dilation_px: Option<f32>, scale: f32) -> Rect {
+    let pad = dilation_px.unwrap_or(0.0).ceil() / scale;
+    rect.outset(pad).intersect(bounds)
+}
+
+fn hud_effect_color([r, g, b, a]: Color, label_alpha: u8) -> Color {
+    [r, g, b, mul_alpha(a, label_alpha)]
+}
+
+fn mul_alpha(a: u8, b: u8) -> u8 {
+    ((u16::from(a) * u16::from(b)) / 255) as u8
 }
 
 /// The part of a shadow that an opaque card drawn right after it hides, in the shadow's device-pixel
@@ -1012,4 +1279,293 @@ fn vertex_buffer(device: &gpu::Device, size: u64) -> gpu::Buffer {
         usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Align, Rect, atlas, hud_compression, hud_ink_x, hud_outline_clip, layout_hud_run};
+    use fontdue::Metrics;
+
+    #[test]
+    #[ignore = "requires a Vulkan adapter"]
+    fn ui_vertex_fingerprint_reuses_upload_and_invalidates_on_asset_changes() {
+        use super::{Frame, Layout, Paint, RING_SLOTS, UiPass, gpu};
+        use std::path::Path;
+
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::VULKAN,
+            ..gpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(crate::graphics::request_playfield_device(&adapter)).unwrap();
+        let layout = Layout::new([800, 450], 0.0).unwrap();
+        let format = gpu::TextureFormat::Rgba8Unorm;
+        let target = device
+            .create_texture(&gpu::TextureDescriptor {
+                label: None,
+                size: gpu::Extent3d {
+                    width: layout.size[0],
+                    height: layout.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let mut ui = UiPass::new(&device, &queue, format).unwrap();
+        let mut frame = Frame::default();
+        frame.paint.push(Paint::SkinFill {
+            rect: layout.bounds,
+            color: [255; 4],
+        });
+        let draw = |ui: &mut UiPass| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            ui.encode_into(
+                &mut encoder,
+                &device,
+                &queue,
+                &target,
+                &layout,
+                &frame,
+                Some(42),
+            );
+            queue.submit([encoder.finish()]);
+        };
+
+        draw(&mut ui);
+        let slot = ui.cached_slot;
+        assert_eq!(ui.cached_vertex_count, 6);
+        ui.vertices.clear();
+        draw(&mut ui);
+        assert_eq!(ui.cached_slot, slot, "cache hit rotated the upload buffer");
+        assert_eq!(ui.cached_vertex_count, 6);
+        assert!(ui.vertices.is_empty(), "cache hit rebuilt the vertices");
+
+        ui.set_cover(&queue, None);
+        assert_eq!(ui.cached_fingerprint, None);
+        draw(&mut ui);
+        assert_eq!(ui.cached_slot, (slot + 1) % RING_SLOTS);
+        assert_eq!(ui.vertices.len(), 6);
+
+        ui.set_skin(&queue, Path::new("nonexistent-ui-test-skin"));
+        assert_eq!(ui.cached_fingerprint, None);
+        draw(&mut ui);
+        assert_eq!(ui.cached_slot, (slot + 2) % RING_SLOTS);
+
+        ui.reload_thumbnails();
+        assert_eq!(ui.cached_fingerprint, None);
+        draw(&mut ui);
+        assert_eq!(ui.cached_slot, slot);
+    }
+
+    fn combo_glyphs(value: &str) -> Vec<(char, atlas::Glyph)> {
+        value
+            .chars()
+            .map(|ch| {
+                let (xmin, width, advance_width) = match ch {
+                    ' ' => (0, 0, 40.0),
+                    '0' => (3, 89, 94.4),
+                    '1' => (30, 28, 94.0),
+                    '4' => (2, 92, 95.2),
+                    _ => (4, 85, 94.5),
+                };
+                let height = if width == 0 { 0 } else { 120 };
+                let metrics = Metrics {
+                    xmin,
+                    width,
+                    height,
+                    advance_width,
+                    ..Metrics::default()
+                };
+                let tile =
+                    (width > 0).then(|| atlas::WHITE.segment(0, 0, width as u32, height as u32));
+                (ch, atlas::Glyph { metrics, tile })
+            })
+            .collect()
+    }
+
+    const COMBO_EM: f32 = 172.5;
+
+    fn combo_kern(left: char, right: char) -> f32 {
+        let units: i16 = match (left, right) {
+            ('1', '1') => -273,
+            ('1', '0') => -103,
+            ('2', '4') => -197,
+            ('7', '4') => -311,
+            _ => 0,
+        };
+        f32::from(units) * COMBO_EM / 1000.0
+    }
+
+    #[test]
+    fn combo_centers_rendered_ink_across_digit_counts() {
+        let rect = Rect::new(200.25, 0.0, 879.75, 200.0);
+        for value in [
+            "2", "7", "10", "11", "14", "24", "74", "100", "111", "248", "999", "1000", "1111",
+            "1234", "2480",
+        ] {
+            let glyphs = combo_glyphs(value);
+            let run = layout_hud_run(
+                &glyphs,
+                None,
+                0.0,
+                Align::Center,
+                [rect.x, rect.right()],
+                combo_kern,
+            );
+            assert_eq!(run.positions.len(), glyphs.len());
+            let mut ink_min = f32::INFINITY;
+            let mut ink_max = f32::NEG_INFINITY;
+            for ((_, glyph), cursor) in glyphs.iter().zip(run.positions) {
+                let x = run.start_x + (cursor + glyph.metrics.xmin as f32).round();
+                ink_min = ink_min.min(x);
+                ink_max = ink_max.max(x + glyph.metrics.width as f32);
+            }
+            let ink_center = (ink_min + ink_max) * 0.5;
+            let drift = (ink_center - rect.center()[0]).abs();
+            assert!(drift <= 0.5, "{value} drifted by {drift} px");
+        }
+    }
+
+    #[test]
+    fn combo_kern_pairs_reduce_the_run_width() {
+        for (value, expected_units) in [
+            ("11", 273_i16),
+            ("24", 197),
+            ("74", 311),
+            ("100", 103),
+            ("1111", 819),
+        ] {
+            let glyphs = combo_glyphs(value);
+            let spacing = 1.5;
+            let run = layout_hud_run(
+                &glyphs,
+                None,
+                spacing,
+                Align::Center,
+                [0.0, 800.0],
+                combo_kern,
+            );
+            let width =
+                run.positions.last().unwrap() + glyphs.last().unwrap().1.metrics.advance_width;
+            let unkerned_width = glyphs
+                .iter()
+                .map(|(_, g)| g.metrics.advance_width)
+                .sum::<f32>()
+                + spacing * (glyphs.len() - 1) as f32;
+            let reduction = f32::from(expected_units) * COMBO_EM / 1000.0;
+            assert!(
+                (unkerned_width - width - reduction).abs() < 0.001,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn score_keeps_its_left_anchor_when_the_first_digit_changes() {
+        let left: f32 = 100.625;
+        for value in ["00000000", "10000000"] {
+            let glyphs = combo_glyphs(value);
+            let run = layout_hud_run(&glyphs, None, 0.0, Align::Left, [left, 1000.0], combo_kern);
+            assert_eq!(run.start_x, left.round(), "{value}");
+            assert_eq!(run.positions[0], 0.0);
+        }
+    }
+
+    #[test]
+    fn tabular_hud_keeps_digit_cells_and_blank_runs_use_advances() {
+        let no_kern = |_, _| panic!("tabular HUD text skips kerning");
+        let glyphs = combo_glyphs("1 0");
+        let edges = [10.0, 500.0];
+        let run = layout_hud_run(&glyphs, Some(90.0), 1.0, Align::Right, edges, no_kern);
+        assert_eq!(run.positions, [0.0, 91.0, 132.0]);
+        assert_eq!(run.start_x, 278.0);
+
+        let spaces = combo_glyphs("  ");
+        let blank = layout_hud_run(&spaces, Some(90.0), 1.0, Align::Center, edges, no_kern);
+        assert_eq!(blank.start_x, 215.0);
+        let empty = layout_hud_run(&[], None, 1.0, Align::Center, edges, no_kern);
+        assert_eq!(empty.start_x, 255.0);
+    }
+
+    #[test]
+    fn hud_compression_fits_overwide_text_with_the_reference_vertical_scale() {
+        assert_eq!(hud_compression(false, 500.0, 120.0), [1.0, 1.0]);
+        assert_eq!(hud_compression(true, 500.0, 0.0), [1.0, 1.0]);
+        assert_eq!(hud_compression(true, 100.0, 120.0), [1.0, 1.0]);
+        assert_eq!(hud_compression(true, 120.0, 120.0), [1.0, 1.0]);
+        assert_eq!(hud_compression(true, 200.0, 120.0), [0.6, 0.8]);
+        assert_eq!(hud_compression(true, 500.0, 120.0), [0.35, 0.675]);
+    }
+
+    #[test]
+    fn hud_outline_clip_expands_by_rounded_dilation_within_bounds() {
+        let rect = Rect::new(10.0, 20.0, 30.0, 40.0);
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(
+            hud_outline_clip(rect, bounds, Some(1.5), 2.0),
+            Rect::new(9.0, 19.0, 32.0, 42.0)
+        );
+        assert_eq!(
+            hud_outline_clip(rect, Rect::new(9.5, 0.0, 50.0, 60.5), Some(1.5), 2.0),
+            Rect::new(9.5, 19.0, 31.5, 41.5)
+        );
+        assert_eq!(hud_outline_clip(rect, bounds, None, 2.0), rect);
+    }
+
+    #[test]
+    fn compressed_song_text_fits_and_the_badge_ink_stays_centered() {
+        // Use deterministic glyph metrics and a positive first bearing to exercise both anchors.
+        for (value, align, width) in [
+            ("A long title for the song panel", Align::Left, 307.5),
+            ("Present 11+", Align::Center, 162.0),
+        ] {
+            let glyphs: Vec<_> = value
+                .chars()
+                .map(|ch| {
+                    let metrics = if ch == ' ' {
+                        Metrics {
+                            advance_width: 9.0,
+                            ..Metrics::default()
+                        }
+                    } else {
+                        Metrics {
+                            xmin: 2,
+                            width: 17,
+                            height: 24,
+                            advance_width: 19.0,
+                            ..Metrics::default()
+                        }
+                    };
+                    let tile = (metrics.width > 0).then(|| atlas::WHITE.segment(0, 0, 17, 24));
+                    (ch, atlas::Glyph { metrics, tile })
+                })
+                .collect();
+            let edges = [100.0, 100.0 + width];
+            let run = layout_hud_run(&glyphs, None, 0.0, align, edges, |_, _| 0.0);
+            let compression = run.compression(true, align, edges).unwrap();
+            let [sx, _] = compression.scale;
+            assert!(sx > 0.35 && sx < 1.0);
+            let mut ink_left = f32::INFINITY;
+            let mut ink_right = f32::NEG_INFINITY;
+            for ((_, glyph), cursor) in glyphs.iter().zip(run.positions) {
+                if let Some(tile) = glyph.tile {
+                    let x = compression.x(hud_ink_x(cursor, glyph.metrics, None));
+                    ink_left = ink_left.min(x);
+                    ink_right = ink_right.max(x + tile.width as f32 * sx);
+                }
+            }
+            assert!(ink_left >= edges[0] && ink_right <= edges[1], "{value}");
+            if align == Align::Center {
+                assert!((ink_left - edges[0] - (edges[1] - ink_right)).abs() < 0.001);
+            } else {
+                assert_eq!(ink_left, edges[0] + 2.0 * sx);
+            }
+        }
+    }
 }

@@ -22,7 +22,7 @@ pub use wall::parse_grid;
 
 use arcade_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
 use arcade_editor::{DraftPreview, GroundPoint, Pointer};
-use arcade_playback::{BeatLine, SceneFrame, Timeline};
+use arcade_playback::{BeatLine, RedlineCue, SceneFrame, Timeline};
 use camera::{Camera, CameraTilt};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -51,6 +51,7 @@ pub enum Texture {
     Flick,
     Bar,
     ArcBody(bool),
+    TraceBodyGold,
     ArcTap(SkinSide),
     SfxArcTap(SkinSide, bool),
     ArcCap,
@@ -67,6 +68,9 @@ pub enum Texture {
     HitPure,
     HitFar,
     HitLost,
+    Redline,
+    ArcahvDistort,
+    ArcahvDebris,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,13 +129,49 @@ pub struct Vertex {
     pub selected: bool,
 }
 
+pub const MAX_GPU_BUCKETS: usize = 32;
+
+#[derive(Clone, Copy, Default)]
+pub struct StaticTraceLayers {
+    pub shadow: usize,
+    pub body_start: usize,
+    pub body_end: usize,
+    pub head: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct ArcBodySplit {
+    pub vertex: usize,
+    pub static_before: u32,
+}
+
+#[repr(C)]
+pub struct StaticTraceGroupState {
+    pub now_offset: [f32; 2],
+    pub hidden: u32,
+    pub _pad: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct StaticTraceFrame<'a> {
+    pub data: &'a arcade_playback::StaticTraceData,
+    pub groups: &'a [StaticTraceGroupState],
+    pub now_ms: i32,
+    pub side: SkinSide,
+    pub void_color: [f32; 4],
+    pub layers: StaticTraceLayers,
+    pub arc_body_splits: &'a [ArcBodySplit],
+}
+
 pub struct PlayfieldFrame<'a> {
     pub viewport: Viewport,
+    pub side: SkinSide,
     /// Column-major world-to-clip transform with WebGPU depth in [0, 1].
     pub view_projection: [[f32; 4]; 4],
     /// Ordered triangle list with linear RGB and straight alpha.
     pub vertices: &'a [Vertex],
     pub spectrum: Option<TrackSpectrum<'a>>,
+    pub static_traces: Option<StaticTraceFrame<'a>>,
     pub track_hit: Option<TrackHit>,
     pub track_time: Option<ChartTimeMs>,
     pub note_hit: Option<NoteHit>,
@@ -173,6 +213,7 @@ impl PlayfieldFrame<'_> {
 
 #[derive(Clone, Copy)]
 pub struct Preview<'a> {
+    /// Committed events in the same order as the timeline's render index.
     pub chart: &'a Chart,
     pub timeline: &'a Timeline,
     pub time: ChartTimeMs,
@@ -195,22 +236,88 @@ impl Preview<'_> {
 }
 
 #[derive(Default)]
+struct SkyInputPulse {
+    value: Option<f32>,
+    origin: Option<Instant>,
+    last_frame: Option<Instant>,
+}
+
+impl SkyInputPulse {
+    const LOW_ALPHA: f32 = 200.0 / 255.0;
+    const RETURN_SECONDS: f32 = 0.5;
+
+    /// Affdata `ArcSkyInputPulse`: pulses alpha between `200/255` and `1.0` at period
+    /// `120 / max(50, |bpm|)` (0.3 rise / 0.7 fall) while playing, returning smoothly to 1.0.
+    fn update(&mut self, now: Instant, playing: bool, bpm: f64) -> f32 {
+        let current = self.value.unwrap_or(1.0);
+        let dt = self.last_frame.replace(now).map_or(0.0, |prev| {
+            now.saturating_duration_since(prev).as_secs_f32().min(0.1)
+        });
+        let next = if playing {
+            let start = *self.origin.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(start).as_secs_f32();
+            let clamped_bpm = (bpm.abs() as f32).max(50.0);
+            let period = 120.0 / clamped_bpm;
+            let phase = (elapsed % period) / period;
+            if phase < 0.3 {
+                Self::LOW_ALPHA + (1.0 - Self::LOW_ALPHA) * (phase / 0.3)
+            } else {
+                1.0 + (Self::LOW_ALPHA - 1.0) * ((phase - 0.3) / 0.7)
+            }
+        } else {
+            self.origin = None;
+            (current + dt / Self::RETURN_SECONDS).min(1.0)
+        };
+        self.value = Some(next);
+        next
+    }
+
+    fn current(&self) -> f32 {
+        self.value.unwrap_or(1.0)
+    }
+}
+
+#[derive(Default)]
+struct NoteScratch {
+    offsets: Vec<f64>,
+    ground: Vec<arcade_playback::IndexedGround>,
+    arcs: Vec<arcade_playback::ArcCandidate>,
+    connections: Vec<arcade_playback::ConnectionCandidate>,
+}
+
+impl NoteScratch {
+    fn sample(&mut self, preview: &Preview<'_>) {
+        let timeline = preview.timeline;
+        self.offsets.clear();
+        self.offsets.extend(
+            (0..timeline.scroll_count())
+                .map(|slot| timeline.scroll_by_slot(slot).offset_at(preview.time)),
+        );
+        timeline
+            .render_index()
+            .connection_candidates(&self.offsets, &mut self.connections);
+    }
+}
+
+#[derive(Default)]
 pub struct Playfield {
     vertices: Vec<Vertex>,
     ground_foreground: Vec<Vertex>,
+    note_scratch: NoteScratch,
     arcs: arcs::ArcGeometry,
     beat_lines: Vec<BeatLine>,
     track_beats: Vec<f32>,
     camera_tilt: CameraTilt,
+    sky_pulse: SkyInputPulse,
     long_flashes: flash::LongFlashes,
     judgment_effects: effects::JudgmentEffects,
     scene: SceneFrame,
     pub side: SkinSide,
     pub track: TrackStyle,
     pub camera_mode: CameraMode,
-    /// 0.0 uses the upstream Arcade-Plus rig, 1.0 the Arcaea native rig. The editor
-    /// viewport sits at 0.0 and fullscreen playback at 1.0; the desktop app animates
-    /// it across the transition so the track does not pop.
+    /// Use the fixed 65° editor camera at the Arcade-Plus end of the blend.
+    pub editor_view: bool,
+    /// 0.0 uses the Arcade-Plus end of the blend, 1.0 the Arcaea native camera.
     pub camera_rig_mix: f32,
     pub wall_time: Option<ChartTimeMs>,
     pub wall_follows_track: bool,
@@ -221,9 +328,17 @@ pub struct Playfield {
     pub grid_y: Option<Vec<f32>>,
     pub spectrum: Option<SpectrumLayer>,
     spectrum_spans: Vec<SpectrumSpan>,
+    trace_capacity: usize,
+    trace_groups: Vec<StaticTraceGroupState>,
+    trace_splits: Vec<ArcBodySplit>,
 }
 
 impl Playfield {
+    /// Enables GPU traces for renders consumed by a compatible PlayfieldPass.
+    pub fn set_static_trace_capacity(&mut self, capacity: usize) {
+        self.trace_capacity = capacity;
+    }
+
     /// Builds the standard four-lane view. The pointer uses physical window pixels.
     pub fn prepare_frame(
         &mut self,
@@ -233,23 +348,23 @@ impl Playfield {
         self.build_frame(viewport, pointer, None, None)
     }
 
-    pub fn prepare_preview(
-        &mut self,
+    pub fn prepare_preview<'a>(
+        &'a mut self,
         viewport: Viewport,
         pointer: Option<[f64; 2]>,
-        preview: Preview<'_>,
-    ) -> PlayfieldFrame<'_> {
+        preview: Preview<'a>,
+    ) -> PlayfieldFrame<'a> {
         self.build_frame(viewport, pointer, Some(preview), None)
     }
 
     /// Advances camera easing once per rendered frame. Pointer queries reuse that camera.
-    pub fn render_preview(
-        &mut self,
+    pub fn render_preview<'a>(
+        &'a mut self,
         viewport: Viewport,
         pointer: Option<[f64; 2]>,
-        preview: Preview<'_>,
+        preview: Preview<'a>,
         now: Instant,
-    ) -> PlayfieldFrame<'_> {
+    ) -> PlayfieldFrame<'a> {
         self.build_frame(viewport, pointer, Some(preview), Some(now))
     }
 
@@ -261,48 +376,92 @@ impl Playfield {
         self.long_flashes.active || self.judgment_effects.is_animating()
     }
 
+    /// Number of retained Arc visual states, reported by the desktop performance probe.
+    pub fn arc_visual_state_count(&self) -> usize {
+        self.long_flashes.arc_count()
+    }
+
     pub fn reset_judgment_animation(&mut self) {
         self.long_flashes = Default::default();
         self.judgment_effects = Default::default();
     }
 
-    fn build_frame(
-        &mut self,
+    fn build_frame<'a>(
+        &'a mut self,
         viewport: Viewport,
         pointer: Option<[f64; 2]>,
-        preview: Option<Preview<'_>>,
+        preview: Option<Preview<'a>>,
         frame_time: Option<Instant>,
-    ) -> PlayfieldFrame<'_> {
+    ) -> PlayfieldFrame<'a> {
         let mut track = self.track;
         let mut pose = Default::default();
+        let rig_mix = self.camera_rig_mix.clamp(0.0, 1.0);
+        let rig = CameraRig::of_mix(rig_mix);
+        let camera_mode = if self.editor_view && rig_mix > 0.0 {
+            CameraMode::Gameplay
+        } else {
+            self.camera_mode
+        };
         self.track_beats.clear();
+        let mut sky_pulse = self.sky_pulse.current();
         if let Some(preview) = &preview {
             preview.timeline.sample_scene(preview.time, &mut self.scene);
+            self.note_scratch.sample(preview);
             track.opacity *= self.scene.lane_opacity;
             track.lane_widen = self.scene.lane_widen;
             track.camera_widen = self.scene.camera_widen;
             track.background_darken = self.scene.background_darken;
+            track.background_darken_scale = self.scene.background_darken_scale;
+            track.arcahv_distort = self.scene.arcahv_distort;
+            track.arcahv_debris = self.scene.arcahv_debris;
+            track.arcahv_debris_time = self.scene.arcahv_debris_time;
             pose = self.scene.camera;
             let audio_offset = preview.chart.audio_offset.0;
-            preview.timeline.scroll(None).track_beat_lines(
+            let root_scroll = preview.timeline.scroll(None);
+            root_scroll.track_beat_lines(
                 preview.time,
                 ChartTimeMs(audio_offset.saturating_neg()),
                 ChartTimeMs(preview.timeline.end().0.saturating_add(audio_offset)),
                 &mut self.track_beats,
             );
             if let Some(now) = frame_time {
-                let judgment_x = if self.camera_mode == CameraMode::Gameplay
+                let playing = preview.play_start.is_some();
+                sky_pulse = self
+                    .sky_pulse
+                    .update(now, playing, root_scroll.bpm_at(preview.time));
+                let extents = if camera_mode == CameraMode::Gameplay
                     && pose.is_reset
                     && preview.auto_judge
-                    && preview.play_start.is_some()
+                    && playing
                 {
-                    arcs::judgment_x(preview, &self.scene)
+                    let sample = |rig| {
+                        arcs::judgment_extents(
+                            preview,
+                            &self.scene,
+                            rig,
+                            &self.note_scratch.offsets,
+                        )
+                    };
+                    if rig_mix > 0.0 && rig_mix < 1.0 {
+                        let upstream = sample(CameraRig::ArcadePlus);
+                        let native = sample(CameraRig::Native);
+                        std::array::from_fn(|axis| {
+                            upstream[axis] + (native[axis] - upstream[axis]) * rig_mix
+                        })
+                    } else {
+                        sample(rig)
+                    }
                 } else {
-                    0.0
+                    [0.0, 0.0]
                 };
-                let rig = CameraRig::of_mix(self.camera_rig_mix);
-                self.camera_tilt
-                    .update(now, self.camera_mode, rig, pose.is_reset, judgment_x);
+                self.camera_tilt.update(
+                    now,
+                    camera_mode,
+                    f64::from(rig_mix),
+                    pose.is_reset,
+                    track.camera_widen,
+                    extents,
+                );
             }
         }
         let tilt = if preview.is_some() {
@@ -310,14 +469,26 @@ impl Playfield {
         } else {
             0.0
         };
-        let camera = Camera::new(
-            viewport,
-            self.camera_mode,
-            f64::from(self.camera_rig_mix.clamp(0.0, 1.0)),
-            pose,
-            track.camera_widen,
-            tilt,
-        );
+        let camera = if self.editor_view {
+            Camera::editor(
+                viewport,
+                self.camera_mode,
+                f64::from(rig_mix),
+                pose,
+                track.camera_widen,
+                tilt,
+            )
+        } else {
+            Camera::new(
+                viewport,
+                self.camera_mode,
+                f64::from(rig_mix),
+                pose,
+                track.camera_widen,
+                tilt,
+            )
+        };
+        let pick_note = frame_time.is_none();
         let ray = pointer.and_then(|point| camera.ray_at(point));
         let track_hit = ray.and_then(|ray| track::hit(ray, track));
 
@@ -325,12 +496,24 @@ impl Playfield {
         let mut track_time = None;
         let mut wall_hit = None;
         self.vertices.clear();
+        let redlines: &[RedlineCue] = if preview.is_some() {
+            &self.scene.redlines
+        } else {
+            &[]
+        };
         let spectrum = preview.as_ref().and(frame_time).and(self.spectrum.as_ref());
         let after_surface = if spectrum.is_some() {
-            track::draw_surface(&mut self.vertices, viewport, self.side, track);
+            track::draw_surface(
+                &mut self.vertices,
+                viewport,
+                self.side,
+                rig,
+                track,
+                redlines,
+            );
             track::draw_expanded_surface(&mut self.vertices, self.side, track);
             let after_surface = self.vertices.len();
-            track::draw_guides(&mut self.vertices, track, &self.track_beats);
+            track::draw_guides(&mut self.vertices, rig, track, &self.track_beats);
             track::draw_expanded_dividers(&mut self.vertices, track);
             after_surface
         } else {
@@ -338,13 +521,16 @@ impl Playfield {
                 &mut self.vertices,
                 viewport,
                 self.side,
+                rig,
                 track,
+                redlines,
                 &self.track_beats,
             );
             0
         };
+        let mut static_traces = None;
         if let Some(preview) = preview {
-            self.long_flashes.begin_sample(frame_time.is_some());
+            self.long_flashes.begin_sample(preview.time, frame_time);
             self.beat_lines.clear();
             let scroll = preview.timeline.scroll(preview.group);
             scroll.beat_lines(
@@ -386,50 +572,127 @@ impl Playfield {
                 track::draw_cursor(&mut self.vertices, track, cursor);
             }
             if spectrum.is_some() {
-                track::draw_sky_input(&mut self.vertices, viewport, track);
+                track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
             }
-            self.judgment_effects.draw_lane_flashes(
-                &mut self.vertices,
-                &preview,
-                &self.scene,
-                frame_time,
-            );
+            let default_hold_opacity = match rig {
+                CameraRig::Native => 220.0 / 255.0,
+                CameraRig::ArcadePlus => 1.0,
+            };
             ground::draw_notes(
                 &mut self.vertices,
                 &mut self.ground_foreground,
                 &preview,
                 ground::GroundStyle {
                     side: self.side,
-                    camera: self.camera_mode,
-                    hold_opacity: self.note_skin.hold_opacity.unwrap_or(1.0),
+                    camera: camera_mode,
+                    rig,
+                    hold_opacity: self.note_skin.hold_opacity.unwrap_or(default_hold_opacity),
                 },
                 &self.scene,
                 &mut self.long_flashes,
+                &mut self.note_scratch,
             );
+            let render = preview.timeline.render_index();
+            let data = &render.static_traces;
+            let mut gpu_time = i32::try_from(preview.time.0).ok().filter(|_| {
+                rig == CameraRig::Native
+                    && preview.draft.is_none()
+                    && preview.selected.is_empty()
+                    && (!pick_note || pointer.is_none())
+                    && !data.traces.is_empty()
+                    && data.traces.len().max(render.groups.len()) <= self.trace_capacity
+                    && self
+                        .note_scratch
+                        .offsets
+                        .iter()
+                        .all(|offset| offset.abs() <= f64::from(f32::MAX))
+            });
             self.arcs.clear();
             arcs::draw_notes(
                 &mut self.arcs,
                 &preview,
-                (self.side, &self.note_skin),
+                (
+                    self.side,
+                    &self.note_skin,
+                    rig,
+                    if gpu_time.is_some() {
+                        arcs::TracePath::Gpu
+                    } else {
+                        arcs::TracePath::Cpu
+                    },
+                ),
                 &self.scene,
                 &camera,
                 &mut self.long_flashes,
+                &mut self.note_scratch,
             );
-            self.arcs.compose(&camera, &mut self.vertices, |vertices| {
+            if gpu_time.is_some() && !self.arcs.trace_splits(data, &mut self.trace_splits) {
+                gpu_time = None;
+                arcs::draw_notes(
+                    &mut self.arcs,
+                    &preview,
+                    (
+                        self.side,
+                        &self.note_skin,
+                        rig,
+                        arcs::TracePath::RestoreFuture,
+                    ),
+                    &self.scene,
+                    &camera,
+                    &mut self.long_flashes,
+                    &mut self.note_scratch,
+                );
+            }
+            let layers = self.arcs.compose(&camera, &mut self.vertices, |vertices| {
                 if spectrum.is_none() && !self.hide_track_cursor {
                     track::draw_cursor(vertices, track, cursor);
                 }
             });
+            if let Some(now_ms) = gpu_time {
+                self.trace_groups.clear();
+                self.trace_groups
+                    .extend(render.groups.iter().map(|group| StaticTraceGroupState {
+                        now_offset: arcade_playback::split_offset(
+                            self.note_scratch.offsets[group.scroll_slot],
+                        ),
+                        hidden: u32::from(
+                            group.id.is_some_and(|id| self.scene.is_group_hidden(id)),
+                        ),
+                        _pad: 0,
+                    }));
+                for split in &mut self.trace_splits {
+                    split.vertex += layers.body_start;
+                }
+                static_traces = Some(StaticTraceFrame {
+                    data,
+                    groups: &self.trace_groups,
+                    now_ms,
+                    side: self.side,
+                    void_color: self.note_skin.void.unwrap_or(arcs::DEFAULT_VOID_COLOR),
+                    layers,
+                    arc_body_splits: &self.trace_splits,
+                });
+            }
             if spectrum.is_none() {
-                track::draw_sky_input(&mut self.vertices, viewport, track);
+                track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
             }
             self.judgment_effects.draw(
                 &mut self.vertices,
-                &camera,
+                effects::EffectContext {
+                    camera: &camera,
+                    // Keep particle lifetimes, anchors and sampling stable as the
+                    // editor viewport changes camera, including mid-effect reversals.
+                    rig: if self.editor_view {
+                        CameraRig::Native
+                    } else {
+                        rig
+                    },
+                    particle: self.note_skin.particle,
+                },
                 &preview,
                 &self.scene,
                 frame_time,
-                self.note_skin.particle,
+                &self.note_scratch.offsets,
             );
             if !preview.selected.is_empty() {
                 for vertex in &mut self.vertices {
@@ -466,15 +729,17 @@ impl Playfield {
             if !self.hide_track_cursor {
                 track::draw_cursor(&mut self.vertices, track, cursor);
             }
-            track::draw_sky_input(&mut self.vertices, viewport, track);
+            track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
         }
         if self.show_cover {
             track::draw_cover(&mut self.vertices, viewport);
         }
         PlayfieldFrame {
             viewport,
+            side: self.side,
             view_projection: camera.view_projection(),
             vertices: &self.vertices,
+            static_traces,
             spectrum: spectrum.map(|layer| TrackSpectrum {
                 data: &layer.data,
                 generation: layer.generation,
@@ -488,7 +753,9 @@ impl Playfield {
             }),
             track_hit,
             track_time,
-            note_hit: ray.and_then(|ray| picking::nearest(ray, &self.vertices)),
+            note_hit: ray
+                .filter(|_| pick_note)
+                .and_then(|ray| picking::nearest(ray, &self.vertices)),
             wall_hit,
         }
     }

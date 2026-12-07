@@ -105,10 +105,18 @@ fn write_scene(action: &SceneAction, timing: i32) -> Result<String, EncodeError>
     match action {
         SceneAction::TrackHide => output.push_str("trackhide"),
         SceneAction::TrackShow => output.push_str("trackshow"),
-        SceneAction::TrackDisplay { duration, value } => {
+        SceneAction::TrackDisplay { duration, value }
+        | SceneAction::Redline { duration, value }
+        | SceneAction::ArcahvDistort { duration, value }
+        | SceneAction::ArcahvDebris { duration, value } => {
             let duration = decimal(*duration, "scene control duration")?;
-            write!(output, "trackdisplay,{duration},{value}")
-                .expect("writing to a String cannot fail");
+            let name = match action {
+                SceneAction::Redline { .. } => "redline",
+                SceneAction::ArcahvDistort { .. } => "arcahvdistort",
+                SceneAction::ArcahvDebris { .. } => "arcahvdebris",
+                _ => "trackdisplay",
+            };
+            write!(output, "{name},{duration},{value}").expect("writing to a String cannot fail");
         }
         SceneAction::HideGroup { enabled } => {
             write!(output, "hidegroup,0.00,{}", u8::from(*enabled))

@@ -1161,6 +1161,16 @@ fn parse_arctap_times(value: &Value) -> LuaResult<Vec<ChartTimeMs>> {
 }
 
 fn parse_scene_action(kind: &str, float_arg: Option<f32>, int_arg: Option<i32>) -> SceneAction {
+    if let (Some(duration), Some(value)) = (float_arg, int_arg)
+        && duration >= 0.0
+    {
+        match kind {
+            "redline" => return SceneAction::Redline { duration, value },
+            "arcahvdistort" => return SceneAction::ArcahvDistort { duration, value },
+            "arcahvdebris" => return SceneAction::ArcahvDebris { duration, value },
+            _ => {}
+        }
+    }
     match kind {
         "trackhide" => SceneAction::TrackHide,
         "trackshow" => SceneAction::TrackShow,

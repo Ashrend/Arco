@@ -2,14 +2,17 @@ struct Camera { transform: mat4x4<f32>, viewport: vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
 @group(1) @binding(0)
-var skin: texture_2d<f32>;
+var skin_textures: binding_array<texture_2d<f32>, 45>;
 @group(1) @binding(1)
-var skin_sampler: sampler;
+var skin_sampler_clamp: sampler;
+@group(1) @binding(2)
+var skin_sampler_repeat: sampler;
 
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    @interpolate(flat) @location(2) tex_info: u32,
 }
 
 @vertex
@@ -19,6 +22,7 @@ fn vertex_main(
     @location(2) uv: vec2<f32>,
     // kind, signed distance from the guide centre, smallest half-width in physical pixels.
     @location(3) guide: vec3<f32>,
+    @location(4) tex_info: u32,
 ) -> FragmentInput {
     let point = vec4<f32>(position, 1.0);
     var clip = select(camera.transform * point, point, guide.x == 1.);
@@ -48,12 +52,21 @@ fn vertex_main(
             clip = vec4<f32>(clip.xy + normal * extra * clip.w / half_view, clip.zw);
         }
     }
-    return FragmentInput(clip, color, uv);
+    return FragmentInput(clip, color, uv, tex_info);
+}
+
+fn sample_skin(input: FragmentInput) -> vec4<f32> {
+    let slot = input.tex_info & 0xffffu;
+    // Skin textures use one mip level and identical min/mag filters.
+    if (input.tex_info & 0x10000u) != 0u {
+        return textureSampleLevel(skin_textures[slot], skin_sampler_repeat, input.uv, 0.0);
+    }
+    return textureSampleLevel(skin_textures[slot], skin_sampler_clamp, input.uv, 0.0);
 }
 
 @fragment
 fn fragment_main(input: FragmentInput) -> @location(0) vec4<f32> {
-    let color = textureSample(skin, skin_sampler, input.uv) * input.color;
+    let color = sample_skin(input) * input.color;
     if color.a < 0.004 {
         discard;
     }
@@ -61,15 +74,23 @@ fn fragment_main(input: FragmentInput) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fragment_tap_effect(input: FragmentInput) -> @location(0) vec4<f32> {
+    let color = sample_skin(input) * input.color;
+    if color.a < 0.004 {
+        discard;
+    }
+    return vec4<f32>(color.rgb * color.a, color.a);
+}
+
+@fragment
 fn fragment_long_effect(input: FragmentInput) -> @location(0) vec4<f32> {
-    let texel = textureSample(skin, skin_sampler, input.uv);
-    let color = texel * input.color;
-    return vec4<f32>(color.rgb * texel.a, color.a);
+    let color = sample_skin(input) * input.color;
+    return vec4<f32>(color.rgb * color.a, color.a);
 }
 
 @fragment
 fn fragment_mask(input: FragmentInput) -> @location(0) f32 {
-    if textureSample(skin, skin_sampler, input.uv).a * input.color.a <= 0.1 {
+    if sample_skin(input).a * input.color.a <= 0.1 {
         discard;
     }
     return 1.0;

@@ -1,57 +1,81 @@
-use std::io;
+use std::{
+    hash::{Hash, Hasher},
+    io,
+    num::NonZeroU32,
+    ops::Range,
+};
 
-use arcade_presentation::playfield::{GuideAxis, PlayfieldFrame, Texture, Vertex};
+use arcade_presentation::playfield::{GuideAxis, PlayfieldFrame, SkinSide, Texture, Vertex};
+use rustc_hash::FxHasher;
 use wgpu as gpu;
 
-use super::{selection::SelectionPass, skin::Skin, spectrum::SpectrumPass};
+use super::{
+    RING_SLOTS,
+    selection::SelectionPass,
+    skin::{Skin, TEXTURE_COUNT, texture_info},
+    spectrum::SpectrumPass,
+    trace_gpu::{HEAD_DRAW, TraceGpu},
+};
 
 pub const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 
-type GpuVertex = [f32; 12];
-const VERTEX_ATTRIBUTES: [gpu::VertexAttribute; 4] =
-    gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3];
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct GpuVertex {
+    attributes: [f32; 12],
+    tex_info: u32,
+}
+const VERTEX_ATTRIBUTES: [gpu::VertexAttribute; 5] = gpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2, 3 => Float32x3, 4 => Uint32];
 
 pub struct PlayfieldPass {
     pipeline: gpu::RenderPipeline,
     depth_write_pipeline: gpu::RenderPipeline,
     additive_pipeline: gpu::RenderPipeline,
     tap_effect_pipeline: gpu::RenderPipeline,
+    tap_effect_conflict_pipeline: gpu::RenderPipeline,
+    popup_pipeline: gpu::RenderPipeline,
     long_effect_pipeline: gpu::RenderPipeline,
     camera_group: gpu::BindGroup,
     camera_buffer: gpu::Buffer,
-    vertex_buffer: gpu::Buffer,
+    vertex_buffers: [gpu::Buffer; RING_SLOTS],
+    index_buffers: [gpu::Buffer; RING_SLOTS],
+    slot: usize,
     staging: Vec<GpuVertex>,
-    /// Geometry and camera the GPU buffers currently hold, so an unchanged scene is not sent
-    /// again.
-    sent: Vec<Vertex>,
+    indices: Vec<u32>,
+    geometry_fingerprint: Option<(usize, u64)>,
+    has_selection: bool,
+    last_draw_calls: usize,
     camera: [[f32; 4]; 5],
     skin: Skin,
     skin_layout: gpu::BindGroupLayout,
     selection: SelectionPass,
     mask_pipeline: gpu::RenderPipeline,
     spectrum: SpectrumPass,
+    traces: Option<TraceGpu>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawMode {
     Transparent,
     DepthWrite,
     Additive,
     TapEffect,
+    TapEffectConflict,
+    Popup,
     LongEffect,
     SelectionMask,
 }
 
 impl DrawMode {
-    fn for_texture(texture: Texture) -> Self {
+    fn for_texture(texture: Texture, side: SkinSide) -> Self {
         match texture {
             Texture::ArcTap(_) | Texture::SfxArcTap(..) => Self::DepthWrite,
-            Texture::LaneHit | Texture::ApproachArrow => Self::Additive,
-            Texture::ParticleNote
-            | Texture::ParticleSfxTap
-            | Texture::HitPure
-            | Texture::HitFar
-            | Texture::HitLost => Self::TapEffect,
+            Texture::ApproachArrow => Self::Additive,
+            Texture::ParticleNote | Texture::ParticleSfxTap => match side {
+                SkinSide::Conflict => Self::TapEffectConflict,
+                SkinSide::Light => Self::TapEffect,
+            },
+            Texture::HitPure | Texture::HitFar | Texture::HitLost => Self::Popup,
             Texture::ParticleArc => Self::LongEffect,
             _ => Self::Transparent,
         }
@@ -60,7 +84,21 @@ impl DrawMode {
     fn blend(self) -> Option<gpu::BlendState> {
         match self {
             Self::SelectionMask => None,
-            // Additive glow (SrcAlpha + One) for lane hit flashes, approach arrows, and long VFX.
+            // Affdata `ArcTapNoteEffectComponent.SetConflictBlend(true)`:
+            // `_SrcFactor = DstAlpha (7)`, `_DstFactor = OneMinusSrcAlpha (10)` (Unity BlendMode).
+            Self::TapEffectConflict => Some(gpu::BlendState {
+                color: gpu::BlendComponent {
+                    src_factor: gpu::BlendFactor::DstAlpha,
+                    dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: gpu::BlendOperation::Add,
+                },
+                alpha: gpu::BlendComponent {
+                    src_factor: gpu::BlendFactor::DstAlpha,
+                    dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: gpu::BlendOperation::Add,
+                },
+            }),
+            // Additive glow (SrcAlpha + One) for approach arrows and long VFX.
             Self::Additive | Self::LongEffect => Some(gpu::BlendState {
                 color: gpu::BlendComponent {
                     src_factor: gpu::BlendFactor::SrcAlpha,
@@ -99,17 +137,25 @@ impl PlayfieldPass {
         let skin_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("Playfield skin layout"),
             entries: &[
-                binding(
-                    0,
-                    gpu::ShaderStages::FRAGMENT,
-                    gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
+                gpu::BindGroupLayoutEntry {
+                    count: NonZeroU32::new(TEXTURE_COUNT),
+                    ..binding(
+                        0,
+                        gpu::ShaderStages::FRAGMENT,
+                        gpu::BindingType::Texture {
+                            sample_type: gpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: gpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    )
+                },
                 binding(
                     1,
+                    gpu::ShaderStages::FRAGMENT,
+                    gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                ),
+                binding(
+                    2,
                     gpu::ShaderStages::FRAGMENT,
                     gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                 ),
@@ -134,6 +180,15 @@ impl PlayfieldPass {
             create_pipeline(device, &layout, &shader, color_format, DrawMode::Additive);
         let tap_effect_pipeline =
             create_pipeline(device, &layout, &shader, color_format, DrawMode::TapEffect);
+        let tap_effect_conflict_pipeline = create_pipeline(
+            device,
+            &layout,
+            &shader,
+            color_format,
+            DrawMode::TapEffectConflict,
+        );
+        let popup_pipeline =
+            create_pipeline(device, &layout, &shader, color_format, DrawMode::Popup);
         let long_effect_pipeline =
             create_pipeline(device, &layout, &shader, color_format, DrawMode::LongEffect);
         let mask_pipeline = create_pipeline(
@@ -157,24 +212,45 @@ impl PlayfieldPass {
                 resource: camera_buffer.as_entire_binding(),
             }],
         });
+        let traces = TraceGpu::new(device, &camera_layout, &skin_layout, color_format);
         let skin = Skin::load(device, queue, &skin_layout)?;
         Ok(Self {
             pipeline,
             depth_write_pipeline,
             additive_pipeline,
             tap_effect_pipeline,
+            tap_effect_conflict_pipeline,
+            popup_pipeline,
             long_effect_pipeline,
             camera_group,
             camera_buffer,
-            vertex_buffer: create_vertex_buffer(device, (64 * size_of::<GpuVertex>()) as u64),
+            vertex_buffers: std::array::from_fn(|_| {
+                mesh_buffer(
+                    device,
+                    64 * size_of::<GpuVertex>() as u64,
+                    gpu::BufferUsages::VERTEX,
+                )
+            }),
+            index_buffers: std::array::from_fn(|_| {
+                mesh_buffer(
+                    device,
+                    64 * size_of::<u32>() as u64,
+                    gpu::BufferUsages::INDEX,
+                )
+            }),
+            slot: RING_SLOTS - 1,
             staging: Vec::new(),
-            sent: Vec::new(),
+            indices: Vec::new(),
+            geometry_fingerprint: None,
+            has_selection: false,
+            last_draw_calls: 0,
             camera: [[0.; 4]; 5],
             skin,
             skin_layout,
             selection: SelectionPass::new(device, color_format),
             mask_pipeline,
             spectrum: SpectrumPass::new(device, queue, color_format, &camera_layout),
+            traces,
         })
     }
 
@@ -199,6 +275,7 @@ impl PlayfieldPass {
     }
 
     /// Draw the staged geometry into the target.
+    #[cfg(test)]
     pub fn encode(
         &mut self,
         device: &gpu::Device,
@@ -209,6 +286,22 @@ impl PlayfieldPass {
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("Playfield encoder"),
         });
+        self.encode_into(&mut encoder, device, target, depth, frame);
+        encoder.finish()
+    }
+
+    pub(super) fn encode_into(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        device: &gpu::Device,
+        target: &gpu::TextureView,
+        depth: &gpu::TextureView,
+        frame: &PlayfieldFrame<'_>,
+    ) {
+        self.last_draw_calls = 0;
+        if let Some(traces) = &frame.static_traces {
+            self.traces.as_ref().unwrap().compute(encoder, traces);
+        }
         {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Playfield 3D pass"),
@@ -236,7 +329,7 @@ impl PlayfieldPass {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
+            self.bind_geometry(&mut pass);
             let backdrop_count = frame
                 .vertices
                 .iter()
@@ -250,71 +343,137 @@ impl PlayfieldPass {
             let (backdrop, scene) = frame.vertices.split_at(backdrop_count);
             if !backdrop.is_empty() {
                 set_viewport(&mut pass, frame.viewport.backdrop());
-                self.draw_geometry(&mut pass, backdrop, 0, false);
+                self.last_draw_calls +=
+                    self.draw_geometry(&mut pass, backdrop, 0, frame.side, false);
             }
             set_viewport(&mut pass, frame.viewport);
             if let Some(layer) = &frame.spectrum {
                 let (surface, foreground) = scene.split_at(layer.after_surface - backdrop_count);
-                self.draw_geometry(&mut pass, surface, backdrop_count as u32, false);
+                self.last_draw_calls += self.draw_geometry(
+                    &mut pass,
+                    surface,
+                    backdrop_count as u32,
+                    frame.side,
+                    false,
+                );
                 self.spectrum.draw(&mut pass, &self.camera_group);
-                pass.set_pipeline(&self.pipeline);
-                self.draw_geometry(&mut pass, foreground, layer.after_surface as u32, false);
+                self.bind_geometry(&mut pass);
+                self.last_draw_calls +=
+                    self.draw_foreground(&mut pass, foreground, layer.after_surface, frame);
             } else {
-                self.draw_geometry(&mut pass, scene, backdrop_count as u32, false);
+                self.last_draw_calls +=
+                    self.draw_foreground(&mut pass, scene, backdrop_count, frame);
             }
         }
-        if frame.vertices.iter().any(|vertex| vertex.selected) {
+        if self.has_selection {
             self.selection.resize(device, target.texture().size());
             {
-                let mut mask = self.selection.begin_mask(&mut encoder);
-                mask.set_pipeline(&self.mask_pipeline);
+                let mut mask = self.selection.begin_mask(encoder);
+                self.bind_geometry(&mut mask);
                 set_viewport(&mut mask, frame.viewport);
-                self.draw_geometry(&mut mask, frame.vertices, 0, true);
+                self.last_draw_calls +=
+                    self.draw_geometry(&mut mask, frame.vertices, 0, frame.side, true);
             }
-            self.selection.compose(&mut encoder, target, frame.viewport);
+            self.selection.compose(encoder, target, frame.viewport);
         }
-        encoder.finish()
+    }
+
+    fn draw_foreground(
+        &self,
+        pass: &mut gpu::RenderPass<'_>,
+        vertices: &[Vertex],
+        start: usize,
+        frame: &PlayfieldFrame<'_>,
+    ) -> usize {
+        let Some(traces) = frame.static_traces else {
+            return self.draw_geometry(pass, vertices, start as u32, frame.side, false);
+        };
+        let gpu = self.traces.as_ref().unwrap();
+        let mut cursor = start;
+        let mut calls = 0;
+        let mut draw_until = |pass: &mut gpu::RenderPass<'_>, vertex, slot| {
+            calls += self.draw_geometry(
+                pass,
+                &frame.vertices[cursor..vertex],
+                cursor as u32,
+                frame.side,
+                false,
+            );
+            gpu.draw(pass, slot);
+            calls += 1;
+            cursor = vertex;
+        };
+        draw_until(pass, traces.layers.shadow, 0);
+        for (bucket, split) in traces.arc_body_splits.iter().enumerate() {
+            draw_until(pass, split.vertex, 1 + bucket);
+        }
+        draw_until(
+            pass,
+            traces.layers.body_end,
+            1 + traces.arc_body_splits.len(),
+        );
+        draw_until(pass, traces.layers.head, HEAD_DRAW);
+        calls
+            + self.draw_geometry(
+                pass,
+                &frame.vertices[cursor..],
+                cursor as u32,
+                frame.side,
+                false,
+            )
+    }
+
+    fn bind_geometry(&self, pass: &mut gpu::RenderPass<'_>) {
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(1, &self.skin.binding, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffers[self.slot].slice(..));
+        pass.set_index_buffer(
+            self.index_buffers[self.slot].slice(..),
+            gpu::IndexFormat::Uint32,
+        );
     }
 
     fn draw_geometry(
         &self,
         pass: &mut gpu::RenderPass<'_>,
         vertices: &[Vertex],
-        mut start: u32,
+        start: u32,
+        side: SkinSide,
         only_selected: bool,
-    ) {
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        let mut mode = if only_selected {
-            DrawMode::SelectionMask
-        } else {
-            DrawMode::Transparent
-        };
-        for batch in vertices
-            .chunk_by(|a, b| a.texture == b.texture && (!only_selected || a.selected == b.selected))
-        {
-            let end = start + batch.len() as u32;
-            if !only_selected || batch[0].selected {
-                let texture = batch[0].texture;
-                if !only_selected {
-                    let next = DrawMode::for_texture(texture);
-                    if next != mode {
-                        pass.set_pipeline(match next {
-                            DrawMode::Transparent => &self.pipeline,
-                            DrawMode::DepthWrite => &self.depth_write_pipeline,
-                            DrawMode::Additive => &self.additive_pipeline,
-                            DrawMode::TapEffect => &self.tap_effect_pipeline,
-                            DrawMode::LongEffect => &self.long_effect_pipeline,
-                            DrawMode::SelectionMask => &self.mask_pipeline,
-                        });
-                        mode = next;
-                    }
-                }
-                pass.set_bind_group(1, self.skin.binding(texture), &[]);
-                pass.draw(start..end, 0..1);
+    ) -> usize {
+        let mut draw_calls = 0;
+        let mut current_mode = None;
+        for (mode, range) in draw_batches(vertices, start, side, only_selected) {
+            if current_mode != Some(mode) {
+                pass.set_pipeline(match mode {
+                    DrawMode::Transparent => &self.pipeline,
+                    DrawMode::DepthWrite => &self.depth_write_pipeline,
+                    DrawMode::Additive => &self.additive_pipeline,
+                    DrawMode::TapEffect => &self.tap_effect_pipeline,
+                    DrawMode::TapEffectConflict => &self.tap_effect_conflict_pipeline,
+                    DrawMode::Popup => &self.popup_pipeline,
+                    DrawMode::LongEffect => &self.long_effect_pipeline,
+                    DrawMode::SelectionMask => &self.mask_pipeline,
+                });
+                current_mode = Some(mode);
             }
-            start = end;
+            pass.draw_indexed(range, 0, 0..1);
+            draw_calls += 1;
         }
+        draw_calls
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_draw_calls(&self) -> usize {
+        self.last_draw_calls
+    }
+
+    #[cfg(test)]
+    pub(super) fn staged_mesh_size(&self) -> (usize, usize) {
+        (
+            self.staging.len(),
+            self.staging.len() * size_of::<GpuVertex>() + self.indices.len() * size_of::<u32>(),
+        )
     }
 
     /// Upload the geometry and camera when they changed; returns whether the GPU inputs moved.
@@ -324,50 +483,68 @@ impl PlayfieldPass {
         queue: &gpu::Queue,
         frame: &PlayfieldFrame<'_>,
     ) -> bool {
-        let mut changed = false;
-        if frame.vertices != self.sent.as_slice() {
-            self.staging.clear();
-            self.staging.extend(frame.vertices.iter().map(|vertex| {
-                let [x, y, z] = vertex.position;
-                let [red, green, blue, alpha] = vertex.color;
-                let [u, v] = vertex.uv;
-                let kind = if vertex.screen_space {
-                    1.
-                } else {
-                    match vertex.guide.axis {
-                        GuideAxis::None => 0.,
-                        GuideAxis::Lane => 2.,
-                        GuideAxis::Beat => 3.,
-                        GuideAxis::WallLane => 4.,
-                        GuideAxis::WallBeat => 5.,
-                    }
-                };
-                [
-                    x,
-                    y,
-                    z,
-                    red,
-                    green,
-                    blue,
-                    alpha,
-                    u,
-                    v,
-                    kind,
-                    vertex.guide.offset,
-                    vertex.guide.minimum,
-                ]
-            }));
-            let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
-            if vertices.len() as u64 > self.vertex_buffer.size() {
-                self.vertex_buffer =
-                    create_vertex_buffer(device, vertices.len().next_power_of_two() as u64);
+        let mut hash = FxHasher::default();
+        frame.side.hash(&mut hash);
+        frame
+            .spectrum
+            .as_ref()
+            .map(|layer| layer.after_surface)
+            .hash(&mut hash);
+        self.staging.clear();
+        self.indices.clear();
+        self.has_selection = false;
+        self.indices.reserve(frame.vertices.len());
+        let mut pack = |vertex: &Vertex| {
+            vertex.selected.hash(&mut hash);
+            self.has_selection |= vertex.selected;
+            pack_vertex(vertex)
+        };
+        let mut remaining = frame.vertices;
+        while let [a, b, c, next @ ..] = remaining {
+            let first = self.staging.len() as u32;
+            if let [d, e, f, rest @ ..] = next
+                && a == d
+                && c == e
+            {
+                // Match the diagonal, winding and primitive order of Material::quad.
+                self.staging.extend([a, b, c, f].map(&mut pack));
+                self.indices
+                    .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+                remaining = rest;
+            } else {
+                self.staging.extend([a, b, c].map(&mut pack));
+                self.indices.extend([first, first + 1, first + 2]);
+                remaining = next;
             }
-            if !vertices.is_empty() {
-                queue.write_buffer(&self.vertex_buffer, 0, vertices);
-            }
-            self.sent.clear();
-            self.sent.extend_from_slice(frame.vertices);
-            changed = true;
+        }
+        // Keep the original offsets even for a directly constructed incomplete triangle.
+        for vertex in remaining {
+            self.indices.push(self.staging.len() as u32);
+            self.staging.push(pack(vertex));
+        }
+        let vertices: &[u8] = bytemuck::cast_slice(&self.staging);
+        let indices: &[u8] = bytemuck::cast_slice(&self.indices);
+        hash.write(vertices);
+        hash.write(indices);
+        let fingerprint = (frame.vertices.len(), hash.finish());
+        let mut changed = self.geometry_fingerprint != Some(fingerprint);
+        if changed {
+            self.slot = (self.slot + 1) % RING_SLOTS;
+            upload_mesh(
+                device,
+                queue,
+                &mut self.vertex_buffers[self.slot],
+                vertices,
+                gpu::BufferUsages::VERTEX,
+            );
+            upload_mesh(
+                device,
+                queue,
+                &mut self.index_buffers[self.slot],
+                indices,
+                gpu::BufferUsages::INDEX,
+            );
+            self.geometry_fingerprint = Some(fingerprint);
         }
         let [width, height] = frame.viewport.size();
         let [x, y, z, w] = frame.view_projection;
@@ -377,7 +554,82 @@ impl PlayfieldPass {
             self.camera = camera;
             changed = true;
         }
+        if let Some(gpu) = &mut self.traces {
+            changed |= gpu.stage(device, queue, frame.static_traces.as_ref());
+        }
         self.spectrum.stage(device, queue, frame.spectrum.as_ref()) || changed
+    }
+}
+
+fn pack_vertex(vertex: &Vertex) -> GpuVertex {
+    let [x, y, z] = vertex.position;
+    let [red, green, blue, alpha] = vertex.color;
+    let [u, v] = vertex.uv;
+    let kind = if vertex.screen_space {
+        1.
+    } else {
+        match vertex.guide.axis {
+            GuideAxis::None => 0.,
+            GuideAxis::Lane => 2.,
+            GuideAxis::Beat => 3.,
+            GuideAxis::WallLane => 4.,
+            GuideAxis::WallBeat => 5.,
+        }
+    };
+    GpuVertex {
+        attributes: [
+            x,
+            y,
+            z,
+            red,
+            green,
+            blue,
+            alpha,
+            u,
+            v,
+            kind,
+            vertex.guide.offset,
+            vertex.guide.minimum,
+        ],
+        tex_info: texture_info(vertex.texture),
+    }
+}
+
+fn draw_batches(
+    vertices: &[Vertex],
+    mut start: u32,
+    side: SkinSide,
+    only_selected: bool,
+) -> impl Iterator<Item = (DrawMode, Range<u32>)> {
+    let mode = move |vertex: &Vertex| {
+        if only_selected {
+            vertex.selected.then_some(DrawMode::SelectionMask)
+        } else {
+            Some(DrawMode::for_texture(vertex.texture, side))
+        }
+    };
+    vertices
+        .chunk_by(move |a, b| mode(a) == mode(b))
+        .filter_map(move |batch| {
+            let end = start + batch.len() as u32;
+            let range = start..end;
+            start = end;
+            mode(&batch[0]).map(|mode| (mode, range))
+        })
+}
+
+fn upload_mesh(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    buffer: &mut gpu::Buffer,
+    bytes: &[u8],
+    usage: gpu::BufferUsages,
+) {
+    if bytes.len() as u64 > buffer.size() {
+        *buffer = mesh_buffer(device, bytes.len().next_power_of_two() as u64, usage);
+    }
+    if !bytes.is_empty() {
+        queue.write_buffer(buffer, 0, bytes);
     }
 }
 
@@ -415,7 +667,10 @@ fn create_pipeline(
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(mode == DrawMode::DepthWrite),
             depth_compare: Some(match mode {
-                DrawMode::TapEffect | DrawMode::LongEffect => gpu::CompareFunction::Always,
+                DrawMode::TapEffect
+                | DrawMode::TapEffectConflict
+                | DrawMode::Popup
+                | DrawMode::LongEffect => gpu::CompareFunction::Always,
                 _ => gpu::CompareFunction::LessEqual,
             }),
             stencil: Default::default(),
@@ -426,6 +681,7 @@ fn create_pipeline(
             module: shader,
             entry_point: Some(match mode {
                 DrawMode::SelectionMask => "fragment_mask",
+                DrawMode::TapEffect | DrawMode::TapEffectConflict => "fragment_tap_effect",
                 DrawMode::LongEffect => "fragment_long_effect",
                 _ => "fragment_main",
             }),
@@ -454,11 +710,57 @@ fn binding(
     }
 }
 
-fn create_vertex_buffer(device: &gpu::Device, size: u64) -> gpu::Buffer {
+fn mesh_buffer(device: &gpu::Device, size: u64, usage: gpu::BufferUsages) -> gpu::Buffer {
     device.create_buffer(&gpu::BufferDescriptor {
-        label: Some("Playfield vertices"),
+        label: Some("Playfield mesh"),
         size,
-        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        usage: usage | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_merge_textures_and_keep_mode_and_selection_boundaries() {
+        let triangle = |texture, selected| {
+            [Vertex {
+                position: [0.0; 3],
+                color: [1.0; 4],
+                uv: [0.0; 2],
+                texture,
+                screen_space: false,
+                guide: Default::default(),
+                note: None,
+                selected,
+            }; 3]
+        };
+        let side = SkinSide::Light;
+        let vertices = [
+            triangle(Texture::Track(side), true),
+            triangle(Texture::ArcBody(false), true),
+            triangle(Texture::Hold(side, false), false),
+            triangle(Texture::ArcTap(side), true),
+            triangle(Texture::SfxArcTap(side, true), true),
+            triangle(Texture::Tap(side), true),
+        ]
+        .concat();
+        assert_eq!(
+            draw_batches(&vertices, 12, side, false).collect::<Vec<_>>(),
+            [
+                (DrawMode::Transparent, 12..21),
+                (DrawMode::DepthWrite, 21..27),
+                (DrawMode::Transparent, 27..30),
+            ]
+        );
+        assert_eq!(
+            draw_batches(&vertices, 12, side, true).collect::<Vec<_>>(),
+            [
+                (DrawMode::SelectionMask, 12..18),
+                (DrawMode::SelectionMask, 21..30)
+            ]
+        );
+    }
 }

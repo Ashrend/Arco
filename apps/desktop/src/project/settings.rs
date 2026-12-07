@@ -105,6 +105,7 @@ pub struct Preferences {
     pub sharpen: bool,
     pub mica: bool,
     pub ui_motion: bool,
+    pub performance_monitor: bool,
     pub agreed_user_agreement_version: u32,
     pub screen_resolution: String,
     pub fullscreen: bool,
@@ -147,6 +148,7 @@ impl Default for Preferences {
             sharpen: false,
             mica: false,
             ui_motion: true,
+            performance_monitor: false,
             agreed_user_agreement_version: 0,
             screen_resolution: "1280x720".into(),
             fullscreen: false,
@@ -217,6 +219,12 @@ impl Preferences {
         if settings.mcp_port < 1024 {
             settings.mcp_port = Self::default().mcp_port;
         }
+        settings.skin_folder = settings
+            .skin_folder
+            .map(|path| dunce::simplified(&path).to_path_buf());
+        settings.external_background = settings
+            .external_background
+            .map(|path| dunce::simplified(&path).to_path_buf());
         Ok(settings)
     }
 

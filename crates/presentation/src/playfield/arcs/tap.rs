@@ -16,8 +16,10 @@ const SFX_OBJ: &str = include_str!(concat!(
 pub(super) struct Appearance {
     pub hit: Option<NoteHit>,
     pub side: SkinSide,
+    pub rig: super::super::CameraRig,
     pub position: [f32; 3],
     pub width: f32,
+    pub shadow_depth_scale: f32,
     pub alpha: f32,
     pub sfx: bool,
     pub designant: Option<[f32; 4]>,
@@ -26,18 +28,37 @@ pub(super) struct Appearance {
 
 pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&SfxMesh>) {
     let [x, _, z] = spec.position;
-    let shadow_alpha = spec.alpha * (70.0 / 240.0);
+    // Affdata `ArcSkinManager.GetArcTapShadowTint`: black (alpha 100/255) on Light,
+    // white (alpha 70/255) on Conflict.
+    // ArcNoteRenderer submits the shadow tint independently of model alpha.
+    let shadow_alpha = match spec.rig {
+        super::super::CameraRig::Native => 1.0,
+        super::super::CameraRig::ArcadePlus => spec.alpha,
+    };
+    let shadow_z = z - if spec.rig == super::super::CameraRig::Native {
+        0.6 * (spec.shadow_depth_scale - 1.0)
+    } else {
+        0.0
+    };
+    let shadow_color = match spec.side {
+        SkinSide::Light => [0.0, 0.0, 0.0, shadow_alpha * (100.0 / 255.0)],
+        SkinSide::Conflict => [1.0, 1.0, 1.0, shadow_alpha * (70.0 / 255.0)],
+    };
     vertices.object([x, 0.028, z], |vertices| {
         Material {
-            // ArcTap.prefab supplies the default shadow tint. ArcArcTap.Alpha applies the fade.
-            color: [0.49, 0.49, 0.49, shadow_alpha],
+            color: shadow_color,
             ..Material::sprite(if spec.sfx {
                 Texture::SfxArcTapShadow
             } else {
                 Texture::ArcTapShadow
             })
         }
-        .floor(vertices, strip(x, 2.125 * spec.width), strip(z, 0.6), 0.06);
+        .floor(
+            vertices,
+            strip(x, 2.125 * spec.width),
+            strip(shadow_z, 0.6 * spec.shadow_depth_scale),
+            0.06,
+        );
     });
     vertices.object(spec.position, |vertices| {
         if spec.sfx {
@@ -61,7 +82,12 @@ pub(super) fn fall_direction(attributes: Option<&TimingGroupAttributes>) -> [f32
 
 fn draw_box(vertices: &mut Vec<Vertex>, spec: &Appearance) {
     let [x, y, z] = spec.position;
-    let x = strip(x, 2.125 * spec.width);
+    // Affdata `ArcArcTap.NormalArcTapScale = (-4.4625, 0.6, -1.2)`.
+    let half_w = match spec.rig {
+        super::super::CameraRig::Native => 4.4625 * 0.5 * spec.width,
+        super::super::CameraRig::ArcadePlus => 2.125 * spec.width,
+    };
+    let x = strip(x, half_w);
     // The prefab scales a centered Unity cube, whose origin is Model.localPosition.
     let y = strip(y, 0.3);
     let z = strip(z, 0.6);

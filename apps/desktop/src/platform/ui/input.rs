@@ -196,13 +196,22 @@ impl ViewportWindow {
         layout: &arcade_presentation::ui::Layout,
         frame: &arcade_presentation::ui::Frame,
     ) -> Option<[f64; 2]> {
+        self.editor_background_pointer(layout, frame)
+            .filter(|pointer| layout.permits_playfield(layout.logical_point(*pointer)))
+    }
+
+    pub(in crate::platform) fn editor_background_pointer(
+        &self,
+        layout: &arcade_presentation::ui::Layout,
+        frame: &arcade_presentation::ui::Frame,
+    ) -> Option<[f64; 2]> {
         let pointer = self.pointer?;
         let point = layout.logical_point(pointer);
         (layout.player == 0.
             && self.chart.document.is_some()
             && !self.is_player_mode()
-            && frame.hit(point).is_none()
-            && layout.permits_playfield(point))
+            && layout.bounds.contains(point)
+            && frame.hit(point).is_none())
         .then_some(pointer)
     }
 
@@ -234,7 +243,14 @@ impl ViewportWindow {
             return true;
         }
         if pressed {
-            let action = hit.and_then(|hit| hit.action);
+            let clear_selection = hit.is_some_and(|hit| hit.editor_chrome)
+                && !self.is_player_mode()
+                && self.ui.panel.is_none_or(|panel| panel == Panel::Properties)
+                && self.ui.menu.is_none()
+                && self.ui.dropdown.is_none()
+                && !self.selection_modifiers().multiple
+                && !self.chart.editor.has_operation()
+                && !self.chart.editor.selection().is_empty();
             if self
                 .ui
                 .focus
@@ -251,6 +267,10 @@ impl ViewportWindow {
                 .filter(|hit| hit.action.is_some_and(is_slider))
                 .map(|hit| hit.rect);
             self.drag_ui_slider();
+            if clear_selection {
+                self.chart.editor.set_selection([]);
+                self.dismiss_empty_properties();
+            }
             return hit.is_some();
         }
         let Some(action) = self.ui.pressed.take() else {
@@ -323,8 +343,9 @@ impl ViewportWindow {
             }
             Some(Action::Seek) => {
                 let (start, end) = self.chart.seek_bar_range();
-                self.chart
-                    .seek(start + (f64::from(fraction) * (end - start) as f64).round() as i64);
+                self.chart.seek_scrub(
+                    start + (f64::from(fraction) * (end - start) as f64).round() as i64,
+                );
             }
             Some(Action::Flow) => {
                 let velocity = 30 + (fraction * 165.).round() as u32;
@@ -360,7 +381,9 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_pointer_released(&mut self) {
-        self.ui.slider = None;
+        if self.ui.slider.take().is_some() && self.ui.pressed == Some(Action::Seek) {
+            self.chart.finish_scrub();
+        }
         if matches!(
             self.ui.pressed,
             Some(
@@ -435,7 +458,7 @@ impl ViewportWindow {
         self.window.request_redraw();
     }
 
-    pub(in crate::platform) fn touch_has_slider(&self) -> bool {
+    pub(in crate::platform) fn ui_has_slider(&self) -> bool {
         self.ui.slider.is_some()
     }
 
@@ -593,6 +616,13 @@ impl ViewportWindow {
         if key == KeyCode::Escape
             && (self.ui.panel.is_some() || self.ui.menu.is_some() || self.ui.dropdown.is_some())
         {
+            if self.ui.panel == Some(Panel::Properties)
+                && self.ui.menu.is_none()
+                && self.ui.dropdown.is_none()
+                && !self.chart.editor.selection().is_empty()
+            {
+                return false;
+            }
             if self.ui.rebind.take().is_none() && self.ui.dropdown.take().is_none() {
                 if self.ui.menu.is_some() {
                     self.close_marking_menu();

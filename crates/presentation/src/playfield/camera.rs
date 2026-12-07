@@ -1,12 +1,6 @@
 const NEAR: f64 = 0.01;
 const FAR: f64 = 10_000.0;
 
-/// Arcaea 7.0.260c native rig uses near 1 / far 10000 in its own world units, which are
-/// 100x the editor's. The secondary camera stops at 9000, but it only draws the
-/// background and effects, so one rig-wide far plane is enough here.
-const NATIVE_NEAR: f64 = 0.01;
-const NATIVE_FAR: f64 = 100.0;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     origin: [u32; 2],
@@ -51,24 +45,24 @@ impl CameraRig {
         }
     }
 
-    /// The rig whose sway model applies at a given blend, split at the midpoint so the
-    /// easing never runs both models at once.
+    /// Discrete track and note style at a given blend.
     pub fn of_mix(mix: f32) -> Self {
-        if mix >= 0.5 { Self::Native } else { Self::ArcadePlus }
+        if mix >= 0.5 {
+            Self::Native
+        } else {
+            Self::ArcadePlus
+        }
     }
 }
 
-/// `FUN_015c1378(a, b)`: `k = clamp(H - 720, 0, 240) / 240`, result `a + (b - a) * k`.
-///
-/// Arcaea adapts the rig to tall screens by widening the field of view and pulling the
-/// camera in, which keeps the design aspect of 1487x720 framed horizontally.
-fn screen_blend(height: f64, low: f64, high: f64) -> f64 {
-    let t = if height > 720.0 {
-        (height - 720.0).min(240.0)
-    } else {
-        0.0
-    };
-    (high - low) * (t / 240.0) + low
+/// `ArcCameraManager.DesignResolution`: scales the viewport to fit a 1280×720 design box,
+/// matching Affdata and official Arcaea so 16:9 screens (720p/900p/1080p/1440p) all keep
+/// `design_height = 720` (`aspect_blend = 0`) while 4:3 tablets blend smoothly to `960` (`1.0`).
+fn design_resolution_for(size: [u32; 2]) -> [f64; 2] {
+    let width = f64::from(size[0]).max(1.0);
+    let height = f64::from(size[1]).max(1.0);
+    let scale = (width / 1280.0).min(height / 720.0);
+    [width / scale, height / scale]
 }
 
 impl Viewport {
@@ -114,6 +108,14 @@ impl Viewport {
         self.aspect() - 16.0 / 9.0 > -1.0 / 9.0
     }
 
+    pub(super) fn design_resolution(self) -> [f64; 2] {
+        design_resolution_for(self.size)
+    }
+
+    pub(super) fn aspect_blend(self) -> f64 {
+        ((self.design_resolution()[1] - 720.0) / 240.0).clamp(0.0, 1.0)
+    }
+
     fn normalized_point(self, point: [f64; 2]) -> Option<[f64; 2]> {
         let x = (point[0] - f64::from(self.origin[0])) / f64::from(self.size[0]);
         let y = (point[1] - f64::from(self.origin[1])) / f64::from(self.size[1]);
@@ -144,7 +146,8 @@ pub(super) struct Camera {
     half_height: f64,
     near: f64,
     far: f64,
-    orthographic: bool,
+    projection_offset: f64,
+    perspective: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -157,7 +160,6 @@ pub(super) struct Ray {
 pub(super) struct CameraTilt {
     pub amount: f64,
     last_frame: Option<Instant>,
-    native_steps: f64,
 }
 
 impl CameraTilt {
@@ -165,9 +167,10 @@ impl CameraTilt {
         &mut self,
         now: Instant,
         mode: CameraMode,
-        rig: CameraRig,
+        rig_mix: f64,
         is_reset: bool,
-        judgment_x: f32,
+        widen: f32,
+        [left_extent, right_extent]: [f32; 2],
     ) {
         let elapsed = self.last_frame.replace(now).map_or(0.0, |previous| {
             now.saturating_duration_since(previous)
@@ -179,45 +182,36 @@ impl CameraTilt {
         }
         if !is_reset {
             self.amount = 0.0;
-            self.native_steps = 0.0;
             return;
         }
-        match rig {
-            CameraRig::ArcadePlus => {
-                let target = f64::from((judgment_x / 4.25).clamp(-1.0, 1.0)) * 0.05;
-                let delta = target - self.amount;
-                if delta.abs() < 0.001 {
-                    self.amount = target;
-                } else {
-                    let speed = if target.abs() <= 0.001 { 2.4 } else { 4.8 };
-                    self.amount += speed * delta * elapsed;
-                }
-            }
-            CameraRig::Native => {
-                // FUN_00a12fc8: `sway += factor * (range * 0.05 - sway)`, one step per
-                // rendered frame. `DAT_00697870` is 0.04 while the arcs move and 0.02
-                // while they rest. Sub-step at 60 Hz so the editor reproduces the
-                // same curve at any refresh rate.
-                let range = f64::from((judgment_x / 4.25).clamp(-1.0, 1.0));
-                let target = range * 0.05;
-                let factor = if range == 0.0 { 0.02 } else { 0.04 };
-                self.native_steps = (self.native_steps + elapsed * 60.0).min(8.0);
-                while self.native_steps >= 1.0 {
-                    self.native_steps -= 1.0;
-                    self.amount += factor * (target - self.amount);
-                }
-                if (target - self.amount).abs() < 1.0e-4 {
-                    self.amount = target;
-                }
-            }
-        }
+        // Affdata `ArcadeAlphaAppearance.TiltTarget` & `StepTilt`:
+        // Tracks left/right arc extents independently and scales by `1 + 0.5 * enwiden`.
+        let enwiden_scale = 1.0 + f64::from(widen) * 0.5;
+        let extent_delta = f64::from(right_extent - left_extent);
+        let target = (extent_delta / enwiden_scale / 4.25).clamp(-1.0, 1.0) * 0.05;
+        let delta = target - self.amount;
+        // Blend the response on one tilt state so reversing the camera transition
+        // keeps the current bank. Affdata uses the signed target for its response.
+        let upstream_speed = if target.abs() <= 0.001 { 2.4 } else { 4.8 };
+        let upstream_step = if delta.abs() < 0.001 {
+            1.0
+        } else {
+            upstream_speed * elapsed
+        };
+        let native_factor = if target > 0.0001 { 0.04 } else { 0.02 };
+        let native_step = if delta.abs() <= 0.0001 {
+            1.0
+        } else {
+            native_factor * (elapsed / 0.004_166_667)
+        };
+        self.amount += delta * (upstream_step + (native_step - upstream_step) * rig_mix);
     }
 }
 
 impl Camera {
     pub fn transparent_distance(&self, center: [f32; 3]) -> f64 {
         let offset = std::array::from_fn(|axis| f64::from(center[axis]) - self.eye[axis]);
-        if self.orthographic {
+        if self.perspective == 0.0 {
             dot(offset, self.forward)
         } else {
             dot(offset, offset)
@@ -232,18 +226,84 @@ impl Camera {
         widen: f32,
         tilt: f64,
     ) -> Self {
-        let widen = f64::from(widen);
         if mode != CameraMode::Gameplay {
             return Self::orthographic(viewport, mode, pose);
         }
-        let upstream = Self::upstream_params(viewport, pose, widen, tilt);
+        Self::perspective(viewport, rig_mix, pose, widen, tilt, false)
+    }
+
+    pub fn editor(
+        viewport: Viewport,
+        mode: CameraMode,
+        rig_mix: f64,
+        pose: CameraFrame,
+        widen: f32,
+        tilt: f64,
+    ) -> Self {
+        if mode == CameraMode::Gameplay || rig_mix >= 1.0 {
+            return Self::perspective(viewport, rig_mix, pose, widen, tilt, true);
+        }
+        let mut camera = Self::orthographic(viewport, mode, pose);
+        if rig_mix <= 0.0 {
+            return camera;
+        }
+        let native = Self::assemble(
+            viewport,
+            Self::gameplay_params(
+                viewport,
+                pose,
+                f64::from(widen),
+                tilt,
+                viewport.aspect_blend(),
+            ),
+        );
+        // Normalize the perspective lens at track depth before blending it with the flat view.
+        const TRACK_DEPTH: f64 = 25.0;
+        let blend = |a: f64, b: f64| a + (b - a) * rig_mix;
+        let blend_vector =
+            |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|axis| blend(a[axis], b[axis]));
+        camera.eye = blend_vector(camera.eye, native.eye);
+        camera.forward = unit(blend_vector(camera.forward, native.forward));
+        camera.right = unit(cross(camera.forward, blend_vector(camera.up, native.up)));
+        camera.up = cross(camera.right, camera.forward);
+        camera.half_height = blend(camera.half_height, native.half_height * TRACK_DEPTH);
+        camera.half_width = blend(camera.half_width, native.half_width * TRACK_DEPTH);
+        camera.projection_offset = 1.0 - rig_mix;
+        camera.perspective = rig_mix / TRACK_DEPTH;
+        camera
+    }
+
+    fn perspective(
+        viewport: Viewport,
+        rig_mix: f64,
+        pose: CameraFrame,
+        widen: f32,
+        tilt: f64,
+        editor_view: bool,
+    ) -> Self {
+        let widen = f64::from(widen);
+        let native = || Self::gameplay_params(viewport, pose, widen, tilt, viewport.aspect_blend());
+        if rig_mix >= 1.0 {
+            return Self::assemble(viewport, native());
+        }
+        // Subtle editor-mode offset from 16:9 gameplay (54.5° FOV / eye_z = 8.70) so
+        // editing gains extra margin and slightly steeper track readability without fisheye.
+        const EDITOR_ASPECT_BLEND: f64 = 0.30;
+        let upstream = if editor_view {
+            Self::gameplay_params(
+                viewport,
+                pose,
+                widen,
+                tilt,
+                viewport.aspect_blend().max(EDITOR_ASPECT_BLEND),
+            )
+        } else {
+            Self::upstream_params(viewport, pose, widen, tilt)
+        };
         if rig_mix <= 0.0 {
             return Self::assemble(viewport, upstream);
         }
-        let native = Self::native_params(viewport, widen, tilt);
-        if rig_mix >= 1.0 {
-            return Self::assemble(viewport, native);
-        }
+        let native = native();
         // Blend the two rigs across the editor/fullscreen transition. Interpolating the
         // pose and the projection separately keeps both endpoints exact and keeps every
         // intermediate frame a valid perspective rig.
@@ -262,12 +322,7 @@ impl Camera {
     }
 
     /// Arcade-Plus v0.6.11 `ArcCameraManager.ResetCamera` and `UpdateCameraTilt`.
-    fn upstream_params(
-        viewport: Viewport,
-        pose: CameraFrame,
-        widen: f64,
-        tilt: f64,
-    ) -> RigParams {
+    fn upstream_params(viewport: Viewport, pose: CameraFrame, widen: f64, tilt: f64) -> RigParams {
         let (eye_z, field_of_view): (f64, f64) = if viewport.is_wide() {
             (9.0, 50.0)
         } else {
@@ -282,11 +337,7 @@ impl Camera {
         if pose.is_reset {
             RigParams {
                 eye,
-                target: [
-                    0.0,
-                    -5.5 + widen * 4.5,
-                    -20.0 + z_widen,
-                ],
+                target: [0.0, -5.5 + widen * 4.5, -20.0 + z_widen],
                 // Unity uses an up vector of [tilt, 1 - tilt, 0]. The editor reflects X.
                 up: [-tilt, 1.0 - tilt, 0.0],
                 half_height,
@@ -309,44 +360,57 @@ impl Camera {
         }
     }
 
-    /// Arcaea 7.0.260c `CameraController::init` (`FUN_00a70f60`) plus the per-frame
-    /// updates `FUN_00a12fc8` (sway) and `FUN_00dcc188` (zoom).
+    /// Affdata `ArcCameraManager` / Arcaea smooth aspect-blended gameplay rig.
     ///
-    /// The native world unit is 100x the editor's, so every literal below is the
-    /// verified native constant divided by 100.
-    fn native_params(viewport: Viewport, widen: f64, sway: f64) -> RigParams {
-        let height = f64::from(viewport.size[1]);
-        let field_of_view = screen_blend(height, 50.0, 65.0);
-        let aspect_base = screen_blend(height, 720.0, 960.0);
-        let cam_z = screen_blend(height, 900.0, 800.0);
-        // `aspect = W / aspectBase`, not `W / H`. On a 16:9 screen this holds the
-        // design aspect of 1487x720 (2.0653) near 2.0 instead of collapsing to 1.778.
-        let aspect = f64::from(viewport.size[0]) / aspect_base;
-
-        let base_pos = [0.0, 9.0, cam_z / 100.0];
-        let base_target = [0.0, -5.5, -20.0];
-        // FUN_00dcc188: `pos = basePos * factor`, `target = basePos * (factor - 1) +
-        // baseTarget`. Both sides move together, so the view axis is preserved and the
-        // rig dollies instead of translating. `zoom > 1.0` is what enables the arc
-        // tracking compensation, so `enwidencamera` maps onto a zoom above 1.
-        let factor = 1.0 + 0.5 * widen;
+    /// Blends FOV (50°..65°), camera Z (9..8) and `enwidencamera` Z offset (4.5..4.0) from
+    /// the design-space height (`720..960`), keeping 16:9 displays at 50° / Z=9 regardless of
+    /// physical pixel resolution and preserving scripted AFF `camera()` poses.
+    fn gameplay_params(
+        viewport: Viewport,
+        pose: CameraFrame,
+        widen: f64,
+        sway: f64,
+        blend: f64,
+    ) -> RigParams {
+        let field_of_view = 50.0 + (65.0 - 50.0) * blend;
+        let eye_z = 9.0 + (8.0 - 9.0) * blend;
+        let z_widen = (4.5 + (4.0 - 4.5) * blend) * widen;
+        let [x, y, z] = pose.translation;
+        let [rx, ry, rz] = pose.rotation;
+        let eye = [-x, 9.0 + widen * 4.5 + y, eye_z + z_widen + z];
         let half_height = (field_of_view.to_radians() * 0.5).tan();
-        RigParams {
-            eye: base_pos.map(|component| component * factor),
-            target: std::array::from_fn(|axis| {
-                base_pos[axis] * (factor - 1.0) + base_target[axis]
-            }),
-            // FUN_00a12fc8: `up = (-sway, 1 - sway, 0)`.
-            up: [-sway, 1.0 - sway, 0.0],
-            half_height,
-            half_width: half_height * aspect,
-            near: NATIVE_NEAR,
-            far: NATIVE_FAR,
+        let half_width = half_height * f64::from(viewport.size[0]) / f64::from(viewport.size[1]);
+        if pose.is_reset {
+            RigParams {
+                eye,
+                target: [0.0, -5.5 + widen * 4.5, -20.0 + z_widen],
+                up: [-sway, 1.0 - sway, 0.0],
+                half_height,
+                half_width,
+                near: NEAR,
+                far: FAR,
+            }
+        } else {
+            // AFF rotations are offsets from ResetRotation, which faces down
+            // the track. A zero scripted rotation must preserve that direction.
+            let pitch = (14.5 / (20.0 + eye_z)).atan().to_degrees();
+            let [_right, up, forward] = basis([pitch + rx, 180.0 + ry, rz]);
+            RigParams {
+                eye,
+                target: std::array::from_fn(|axis| eye[axis] + forward[axis]),
+                up,
+                half_height,
+                half_width,
+                near: NEAR,
+                far: FAR,
+            }
         }
     }
 
     fn assemble(viewport: Viewport, params: RigParams) -> Self {
-        let forward = unit(std::array::from_fn(|axis| params.target[axis] - params.eye[axis]));
+        let forward = unit(std::array::from_fn(|axis| {
+            params.target[axis] - params.eye[axis]
+        }));
         let right = unit(cross(forward, params.up));
         let up = cross(right, forward);
         Self {
@@ -359,7 +423,8 @@ impl Camera {
             half_height: params.half_height,
             near: params.near,
             far: params.far,
-            orthographic: false,
+            projection_offset: 0.0,
+            perspective: 1.0,
         }
     }
 
@@ -381,13 +446,18 @@ impl Camera {
             half_height: size,
             near: NEAR,
             far: FAR,
-            orthographic: true,
+            projection_offset: 1.0,
+            perspective: 0.0,
         }
+    }
+
+    fn clip_w(&self, depth: f64) -> f64 {
+        self.projection_offset + self.perspective * depth
     }
 
     pub fn view_projection(&self) -> [[f32; 4]; 4] {
         let depth_bias = -dot(self.forward, self.eye);
-        let depth_scale = if self.orthographic { 1.0 } else { self.far } / (self.far - self.near);
+        let depth_scale = self.clip_w(self.far) / (self.far - self.near);
         let rows = [
             row(
                 self.right,
@@ -396,11 +466,12 @@ impl Camera {
             ),
             row(self.up, -dot(self.up, self.eye), self.half_height.recip()),
             row(self.forward, depth_bias - self.near, depth_scale),
-            if self.orthographic {
-                [0.0, 0.0, 0.0, 1.0]
-            } else {
-                row(self.forward, depth_bias, 1.0)
-            },
+            [
+                self.forward[0] * self.perspective,
+                self.forward[1] * self.perspective,
+                self.forward[2] * self.perspective,
+                self.clip_w(depth_bias),
+            ],
         ];
         std::array::from_fn(|column| std::array::from_fn(|row| rows[row][column] as f32))
     }
@@ -410,22 +481,16 @@ impl Camera {
         let offset: [f64; 3] = std::array::from_fn(|axis| {
             self.right[axis] * x * self.half_width + self.up[axis] * y * self.half_height
         });
-        if self.orthographic {
-            Some(Ray {
-                origin: std::array::from_fn(|axis| {
-                    self.eye[axis] + self.near * self.forward[axis] + offset[axis]
-                }),
-                direction: self.forward,
-            })
-        } else {
-            let direction = std::array::from_fn(|axis| self.forward[axis] + offset[axis]);
-            Some(Ray {
-                origin: std::array::from_fn(|axis| {
-                    self.eye[axis] + self.near * direction[axis]
-                }),
-                direction: unit(direction),
-            })
-        }
+        let direction =
+            std::array::from_fn(|axis| self.forward[axis] + self.perspective * offset[axis]);
+        Some(Ray {
+            origin: std::array::from_fn(|axis| {
+                self.eye[axis]
+                    + self.near * self.forward[axis]
+                    + self.clip_w(self.near) * offset[axis]
+            }),
+            direction: unit(direction),
+        })
     }
 
     pub fn billboard(&self, center: [f32; 3], half_size: f32) -> [[f32; 3]; 4] {
@@ -444,22 +509,51 @@ impl Camera {
         // Intersect the camera-to-note ray with it to keep the screen anchor unchanged.
         let direction = std::array::from_fn(|axis| f64::from(anchor[axis]) - self.eye[axis]);
         let depth = dot(self.forward, direction);
-        if depth <= 0.0 {
+        let w = self.clip_w(depth);
+        if w <= 0.0 {
             return anchor;
         }
-        std::array::from_fn(|axis| (self.eye[axis] + direction[axis] * (12.07477 / depth)) as f32)
+        let scale = self.clip_w(12.07477) / w;
+        std::array::from_fn(|axis| {
+            let lateral = direction[axis] - depth * self.forward[axis];
+            (self.eye[axis] + 12.07477 * self.forward[axis] + lateral * scale) as f32
+        })
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Affdata `ArcTapNoteEffectComponent` / `ArcLongNoteEffect` frustum scale on `EffectPlane`:
+    /// `(frustum_height / 40) * min(aspect / (16/9), 1)`.
+    pub fn effect_scale(&self) -> f32 {
+        let frustum_height = 2.0 * self.clip_w(12.07477) * self.half_height;
+        let aspect_scale = (self.viewport.aspect() / (16.0 / 9.0)).min(1.0);
+        (frustum_height as f32 / 40.0) * aspect_scale
+    }
+
+    /// Projects a world-space point into normalized device coordinates `[-1, 1]²`.
+    pub fn world_to_ndc(&self, position: [f32; 3]) -> Option<[f32; 2]> {
+        let offset = std::array::from_fn(|axis| f64::from(position[axis]) - self.eye[axis]);
+        let x = dot(offset, self.right);
+        let y = dot(offset, self.up);
+        let w = self.clip_w(dot(offset, self.forward));
+        (w > 1.0e-4).then(|| {
+            [
+                (x / (w * self.half_width)) as f32,
+                (y / (w * self.half_height)) as f32,
+            ]
+        })
     }
 
     /// Unity's view-aligned LineRenderer extrudes across the view at the line's center.
     pub fn line_ribbon(&self, from: [f32; 3], to: [f32; 3], half_width: f32) -> [[f32; 3]; 4] {
         let along = std::array::from_fn(|axis| f64::from(to[axis] - from[axis]));
-        let view = if self.orthographic {
-            self.forward
-        } else {
-            std::array::from_fn(|axis| {
-                (f64::from(from[axis]) + f64::from(to[axis])) * 0.5 - self.eye[axis]
-            })
-        };
+        let view = std::array::from_fn(|axis| {
+            let center = (f64::from(from[axis]) + f64::from(to[axis])) * 0.5;
+            self.perspective * (center - self.eye[axis])
+                + self.projection_offset * self.forward[axis]
+        });
         let side = cross(along, view);
         let offset = if dot(side, side) > 1.0e-16 {
             unit(side)
@@ -517,3 +611,100 @@ fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
 }
 use arcade_playback::CameraFrame;
 use std::time::Instant;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orthographic_editor_views_blend_to_native_and_keep_projection_aligned_with_rays() {
+        let size = [1280, 720];
+        let viewport = Viewport::new([0, 0], size).unwrap();
+        let pose = CameraFrame::default();
+        let native = Camera::new(viewport, CameraMode::Gameplay, 1.0, pose, 0.0, 0.0);
+        let point = [0.0, 0.0, -15.0];
+        for mode in [CameraMode::Overhead, CameraMode::Side] {
+            let editor = Camera::new(viewport, mode, 0.0, pose, 0.0, 0.0);
+            let from = Camera::editor(viewport, mode, 0.0, pose, 0.0, 0.0);
+            let to = Camera::editor(viewport, mode, 1.0, pose, 0.0, 0.0);
+            assert_eq!(from.view_projection(), editor.view_projection());
+            assert_eq!(to.view_projection(), native.view_projection());
+
+            let mut previous = from.world_to_ndc(point).unwrap();
+            for step in 1..=100 {
+                let camera =
+                    Camera::editor(viewport, mode, f64::from(step) / 100.0, pose, 0.0, 0.0);
+                let ndc = camera.world_to_ndc(point).unwrap();
+                assert!(
+                    ndc.into_iter()
+                        .zip(previous)
+                        .all(|(a, b)| (a - b).abs() < 0.06)
+                );
+                previous = ndc;
+                let screen = [
+                    f64::from(1.0 + ndc[0]) * f64::from(size[0]) * 0.5,
+                    f64::from(1.0 - ndc[1]) * f64::from(size[1]) * 0.5,
+                ];
+                let ray = camera.ray_at(screen).unwrap();
+                let offset = std::array::from_fn(|axis| f64::from(point[axis]) - ray.origin[axis]);
+                assert!(
+                    cross(ray.direction, offset)
+                        .iter()
+                        .all(|value| value.abs() < 1e-5)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_zero_scripted_rotation_preserves_reset_projection() {
+        for size in [[1280, 720], [1024, 768], [1600, 900]] {
+            let viewport = Viewport::new([0, 0], size).unwrap();
+            let reset = Camera::new(
+                viewport,
+                CameraMode::Gameplay,
+                1.0,
+                CameraFrame::default(),
+                0.0,
+                0.0,
+            );
+            let scripted = Camera::new(
+                viewport,
+                CameraMode::Gameplay,
+                1.0,
+                CameraFrame {
+                    is_reset: false,
+                    ..CameraFrame::default()
+                },
+                0.0,
+                0.0,
+            );
+            for point in [[0.0, 0.0, 0.0], [-4.25, 5.5, -30.0]] {
+                let expected = reset.world_to_ndc(point).unwrap();
+                let actual = scripted.world_to_ndc(point).unwrap();
+                assert!((expected[0] - actual[0]).abs() < 1e-6);
+                assert!((expected[1] - actual[1]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn native_tilt_uses_signed_response_rate() {
+        let now = Instant::now();
+        for (extent, expected) in [([0.0, 4.25], 0.008), ([4.25, 0.0], -0.004)] {
+            let mut tilt = CameraTilt {
+                last_frame: Some(now),
+                ..Default::default()
+            };
+            tilt.update(
+                now + std::time::Duration::from_secs_f64(1.0 / 60.0),
+                CameraMode::Gameplay,
+                1.0,
+                true,
+                0.0,
+                extent,
+            );
+            assert!((tilt.amount - expected).abs() < 1e-8);
+        }
+    }
+}

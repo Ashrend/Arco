@@ -61,6 +61,31 @@ impl ScrollMap {
         self.offset(to) - self.offset(from)
     }
 
+    /// Integrated scroll offset in world units at a chart time.
+    pub fn offset_at(&self, time: ChartTimeMs) -> f64 {
+        self.offset(time)
+    }
+
+    /// Integrated offset and velocity (world units per second) at a chart time.
+    pub fn offset_and_velocity_at(&self, time: ChartTimeMs) -> (f64, f64) {
+        self.points
+            .get(self.index_at(time).unwrap_or_default())
+            .map_or((0.0, 0.0), |point| {
+                (
+                    point.offset + delta(time, point.time) * point.rate,
+                    point.rate * 1000.0,
+                )
+            })
+    }
+
+    /// Scroll velocity in world units per second at `time`.
+    pub fn velocity_at(&self, time: ChartTimeMs) -> f64 {
+        let index = self.index_at(time).unwrap_or_default();
+        self.points
+            .get(index)
+            .map_or(0.0, |point| point.rate * 1000.0)
+    }
+
     /// Track texture phase at the current BPM. The reference's UpdateTrackSpeed
     /// advances with frame elapsed time even when chart playback is slowed.
     pub fn advance_track_phase(&self, phase: f32, now: ChartTimeMs, elapsed_seconds: f64) -> f32 {
@@ -109,7 +134,7 @@ impl ScrollMap {
         (rate > 0.0).then(|| ChartTimeMs(time.0.saturating_add((distance / rate).ceil() as i64)))
     }
 
-    pub(crate) fn bpm_at(&self, time: ChartTimeMs) -> f64 {
+    pub fn bpm_at(&self, time: ChartTimeMs) -> f64 {
         let index = self
             .points
             .partition_point(|point| point.time <= time)
@@ -180,50 +205,64 @@ impl ScrollMap {
         forward: bool,
     ) -> Option<ChartTimeMs> {
         let first = *self.points.first()?;
-        let candidate = |point: Point, start: ChartTimeMs, stop: ChartTimeMs| {
-            if start >= stop {
-                return None;
-            }
-            let beat = 60_000.0 / point.bpm.abs();
-            let period = match step {
-                Step::Subdivision(density) => beat / f64::from(density.max(f32::MIN_POSITIVE)),
-                Step::Beat => beat,
-                Step::Measure => beat * point.beats_per_line,
-            };
-            let period = if !period.is_finite() || period < 1.0 {
-                delta(stop, start)
-            } else {
-                period
-            };
-            let limit = if forward {
-                delta(time, point.time) + 0.500_001
-            } else {
-                delta(time, point.time) - 0.500_001
-            };
-            let index = if forward {
-                (limit.max(delta(start, point.time)) / period).ceil()
-            } else {
-                (limit.min(delta(stop, point.time) - 1.0) / period).floor()
-            };
-            let tick = ChartTimeMs((point.time.0 as f64 + index * period).round_ties_even() as i64);
-            (start <= tick && tick < stop && if forward { tick > time } else { tick < time })
-                .then_some(tick)
+        let before =
+            || Self::grid_candidate(first, ChartTimeMs(0), first.time, time, step, forward);
+        let candidate = |i: usize| {
+            let point = self.points[i];
+            let stop = self.points.get(i + 1).map_or(end, |next| next.time);
+            Self::grid_candidate(point, point.time, stop, time, step, forward)
         };
-        let before = candidate(first, ChartTimeMs(0), first.time);
-        let choices = self
-            .points
-            .iter()
-            .enumerate()
-            .filter_map(|(i, point)| {
-                let stop = self.points.get(i + 1).map_or(end, |next| next.time);
-                candidate(*point, point.time, stop)
-            })
-            .chain(before);
+        let index = self.index_at(time);
+        // Candidates are constrained to disjoint, ordered half-open segments.
+        // Once a segment yields a tick, every unvisited segment is farther away.
         if forward {
-            choices.min()
+            index
+                .is_none()
+                .then(before)
+                .flatten()
+                .or_else(|| (index.unwrap_or_default()..self.points.len()).find_map(candidate))
         } else {
-            choices.max()
+            index
+                .and_then(|i| (0..=i).rev().find_map(candidate))
+                .or_else(before)
         }
+    }
+
+    fn grid_candidate(
+        point: Point,
+        start: ChartTimeMs,
+        stop: ChartTimeMs,
+        time: ChartTimeMs,
+        step: Step,
+        forward: bool,
+    ) -> Option<ChartTimeMs> {
+        if start >= stop {
+            return None;
+        }
+        let beat = 60_000.0 / point.bpm.abs();
+        let period = match step {
+            Step::Subdivision(density) => beat / f64::from(density.max(f32::MIN_POSITIVE)),
+            Step::Beat => beat,
+            Step::Measure => beat * point.beats_per_line,
+        };
+        let period = if !period.is_finite() || period < 1.0 {
+            delta(stop, start)
+        } else {
+            period
+        };
+        let limit = if forward {
+            delta(time, point.time) + 0.500_001
+        } else {
+            delta(time, point.time) - 0.500_001
+        };
+        let index = if forward {
+            (limit.max(delta(start, point.time)) / period).ceil()
+        } else {
+            (limit.min(delta(stop, point.time) - 1.0) / period).floor()
+        };
+        let tick = ChartTimeMs((point.time.0 as f64 + index * period).round_ties_even() as i64);
+        (start <= tick && tick < stop && if forward { tick > time } else { tick < time })
+            .then_some(tick)
     }
 
     /// The editing grid evaluates each tick with the reference editor's Single arithmetic.
@@ -560,4 +599,81 @@ fn importance(index: i64, density: f32) -> u8 {
 
 fn delta(later: ChartTimeMs, earlier: ChartTimeMs) -> f64 {
     (i128::from(later.0) - i128::from(earlier.0)) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_grid_matches_the_full_scan_across_timing_boundaries() {
+        for first_time in [-500, 513] {
+            let points = (0..14_765)
+                .map(|i| {
+                    let bpm = [123.5, -240., 0., 4_000_000., -0.001, 90.][i % 6];
+                    Point {
+                        time: ChartTimeMs(first_time + (i / 2) as i64 * 137),
+                        bpm,
+                        beats_per_line: [4., 3.5, 0., -1., 0.5][i % 5],
+                        offset: 0.,
+                        rate: bpm,
+                    }
+                })
+                .collect();
+            let map = ScrollMap { points };
+            let first = map.points[0];
+            let last = map.points.last().unwrap().time.0;
+            let query_times = [
+                -1000,
+                -1,
+                0,
+                1,
+                first_time - 1,
+                first_time,
+                first_time + 1,
+                last,
+                last + 99,
+            ]
+            .into_iter()
+            .chain(map.points.iter().step_by(101).flat_map(|point| {
+                [
+                    point.time.0 - 1,
+                    point.time.0,
+                    point.time.0 + 1,
+                    point.time.0 + 67,
+                ]
+            }));
+            for time in query_times.map(ChartTimeMs) {
+                let end = ChartTimeMs(last + 100);
+                for step in [Step::Beat, Step::Measure, Step::Subdivision(3.5)] {
+                    for forward in [true, false] {
+                        let all = map
+                            .points
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, &point)| {
+                                let stop = map.points.get(i + 1).map_or(end, |next| next.time);
+                                ScrollMap::grid_candidate(
+                                    point, point.time, stop, time, step, forward,
+                                )
+                            })
+                            .chain(ScrollMap::grid_candidate(
+                                first,
+                                ChartTimeMs(0),
+                                first.time,
+                                time,
+                                step,
+                                forward,
+                            ));
+                        let expected = if forward { all.min() } else { all.max() };
+                        assert_eq!(
+                            map.adjacent_grid_time(time, end, step, forward),
+                            expected,
+                            "query {time:?}, forward={forward}",
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

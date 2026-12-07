@@ -2,6 +2,9 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    thread::{self, JoinHandle},
+    time::SystemTime,
 };
 
 use arcade_aff::{DecodedChart, SortMode};
@@ -26,7 +29,7 @@ impl SnapshotKind {
 
 impl Document {
     pub fn save_bytes(&mut self, bytes: Vec<u8>) -> ProjectResult<()> {
-        write_checked(&self.path, &bytes, || {
+        self.original_stamp = write_checked(&self.path, &bytes, || {
             if read_chart(&self.path)? != self.original {
                 return Err(io::Error::other("磁盘上的谱面已修改"));
             }
@@ -41,13 +44,6 @@ impl Document {
         Ok(())
     }
 
-    pub fn autosave(&self, chart: &arcade_chart::Chart, sort: SortMode) -> ProjectResult<()> {
-        if let Some(project) = &self.project {
-            project.write_snapshot(SnapshotKind::Autosave, &arcade_aff::encode(chart, sort)?)?;
-        }
-        Ok(())
-    }
-
     pub fn reload(&self) -> ProjectResult<(Self, DecodedChart)> {
         if let Some(project) = &self.project {
             self.switch(project.difficulty)
@@ -56,7 +52,10 @@ impl Document {
         }
     }
 
-    pub fn disk_update(&self) -> io::Result<Option<Vec<u8>>> {
+    fn disk_update(&self, stamp: Option<DiskStamp>) -> io::Result<Option<Vec<u8>>> {
+        if stamp.is_some() && stamp == self.original_stamp {
+            return Ok(None);
+        }
         match read_chart(&self.path) {
             Ok(bytes) if bytes == self.original => Ok(None),
             Ok(bytes) => Ok(Some(bytes)),
@@ -123,33 +122,89 @@ impl Project {
         Ok(paths)
     }
 
+    pub(crate) fn start_autosave(
+        &self,
+        chart: &arcade_chart::Chart,
+        sort: SortMode,
+        revision: u64,
+    ) -> io::Result<AutosaveJob> {
+        let dir = self.snapshot_dir(SnapshotKind::Autosave);
+        let difficulty = self.difficulty;
+        let chart = chart.clone();
+        let worker = thread::Builder::new()
+            .name("AFF autosave".into())
+            .spawn(move || {
+                let bytes = arcade_aff::encode(&chart, sort).map_err(|error| error.to_string())?;
+                publish_autosave(&dir, difficulty, &bytes).map_err(|error| error.to_string())?;
+                Ok(())
+            })?;
+        Ok(AutosaveJob {
+            revision: Some(revision),
+            worker,
+        })
+    }
+
     fn write_snapshot(&self, kind: SnapshotKind, bytes: &[u8]) -> io::Result<PathBuf> {
-        let dir = self.snapshot_dir(kind);
-        fs::create_dir_all(&dir)?;
-        let stem = format!(
-            "{}_{}",
-            self.difficulty.index(),
-            Local::now().format("%Y-%m-%d %H-%M-%S")
-        );
-        for retry in 0.. {
-            let basename = if retry == 0 {
-                format!("{stem}.aff")
-            } else {
-                format!("{stem}_{retry:06}.aff")
-            };
-            let target = dir.join(basename);
-            match write_snapshot_new(&target, bytes) {
-                Ok(()) => return Ok(target),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        unreachable!()
+        write_snapshot(&self.snapshot_dir(kind), self.difficulty, bytes)
     }
 
     fn snapshot_dir(&self, kind: SnapshotKind) -> PathBuf {
         self.root.join("Arcade").join(kind.directory())
     }
+}
+
+pub(crate) struct AutosaveJob {
+    pub revision: Option<u64>,
+    worker: JoinHandle<Result<(), String>>,
+}
+
+impl AutosaveJob {
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+
+    pub fn finish(self) -> Result<Option<u64>, String> {
+        self.worker
+            .join()
+            .map_err(|_| "自动保存线程异常退出".to_owned())??;
+        Ok(self.revision)
+    }
+}
+
+fn publish_autosave(dir: &Path, difficulty: super::Difficulty, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    fs::create_dir_all(dir)?;
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(
+        "{}_{}_{:010}_{serial:020}.aff",
+        difficulty.index(),
+        Local::now().format("%Y-%m-%d %H-%M-%S%.9f"),
+        std::process::id()
+    ));
+    // Publish the final .aff only after the background write and sync complete.
+    write_atomic(&path, bytes)
+}
+fn write_snapshot(dir: &Path, difficulty: super::Difficulty, bytes: &[u8]) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let stem = format!(
+        "{}_{}",
+        difficulty.index(),
+        Local::now().format("%Y-%m-%d %H-%M-%S")
+    );
+    for retry in 0.. {
+        let basename = if retry == 0 {
+            format!("{stem}.aff")
+        } else {
+            format!("{stem}_{retry:06}.aff")
+        };
+        let target = dir.join(basename);
+        match write_snapshot_new(&target, bytes) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
 }
 
 fn write_snapshot_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -165,8 +220,30 @@ fn write_snapshot_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DiskStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+impl DiskStamp {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        fs::metadata(path)
+            .and_then(Self::from_metadata)
+            .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))
+    }
+
+    pub(super) fn from_metadata(metadata: fs::Metadata) -> io::Result<Self> {
+        Ok(Self {
+            modified: metadata.modified()?,
+            len: metadata.len(),
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct ExternalWatch {
+    sampled_stamp: Option<DiskStamp>,
     last: Option<Observation>,
     reported: bool,
 }
@@ -185,26 +262,87 @@ pub enum WatchUpdate {
 impl ExternalWatch {
     /// A changed file must be observed twice before a reload or notification.
     pub fn probe(&mut self, document: &Document) -> Option<WatchUpdate> {
-        let observation = match document.disk_update() {
-            Ok(Some(bytes)) => Observation::File(bytes),
-            Ok(None) => {
+        let stamp = DiskStamp::read(&document.path);
+        match stamp {
+            Ok(stamp) if Some(stamp) == document.original_stamp => {
                 *self = Self::default();
                 return None;
             }
-            Err(error) => Observation::Error(error.kind(), error.to_string()),
-        };
-        if self.last.as_ref() != Some(&observation) {
-            self.last = Some(observation);
-            self.reported = false;
-            return None;
+            Ok(stamp) if Some(stamp) == self.sampled_stamp => {}
+            stamp => {
+                self.sampled_stamp = None;
+                let observation = match stamp.and_then(|stamp| {
+                    let update = document.disk_update(Some(stamp))?;
+                    self.sampled_stamp = Some(stamp);
+                    Ok(update)
+                }) {
+                    Ok(Some(bytes)) => Some(Observation::File(bytes)),
+                    Ok(None) => None,
+                    Err(error) => Some(Observation::Error(error.kind(), error.to_string())),
+                };
+                if self.last != observation {
+                    self.last = observation;
+                    self.reported = false;
+                    return None;
+                }
+            }
         }
         if self.reported {
             return None;
         }
-        self.reported = true;
-        Some(match observation {
+        let update = match self.last.as_ref()? {
             Observation::File(_) => WatchUpdate::Changed,
-            Observation::Error(_, message) => WatchUpdate::Unavailable(message),
-        })
+            Observation::Error(_, message) => WatchUpdate::Unavailable(message.clone()),
+        };
+        self.reported = true;
+        Some(update)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_reads_only_when_metadata_changes_and_debounces_the_result() {
+        let path = std::env::temp_dir().join(format!("arcade-go-watch-{}.aff", std::process::id()));
+        let original = super::super::NEW_CHART;
+        fs::write(&path, original).unwrap();
+        let (mut document, _) = Document::open(&path).unwrap();
+        let initial_stamp = document.original_stamp.unwrap();
+        let mut watch = ExternalWatch::default();
+        assert!(watch.probe(&document).is_none());
+
+        let mut changed = original.to_vec();
+        changed[12] = b'1';
+        fs::write(&path, &changed).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(initial_stamp.modified))
+            .unwrap();
+        assert_eq!(
+            DiskStamp::read(&path).unwrap().modified,
+            initial_stamp.modified
+        );
+        assert!(document.disk_update(Some(initial_stamp)).unwrap().is_none());
+        assert!(watch.probe(&document).is_none());
+
+        changed.extend_from_slice(
+            b"
+",
+        );
+        fs::write(&path, &changed).unwrap();
+        assert!(watch.probe(&document).is_none());
+        assert!(matches!(watch.probe(&document), Some(WatchUpdate::Changed)));
+        assert!(watch.probe(&document).is_none());
+
+        fs::write(&path, original).unwrap();
+        assert!(watch.probe(&document).is_none());
+        document.save_bytes(changed).unwrap();
+        assert!(watch.probe(&document).is_none());
+        assert!(watch.probe(&document).is_none());
+        fs::remove_file(path).unwrap();
     }
 }
