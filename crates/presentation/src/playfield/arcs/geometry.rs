@@ -336,7 +336,7 @@ impl ArcGeometry {
         self.add_object(center, Some(SortingOrder::Head), None, draw);
     }
 
-    /// Affdata `ArcRenderOrder`: submits each slope of an arc segment with its height/color
+    /// Submit each slope of an arc segment with its height/color
     /// sort key (`3 * color + 4 * int(world_y * 100) + slope_offset`), keeping left and right
     /// slopes cleanly ordered without self-overlapping double-blend seams.
     pub(super) fn arc_slope(

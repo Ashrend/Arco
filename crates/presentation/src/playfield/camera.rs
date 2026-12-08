@@ -33,7 +33,7 @@ pub enum CameraRig {
     /// the track keeps the angle the editor's own tools were tuned against.
     #[default]
     ArcadePlus,
-    /// Arcaea 7.0.260c `CameraController`. Used by fullscreen playback.
+    /// Camera rig for fullscreen playback.
     Native,
 }
 
@@ -55,9 +55,8 @@ impl CameraRig {
     }
 }
 
-/// `ArcCameraManager.DesignResolution`: scales the viewport to fit a 1280×720 design box,
-/// matching Affdata and official Arcaea so 16:9 screens (720p/900p/1080p/1440p) all keep
-/// `design_height = 720` (`aspect_blend = 0`) while 4:3 tablets blend smoothly to `960` (`1.0`).
+/// Fit the viewport to a 1280×720 design box so 16:9 screens keep `design_height = 720`
+/// (`aspect_blend = 0`) while 4:3 screens blend smoothly to `960` (`1.0`).
 fn design_resolution_for(size: [u32; 2]) -> [f64; 2] {
     let width = f64::from(size[0]).max(1.0);
     let height = f64::from(size[1]).max(1.0);
@@ -184,14 +183,14 @@ impl CameraTilt {
             self.amount = 0.0;
             return;
         }
-        // Affdata `ArcadeAlphaAppearance.TiltTarget` & `StepTilt`:
+        // Bank target and response:
         // Tracks left/right arc extents independently and scales by `1 + 0.5 * enwiden`.
         let enwiden_scale = 1.0 + f64::from(widen) * 0.5;
         let extent_delta = f64::from(right_extent - left_extent);
         let target = (extent_delta / enwiden_scale / 4.25).clamp(-1.0, 1.0) * 0.05;
         let delta = target - self.amount;
         // Blend the response on one tilt state so reversing the camera transition
-        // keeps the current bank. Affdata uses the signed target for its response.
+        // keeps the current bank. Use the signed target for the response.
         let upstream_speed = if target.abs() <= 0.001 { 2.4 } else { 4.8 };
         let upstream_step = if delta.abs() < 0.001 {
             1.0
@@ -338,7 +337,7 @@ impl Camera {
             RigParams {
                 eye,
                 target: [0.0, -5.5 + widen * 4.5, -20.0 + z_widen],
-                // Unity uses an up vector of [tilt, 1 - tilt, 0]. The editor reflects X.
+                // Reflect the X component of the up vector `[tilt, 1 - tilt, 0]`.
                 up: [-tilt, 1.0 - tilt, 0.0],
                 half_height,
                 half_width,
@@ -360,7 +359,7 @@ impl Camera {
         }
     }
 
-    /// Affdata `ArcCameraManager` / Arcaea smooth aspect-blended gameplay rig.
+    /// Smooth aspect-blended gameplay rig.
     ///
     /// Blends FOV (50°..65°), camera Z (9..8) and `enwidencamera` Z offset (4.5..4.0) from
     /// the design-space height (`720..960`), keeping 16:9 displays at 50° / Z=9 regardless of
@@ -524,7 +523,7 @@ impl Camera {
         self.viewport
     }
 
-    /// Affdata `ArcTapNoteEffectComponent` / `ArcLongNoteEffect` frustum scale on `EffectPlane`:
+    /// Frustum scale for ArcTap and long-note effects:
     /// `(frustum_height / 40) * min(aspect / (16/9), 1)`.
     pub fn effect_scale(&self) -> f32 {
         let frustum_height = 2.0 * self.clip_w(12.07477) * self.half_height;
@@ -546,7 +545,7 @@ impl Camera {
         })
     }
 
-    /// Unity's view-aligned LineRenderer extrudes across the view at the line's center.
+    /// A view-aligned line extrudes across the view at the line's center.
     pub fn line_ribbon(&self, from: [f32; 3], to: [f32; 3], half_width: f32) -> [[f32; 3]; 4] {
         let along = std::array::from_fn(|axis| f64::from(to[axis] - from[axis]));
         let view = std::array::from_fn(|axis| {

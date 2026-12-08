@@ -80,7 +80,7 @@ pub(super) struct UiState {
     score_roll: ScoreRoll,
 }
 
-/// Affdata `ArcScoreManager.RollScore`: smoothly interpolates upward score changes over 0.5 s
+/// Smoothly interpolate upward score changes over 0.5 s
 /// during playback, snapping immediately when paused or seeking backward.
 #[derive(Default)]
 struct ScoreRoll {
@@ -454,7 +454,7 @@ impl ViewportWindow {
         }
         if let Some(shutter) = &self.ui.shutter {
             let amount = shutter.amount(Instant::now());
-            // Arcaea 7.0.260c (§1.11): SHUTTER_SCALE_DIV = 1280.0.
+            // Size the shutter against the 1280 px design width.
             let scale = layout.bounds.width / 1280.0;
             let [left, right] = [1216. * scale, 425. * scale];
             let height = (965_f32 * scale).max(layout.bounds.height);

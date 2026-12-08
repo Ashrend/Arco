@@ -548,7 +548,7 @@ impl ArcDraw<'_> {
                         Some(origin)
                     };
                     if let Some([x, y, z]) = position {
-                        // Affdata `ArcArcVisual.UpdateHeightIndicator`: always uses HighColor with
+                        // The height indicator always uses HighColor with
                         // `Alpha * (225/255) * ArcDistanceAlpha`.
                         let base = match self.rig {
                             super::CameraRig::Native => self.color(1.0),
@@ -663,7 +663,7 @@ impl ArcDraw<'_> {
             return;
         }
         let clip_slope = native && depths.into_iter().any(|z| z.abs() > 90.0);
-        // Affdata ArcSegmentData supplies ToHeight in both ClipHeight.z and .w.
+        // Supply the end height in both `ClipHeight.z` and `.w`.
         let [low, high] = match self.rig {
             super::CameraRig::Native => [segment.heights[1]; 2],
             super::CameraRig::ArcadePlus => segment.heights,
@@ -671,7 +671,7 @@ impl ArcDraw<'_> {
         let gold = self.uses_gold_trace();
         let color_at_height = |height| {
             let base = if gold {
-                // Affdata `ArcArcVisual.SegmentColor`: golden trace segments use pure white RGB
+                // Golden trace segments use pure white RGB
                 // so `trace_body_gold.png` provides the gold tone without double-tinting.
                 [1.0, 1.0, 1.0, self.color(height)[3]]
             } else {
@@ -685,7 +685,7 @@ impl ArcDraw<'_> {
         let color_at = |fraction| {
             constant_color.unwrap_or_else(|| color_at_height(low + (high - low) * fraction))
         };
-        // Affdata `ArcSkinManager.GetSegmentShadowTint` + `ArcSegmentData.Submit`:
+        // Segment shadows use the skin tint:
         // black shadow on Light side, subtle white shadow on Conflict side.
         let shadow_rgb = match self.side {
             SkinSide::Light => 0.0,
@@ -770,7 +770,7 @@ impl ArcDraw<'_> {
             }
             breaks.sort_unstable_by(f32::total_cmp);
         }
-        // Affdata `ArcRenderOrder.SegmentOrder`: separate the two slopes by +500 so
+        // Separate the two slopes by +500 so
         // adjacent curving segments render cleanly without double-blended seams, and
         // inset UVs inside the texel body so 1px dark/semi-transparent borders never bleed.
         let base_order = match self.rig {
@@ -832,13 +832,13 @@ impl ArcDraw<'_> {
         alpha: f32,
         scale: f32,
     ) {
-        // Affdata ArcCapSpriteSize=252 with 100 pixels per world unit.
+        // The cap sprite is 252 px at 100 pixels per world unit.
         let size = match self.rig {
             super::CameraRig::Native => 1.26 * scale,
             super::CameraRig::ArcadePlus => 1.28 * scale,
         };
         let color = if self.note.spec.line_type == ArcLineType::Designant {
-            // Arcaea 7.0.260c (搂7.10): seg_type 2 tints arc_cap with (240, 41, 97).
+            // Segment type 2 tints the cap with (240, 41, 97).
             [240.0 / 255.0, 41.0 / 255.0, 97.0 / 255.0, alpha]
         } else {
             [1.0, 1.0, 1.0, alpha]
@@ -1033,7 +1033,7 @@ impl ArcDraw<'_> {
         }
     }
 
-    /// The trace's rendered color, from `FUN_01175160` and `FUN_00aa984c`.
+    /// The trace's rendered color.
     ///
     /// Segment type 0 (an ordinary arc body) takes the dynamic path: the MeshSprite
     /// color is `start + brightness * (end - start)` with
@@ -1064,7 +1064,7 @@ impl ArcDraw<'_> {
                 let low = self.skin.arc_end[index].unwrap_or(high);
                 match self.rig {
                     super::CameraRig::Native => {
-                        // Affdata `NoteIndirect` / `Arc.shader`: interpolates `LowColor` (y=0)
+                        // Interpolate `LowColor` (y=0)
                         // toward `HighColor` (y=1) by `clamp(|height|, 0, 1)`.
                         let t = height.abs().clamp(0.0, 1.0);
                         std::array::from_fn(|axis| low[axis] + (high[axis] - low[axis]) * t)
@@ -1080,7 +1080,7 @@ impl ArcDraw<'_> {
             }
         };
         color[3] = match (self.rig, spec.line_type) {
-            // Affdata `ArcArcManager`: gold trace uses `0.65 * (188/255)`, normal Trace uses
+            // Gold trace uses `0.65 * (188/255)`, normal Trace uses
             // `0.4166667`, normal Arc uses `(225/255)^2`.
             (super::CameraRig::Native, ArcLineType::Void) if self.uses_gold_trace() => {
                 0.65 * (188.0 / 255.0)
@@ -1097,7 +1097,7 @@ impl ArcDraw<'_> {
     }
 }
 
-/// `DAT_01ce02f8`: the world height that drives the trace's brightness falloff.
+/// The world height that drives the trace's brightness falloff.
 const ARC_Y: f32 = 5.5;
 
 fn slope_points(from: [f32; 3], to: [f32; 3], width: f32, side: f32) -> [[f32; 3]; 4] {
@@ -1131,7 +1131,7 @@ fn tint(color: [f32; 4], light: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|axis| color[axis] * light[axis])
 }
 
-/// `FUN_00aa984c`'s color table. These are the `startColor` values, which is also what
+/// These are the starting colors, which is also what
 /// a segment renders as whenever its brightness lands on 0.
 pub(super) const DEFAULT_VOID_COLOR: [f32; 4] =
     [145.0 / 255.0, 120.0 / 255.0, 170.0 / 255.0, 0.4167];
@@ -1184,7 +1184,7 @@ pub(super) fn judgment_point_for_rig(
     Some(point)
 }
 
-/// Affdata `ArcadeAlphaAppearance.ArcDistanceAlpha`: fades far segments smoothly from
+/// Fade far segments smoothly from
 /// `225/255` down to `75/255` over 10 world units starting at `85` (`80` for slams).
 fn arc_distance_alpha(forward_distance: f32, zero_duration: bool) -> f32 {
     let threshold = if zero_duration { 80.0 } else { 85.0 };
@@ -1196,7 +1196,7 @@ fn arc_distance_alpha(forward_distance: f32, zero_duration: bool) -> f32 {
     }
 }
 
-/// Affdata `ArcArcManager.RecordJudgePosition`: returns `[left_extent, right_extent]`
+/// Return `[left_extent, right_extent]`
 /// across all currently judging normal arcs for smooth camera tilt.
 pub(super) fn judgment_extents(
     preview: &Preview<'_>,
@@ -1234,7 +1234,7 @@ pub(super) fn judgment_extents(
     [left, right]
 }
 
-/// Affdata ArcSegmentData.Submit's zero-duration shadow matrix, applied to its
+/// Zero-duration shadow matrix, applied to the segment's
 /// [-1,+1] x [0,1] shadow quad. The slam projects three units towards the camera.
 fn slam_shadow(from: [f32; 3], to: [f32; 3], width: f32, end: [f32; 2]) -> [[f32; 3]; 4] {
     let edge = if from[0] > to[0] { width } else { -width };

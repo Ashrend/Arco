@@ -243,7 +243,7 @@ impl Graphics {
         let mut config = surface
             .get_default_config(&adapter, width, height)
             .ok_or_else(|| io::Error::other("No supported window surface configuration"))?;
-        // The reference Unity project uses Gamma space for texture sampling and alpha blending.
+        // The pass uses gamma-encoded values for texture sampling and alpha blending.
         config.format = surface
             .get_capabilities(&adapter)
             .formats

@@ -144,7 +144,7 @@ pub(super) fn draw_guides(
     beat_distances: &[f32],
 ) {
     let gray = 120.0 / 255.0;
-    // Affdata `Beatline` prefab uses alpha 70/255; Arcade-Plus uses 100/255.
+    // Use 70/255 for the gameplay beatline; Arcade-Plus uses 100/255.
     let alpha = match rig {
         CameraRig::Native => 70.0 / 255.0,
         CameraRig::ArcadePlus => 100.0 / 255.0,
@@ -175,7 +175,7 @@ pub(super) fn draw_expanded_surface(vertices: &mut Vec<Vertex>, side: SkinSide, 
     if alpha <= 0. {
         return;
     }
-    // Affdata `ArcSceneControlManager.UpdateLane`: extra lanes 0 & 5 stay at full lane width
+    // Extra lanes 0 and 5 stay at full lane width
     // `[-12.75, -8.5]` / `[8.5, 12.75]` and extend forward in Z (`53.5 + 100 * ratio`).
     let outer = TRACK_EDGE + LANE_WIDTH;
     let z_span = [TRACK_END * style.lane_widen, TRACK_TAIL];
@@ -214,7 +214,7 @@ pub(super) fn draw_sky_input(
     style: TrackStyle,
     pulse: f32,
 ) {
-    // Affdata `ArcSceneControlManager.UpdateEnwidenCameraRatio`: 5.5 * (1 + 0.5 * ratio) -> Arc y = 1.611.
+    // The base world height of 5.5 corresponds to Arc y = 1.611; widening increases it.
     let sky_y = 5.5 * (1.0 + style.camera_widen * 0.5);
     let pulse = pulse.clamp(200.0 / 255.0, 1.0);
     tint(Texture::SkyInputLine, pulse).wall(
@@ -223,7 +223,7 @@ pub(super) fn draw_sky_input(
         strip(sky_y, 0.255),
         JUDGMENT_Z,
     );
-    // Affdata `ArcCameraManager.ResetCamera`: smoothly anchors SkyInputLabel to the design edge.
+    // Anchor SkyInputLabel to the design edge.
     // `SkyInputLabel` sprite bounds are 1.30 × 0.39 scaled by 0.6667 => half-extents (0.4333, 0.13).
     let design = viewport.design_resolution();
     let blend = viewport.aspect_blend() as f32;
@@ -254,9 +254,8 @@ fn draw_background(
         .background_aspect
         .is_none_or(|a| (1.25..=1.45).contains(&a));
     let uv = if rig == CameraRig::Native && standard_4_3 {
-        // Affdata `ArcSkinManager.LateUpdate` + `ArcadeAlphaAppearance.BackgroundOffset` +
-        // `ArcBackgroundEdgeFill`: places the 1280×960 background in `DesignResolution` space
-        // with ultrawide vertical offset and ClampToEdge horizontal extension.
+        // Place the 1280×960 background in design space with an aspect-dependent
+        // vertical offset and clamp-to-edge horizontal extension.
         let [dw, dh] = viewport.design_resolution();
         let (dw, dh) = (dw as f32, dh as f32);
         let offset_y = if (dh - 720.0).abs() < 0.001 && dw > 1280.0 {
@@ -284,8 +283,7 @@ fn draw_background(
     }
     .quad(vertices, screen);
 
-    // Affdata `ArcSceneControlManager.UpdateArcahvEffects`: Arcahv anomaly overlays and
-    // redline warnings sit on the background layer behind BackgroundDarken and the 3D track.
+    // Anomaly overlays and redline warnings sit behind the darken layer and 3D track.
     if style.arcahv_distort > 0.0 {
         Material {
             uv,
@@ -354,7 +352,7 @@ fn draw_background(
     }
 
     if style.background_darken > 0.0 {
-        // Affdata `ArcSceneControlManager.UpdateBackgroundDarkenLayer`:
+        // Background darken layer:
         // max alpha 240/255, width 0.96 * backdrop, vertical scale 0.2/1.2 -> (1.2..1.5)/1.2.
         let blend = viewport.aspect_blend() as f32;
         let shown_scale_y = 1.2 + (1.5 - 1.2) * blend;
@@ -443,7 +441,7 @@ fn draw_critical_line(vertices: &mut Vec<Vertex>, x: [f32; 2], texture: Texture,
 }
 
 fn draw_divider(vertices: &mut Vec<Vertex>, boundary: f32, alpha: f32) {
-    // The scene places two bottom-pivot sprites back to back at Unity Z = 3.
+    // Place two bottom-pivot sprites back to back at reference Z = 3.
     let width = strip(boundary, 0.06);
     let material = tint(Texture::Divider, alpha);
     material.floor_guide(

@@ -549,7 +549,7 @@ impl SkinAssets {
                 |[r, g, b, _]| [r, g, b, 175. / 255.].map(|v| (v * 255.).round() as u8),
             ),
             notes: NoteSkin {
-                // Affdata `ArcColors.cs` / Arcaea 7.x verified High (start) and Low (end) pairs,
+                // High (start) and Low (end) color pairs,
                 // used for both default open-source skin and native external packs unless overridden.
                 arc_end: [
                     note_color("arc-blue-low").or(Some([25. / 255., 160. / 255., 235. / 255., 1.])),
@@ -578,7 +578,7 @@ impl SkinAssets {
                         1.,
                     ])),
                 ],
-                // Affdata `AdeSkinHost` / `ArcArcManager`: Trace (`ArcVoid`) uses (145, 120, 170)
+                // Trace uses (145, 120, 170)
                 // on both Light and Conflict sides.
                 void: note_color("arc-void").or(Some([145. / 255., 120. / 255., 170. / 255., 1.])),
                 designant: note_color("arc-designant").or(Some([
@@ -1123,6 +1123,10 @@ mod tests {
         fs::create_dir_all(join_rel(&root, "img/1080")).unwrap();
         fs::create_dir_all(join_rel(&root, "Playfield/Note/TapNote")).unwrap();
         fs::write(join_rel(&root, "img/note.png"), b"native").unwrap();
+        let native_flick = join_rel(&root, "img/arr.png");
+        let playfield_flick = join_rel(&root, "Playfield/Note/Flick.png");
+        fs::write(&native_flick, b"native flick").unwrap();
+        fs::write(&playfield_flick, b"playfield flick").unwrap();
         fs::write(
             join_rel(&root, "Playfield/Note/TapNote/TapNoteLight.png"),
             b"playfield",
@@ -1142,6 +1146,8 @@ mod tests {
                 .is_some()
         );
         assert!(assets.textures.contains_key(&Texture::Tap(SkinSide::Light)));
+        assert_eq!(assets.gameplay_texture(Texture::Flick), Some(native_flick));
+        assert_eq!(assets.textures[&Texture::Flick], playfield_flick);
         let _ = fs::remove_dir_all(&root);
     }
 }

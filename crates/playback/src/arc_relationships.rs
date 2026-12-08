@@ -33,7 +33,7 @@ impl ArcRelationships {
             .collect();
         arcs.sort_by_key(|(_, spec, _)| spec.end_timing);
 
-        // ArcArcManager.CalculateArcRelationship suppresses the head on the
+        // Arc chaining suppresses the head on the
         // downstream member and unites the chains in either direction.
         let mut parent: Vec<_> = (0..arcs.len()).collect();
         let mut has_heads = vec![true; arcs.len()];

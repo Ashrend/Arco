@@ -110,9 +110,7 @@ pub enum Font {
     Skin,
     SkinSemibold,
     Score,
-    /// Arcaea 7.0.260c's combo label face. `FUN_0171eae0` picks
-    /// `Fonts/GeosansLight.ttf` for `fontSel == 2`; the bundled open-source skin
-    /// substitutes an OFL face because the original is not redistributable.
+    /// Gameplay combo label typeface, with an OFL fallback in the bundled skin.
     SkinCombo,
 }
 
@@ -892,8 +890,7 @@ impl Frame {
         self.hud_label_spaced(rect, value, size, 0.0, color, effect, align, font, tabular);
     }
 
-    /// `hud_label` with explicit letter spacing, which Arcaea's combo label needs:
-    /// `FUN_0171eae0` stores 12.0 in the font config at `fontSize` 115.
+    /// `hud_label` with explicit letter spacing for labels such as the combo counter.
     #[allow(clippy::too_many_arguments)]
     pub fn hud_label_spaced(
         &mut self,

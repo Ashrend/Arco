@@ -22,9 +22,14 @@ archive="$dist/Arcade-Go-skin-${version//\//-}.zip"
 
 rm -rf "$stage"
 mkdir -p "$stage/Skin" "$dist"
-# `-a` keeps the .gitattributes-driven line-ending and binary rules intact, and the
-# licences travel with the pack.
-cp -a "$skin/." "$stage/Skin/"
+# Only package tracked skin files, not local overrides or developer artifacts.
+# The excluded Flick is generated at runtime; it can still be supplied externally.
+git ls-files -z -- "$skin" ":(exclude)$skin/Playfield/Note/Flick.png" |
+  while IFS= read -r -d '' file; do
+    destination="$stage/Skin/${file#"$skin/"}"
+    mkdir -p -- "$(dirname -- "$destination")"
+    cp -- "$file" "$destination"
+  done
 
 # `SkinAssets::pack_label` reads this to show a name in Settings -> Skin.
 cat > "$stage/Skin/skin.json" <<EOF

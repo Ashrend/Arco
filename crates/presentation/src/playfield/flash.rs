@@ -42,7 +42,7 @@ impl LongFlashes {
     }
 
     pub fn brightness(&mut self, id: EventId, period: u8) -> f32 {
-        // Unity increments FlashCount on renderer updates, independent of chart
+        // Increment the flash frame on renderer updates, independent of chart
         // speed. Pointer hit tests and other readbacks must not advance it.
         if self.advance {
             self.active = true;
@@ -76,7 +76,7 @@ struct ArcVisualState {
 }
 
 impl LongFlashes {
-    /// Affdata Core HeightIndicatorClipState: clipping and retirement latch until a seek back.
+    /// Clipping and retirement latch until a seek back.
     pub fn height_indicator(
         &mut self,
         id: EventId,
@@ -116,7 +116,7 @@ impl LongFlashes {
         })
     }
 
-    /// Affdata ArcArcVisual.UpdateTraceCap: retain the last cap for a 70 ms wall-time fade.
+    /// Retain the last trace cap for a 70 ms wall-time fade.
     pub fn trace_cap(
         &mut self,
         id: EventId,

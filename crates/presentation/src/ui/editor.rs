@@ -16,7 +16,7 @@ pub struct EditorHud<'a> {
     pub progress: f32,
     pub score: u64,
     pub combo: u64,
-    /// The combo value shown while `combo` is 0. `FUN_017547d0` never rewrites the
+    /// The displayed value while `combo` is 0. The combo updater does not rewrite the
     /// string on a break, so the last number stays on screen in the broken state.
     pub combo_break_from: u64,
     pub combo_pulse: f32,
@@ -165,7 +165,7 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 }
 
 fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: f32) {
-    // Affdata `ArcadeComposeManager.LateUpdate` (`InGame/Pause`) at `hudPlayerBlend = 1`:
+    // At full HUD blend:
     // size=(237, 99), pos=(-117, -20) scaled by 1.5 in 1920x1080 space.
     const CSB: f32 = 1.5;
     const TOP_MARGIN: f32 = 20.0 * CSB;

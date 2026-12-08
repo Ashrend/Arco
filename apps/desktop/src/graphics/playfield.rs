@@ -107,8 +107,8 @@ impl DrawMode {
                 },
                 alpha: gpu::BlendComponent::OVER,
             }),
-            // Affdata `ArcTapNoteEffectComponent.SetConflictBlend(true)`:
-            // `_SrcFactor = DstAlpha (7)`, `_DstFactor = OneMinusSrcAlpha (10)` (Unity BlendMode).
+            // Conflict-side ArcTap effects use the existing destination alpha.
+            // Blend with destination alpha and one minus source alpha.
             Self::TapEffectConflict => Some(gpu::BlendState {
                 color: gpu::BlendComponent {
                     src_factor: gpu::BlendFactor::DstAlpha,

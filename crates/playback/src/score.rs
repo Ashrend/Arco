@@ -8,7 +8,7 @@ pub struct Score {
     pub combo: u64,
 }
 
-/// Official judgment tier from Arcaea 7.0.260c (`FUN_00a48a60`).
+/// Judgment tier determined by the timing offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JudgmentKind {
     ShinyPure,
@@ -33,7 +33,7 @@ pub fn judge_window(diff_ms: i64) -> Option<JudgmentKind> {
     }
 }
 
-/// Official score formula (`FUN_00fa8df8`): `min(floor((pure*10 + far*5) * 1e6 / total), cap) + shiny`.
+/// Score: `min(floor((pure*10 + far*5) * 1e6 / total), cap) + shiny`.
 pub fn calc_official_score(pure: u64, far: u64, total_notes: u64, shiny_pure: u64) -> u64 {
     if total_notes == 0 {
         return 0;
@@ -42,7 +42,7 @@ pub fn calc_official_score(pure: u64, far: u64, total_notes: u64, shiny_pure: u6
     scaled.min(10_000_000).saturating_add(shiny_pure)
 }
 
-/// Official HP loss per missed note (`FUN_008b174c`), including the 30 HP soft floor and long-note halving.
+/// HP loss per miss, including the 30 HP soft floor and long-note halving.
 pub fn hp_damage(
     rule_id: u32,
     is_long_note: bool,
@@ -213,7 +213,7 @@ impl crate::ScrollMap {
     }
 
     /// Whether a Hold or Arc has at least one judgment point strictly after `previous`
-    /// and at or before `now` (matching Affdata `ArcLongNote.HasJudgementBetween`).
+    /// and at or before `now`.
     pub fn long_note_judged_between(
         &self,
         start: ChartTimeMs,

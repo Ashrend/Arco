@@ -38,9 +38,9 @@ pub(super) fn draw(
     model: Option<&SfxMesh>,
 ) {
     let [x, _, z] = spec.position;
-    // Affdata `ArcSkinManager.GetArcTapShadowTint`: black (alpha 100/255) on Light,
+    // ArcTap shadows are black (alpha 100/255) on Light,
     // white (alpha 70/255) on Conflict.
-    // ArcNoteRenderer submits the shadow tint independently of model alpha.
+    // Submit the shadow tint independently of model alpha.
     let shadow_alpha = match spec.rig {
         super::super::CameraRig::Native => 1.0,
         super::super::CameraRig::ArcadePlus => spec.alpha,
@@ -101,7 +101,7 @@ fn draw_box(vertices: &mut Vec<Vertex>, spec: &Appearance) {
     let [x, y, z] = spec.position;
     let half_w = spec.half_width();
     let x = strip(x, half_w);
-    // The prefab scales a centered Unity cube, whose origin is Model.localPosition.
+    // Scale a centered cube around the model origin.
     let y = strip(y, 0.3);
     let z = strip(z, 0.6);
     let material = Material {
@@ -163,7 +163,7 @@ pub struct ArcTapInstance {
 
 impl Appearance {
     fn half_width(self) -> f32 {
-        // Affdata ArcArcTap.NormalArcTapScale = (-4.4625, 0.6, -1.2).
+        // Apply the normal ArcTap model scale, reflecting its X axis.
         match self.rig {
             super::super::CameraRig::Native => 4.4625 * 0.5 * self.width,
             super::super::CameraRig::ArcadePlus => 2.125 * self.width,

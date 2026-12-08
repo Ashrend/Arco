@@ -105,7 +105,7 @@ impl ScrollMap {
     /// Last chart instant at which a zero-length Void or noinput Arc may remain visible.
     /// A stationary or reversed ending can keep the Arc alive indefinitely.
     pub fn zero_length_arc_end(&self, start: ChartTimeMs) -> Option<ChartTimeMs> {
-        // ArcTimingManager.CalculateZeroLengthVoidArcDisappearTime.
+        // A zero-length trace remains visible until its disappearance time.
         let Some(first) = self.points.first() else {
             return Some(start);
         };
@@ -386,7 +386,7 @@ impl ScrollMap {
         let Some(first) = self.points.first() else {
             return;
         };
-        // ArcTimingManager anchors its count-in at 0, and truncates each
+        // Anchor the count-in at 0 and truncate each
         // floating-point line time to a millisecond before scrolling it.
         let mut add = |time| {
             let distance = self.distance(now, time);

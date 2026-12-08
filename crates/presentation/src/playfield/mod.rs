@@ -229,7 +229,7 @@ pub struct PlayfieldFrame<'a> {
 
 #[derive(Default)]
 pub struct NoteSkin {
-    /// `startColor` per arc color index. `FUN_01175160` interpolates from here toward
+    /// Starting color per arc color index. Interpolate from here toward
     /// `arc_end` by the segment's brightness, and a segment at the arc center renders
     /// as `arc_start` unchanged.
     pub arc_start: [Option<[f32; 4]>; 4],
@@ -278,7 +278,7 @@ pub struct Preview<'a> {
 
 impl Preview<'_> {
     fn note_visible(&self, end: ChartTimeMs, no_input: bool) -> bool {
-        // ArcTimingManager.ShouldTryRender applies LostDelay even to noinput notes.
+        // Apply the lost delay even to `noinput` notes.
         end >= self.time
             || ((!self.auto_judge || no_input) && self.time.0.saturating_sub(end.0) <= 120)
     }
@@ -295,7 +295,7 @@ impl SkyInputPulse {
     const LOW_ALPHA: f32 = 200.0 / 255.0;
     const RETURN_SECONDS: f32 = 0.5;
 
-    /// Affdata `ArcSkyInputPulse`: pulses alpha between `200/255` and `1.0` at period
+    /// Pulse sky input alpha between `200/255` and `1.0` at period
     /// `120 / max(50, |bpm|)` (0.3 rise / 0.7 fall) while playing, returning smoothly to 1.0.
     fn update(&mut self, now: Instant, playing: bool, bpm: f64) -> f32 {
         let current = self.value.unwrap_or(1.0);

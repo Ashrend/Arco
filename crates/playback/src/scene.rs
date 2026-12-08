@@ -6,7 +6,7 @@ use arcade_chart::{
 
 #[derive(Clone, Copy, Debug)]
 pub struct CameraFrame {
-    /// Offsets in the reference Unity world, before the view's X-axis reflection.
+    /// World offsets before the view reflects the X axis.
     pub translation: [f64; 3],
     pub rotation: [f64; 3],
     pub is_reset: bool,
@@ -24,7 +24,7 @@ impl Default for CameraFrame {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RedlineCue {
-    /// Deterministic normalized vertical position in `[0.28, 0.72]` (matching Affdata `300..760 / 1080`).
+    /// Deterministic normalized vertical position in `[0.28, 0.72]`.
     pub y: f32,
     /// Elapsed seconds since the redline cue started (`0.0..=duration`).
     pub elapsed: f32,

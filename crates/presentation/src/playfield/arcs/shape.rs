@@ -31,7 +31,7 @@ impl<'shape> Shape<'shape> {
         now_offset: f64,
     ) -> Shape<'a> {
         let duration = elapsed(spec.end_timing, spec.timing);
-        // FUN_0131efdc: 15 segments per second, dropping to 7 once the arc runs longer
+        // Use 15 segments per second, dropping to 7 once the arc runs longer
         // than 999 ms. Runtime measured 667 ms -> 10 segments, 666 ms -> 10, 334 ms -> 5
         // and 333 ms -> 5, which is round(duration * rate / 1000) rather than a fixed
         // step with a dropped tail. A fixed step over-counts by one at 999 ms and at
@@ -55,7 +55,7 @@ impl<'shape> Shape<'shape> {
         }
     }
 
-    /// Affdata Core `ArcSampling.FillProgress`: fixed 14/7 Hz boundaries and a
+    /// Use fixed 14/7 Hz boundaries and a
     /// final partial segment; straight traces remain a single segment.
     pub fn native<'a>(
         spec: &'a ArcSpec,
@@ -140,7 +140,7 @@ impl<'shape> Shape<'shape> {
             world(
                 coordinates[i],
                 if self.native_step.is_some() {
-                    // Affdata default AllowCrossTiming=false: each Arc retains its
+                    // Without cross-timing sampling, each Arc retains its
                     // starting velocity, including fractional sampling boundaries.
                     self.native_depth(offsets[i])
                 } else {
@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn affdata_sampling_keeps_fixed_boundaries_and_short_final_segment() {
+    fn native_sampling_keeps_fixed_boundaries_and_short_final_segment() {
         let timeline = Timeline::for_aff(&Chart::default());
         for (duration, count) in [(334, 5), (999, 14), (1000, 7), (1001, 8)] {
             let spec = spec(duration, ArcLineType::Normal, ArcCurve::S);
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn affdata_straight_trace_uses_one_segment_but_curved_trace_is_sampled() {
+    fn native_straight_trace_uses_one_segment_but_curved_trace_is_sampled() {
         let timeline = Timeline::for_aff(&Chart::default());
         let mut spec = spec(999, ArcLineType::Void, ArcCurve::S);
         assert_eq!(native(&spec, timeline.scroll(None)).count, 1);

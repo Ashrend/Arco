@@ -39,8 +39,12 @@ fn renders_external_gameplay_skin() {
     let depth = texture(DEPTH_FORMAT, gpu::TextureUsages::RENDER_ATTACHMENT)
         .create_view(&Default::default());
     let mut pass = PlayfieldPass::new(&device, &queue, format).unwrap();
-    let chart = arcade_aff::decode(b"-\ntiming(0,100,4);(650,1);hold(800,1500,3);flick(580,0.9,0.55,1,0);arc(800,1750,0.05,0.8,siso,0.3,0.8,0,none,false);arc(630,1200,0.15,0.4,s,0.3,0.7,0,none,true)[arctap(760)];arc(900,900,0.7,0.7,s,0.8,0.8,0,probe_wav,true)[arctap(900)];").unwrap().chart;
+    let source = "-\ntiming(0,100,4);(650,1);hold(800,1500,3);flick(580,0.9,0.55,1,0);arc(800,1750,0.05,0.8,siso,0.3,0.8,0,none,false);arc(630,1200,0.15,0.4,s,0.3,0.7,0,none,true)[arctap(760)];arc(900,900,0.7,0.7,s,0.8,0.8,0,probe_wav,true)[arctap(900)];";
+    let chart = arcade_aff::decode(source.as_bytes()).unwrap().chart;
     let timeline = Timeline::for_aff(&chart);
+    let no_flick = source.replace("flick(580,0.9,0.55,1,0);", "");
+    let no_flick = arcade_aff::decode(no_flick.as_bytes()).unwrap().chart;
+    let no_flick_timeline = Timeline::for_aff(&no_flick);
     let mut previous = None;
     for (name, side, folder) in [
         ("fallback", "light", root.join("empty")),
@@ -87,6 +91,27 @@ fn renders_external_gameplay_skin() {
             &frame,
         );
         let pixels = read_pixels(&device, &queue, &color, [draw]);
+        let control = field.prepare_preview(
+            viewport,
+            None,
+            Preview {
+                chart: &no_flick,
+                timeline: &no_flick_timeline,
+                ..preview
+            },
+        );
+        pass.stage(&device, &queue, &control);
+        let draw = pass.encode(
+            &device,
+            &color.create_view(&Default::default()),
+            &depth,
+            &control,
+        );
+        let without_flick = read_pixels(&device, &queue, &color, [draw]);
+        assert!(
+            pixels != without_flick,
+            "{name}: Flick geometry did not change any pixels"
+        );
         field.set_arc_tap_instancing(true);
         field.set_note_quad_instancing(true);
         field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
@@ -508,7 +533,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
         );
         assert!(
             !scene.vertices.iter().any(|v| v.texture == Texture::LaneHit),
-            "{name}: Affdata AUTO playback does not emit LaneHit lane beams"
+            "{name}: AUTO playback does not emit LaneHit lane beams"
         );
         let mut hud = Frame::new(None, None);
         let state = EditorHud {
@@ -532,8 +557,8 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             offset: 0,
             bpm: 175.,
             group: "默认".into(),
-            title: "Cryptarithm",
-            artist: "削除",
+            title: "Sample Track",
+            artist: "Sample Artist",
             rating: "11",
             difficulty: Some(3),
             can_undo: false,
@@ -635,7 +660,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
         }
     }
 
-    // Verify 1487x720 (official spec §1.1 aspect 2.0653) in Light mode + synthetic external native skin pack.
+    // Verify 1487×720 Light mode with a synthetic external skin pack.
     let synth_dir =
         std::env::temp_dir().join(format!("arcade-go-synth-skin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&synth_dir);
@@ -754,8 +779,8 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             offset: 0,
             bpm: 175.,
             group: "默认".into(),
-            title: "Arcahv",
-            artist: "Feryquitous",
+            title: "Sample Track",
+            artist: "Sample Artist",
             rating: "10",
             difficulty: Some(2),
             can_undo: false,
@@ -1451,7 +1476,7 @@ fn measure_chart_frames(
         title: if label == "mixed_notes" {
             "Mixed notes"
         } else {
-            "Glitched Universe"
+            "Stress Chart"
         },
         artist: "",
         rating: "11",

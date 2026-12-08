@@ -58,3 +58,7 @@ tests.rs
 !/assets/fonts/NotoSansCJK-Regular.ttc
 !/assets/fonts/OFL-NotoSansCJK.txt
 !/assets/fonts/README.md
+
+# Local project documentation and user-supplied Flick overrides are not distributed.
+/docs/
+/assets/skins/Arcade-Go/Playfield/Note/Flick.png

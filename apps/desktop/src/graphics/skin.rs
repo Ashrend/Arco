@@ -72,7 +72,6 @@ const SPRITES: &[(Texture, &[u8])] = &[
         png!("Note/ArcTap/ArcTapDark.png"),
     ),
     (Texture::ArcTapShadow, png!("Note/ArcTapShadow.png")),
-    (Texture::Flick, png!("Note/Flick.png")),
     (Texture::ArcCap, png!("Note/ArcCap.png")),
     (Texture::HeightIndicator, png!("Note/HeightIndicator.png")),
     (
@@ -208,6 +207,16 @@ impl Skin {
                 .and_then(|assets| assets.gameplay_texture(texture))
                 .and_then(|path| SkinImage::open(&path, limit))
         };
+        let override_image = |texture| {
+            assets.and_then(|assets| {
+                let path = if texture == Texture::Cover {
+                    cover.or(Some(assets.cover.as_path()))
+                } else {
+                    assets.textures.get(&texture).map(|path| path.as_path())
+                };
+                path.and_then(|path| SkinImage::open(path, limit))
+            })
+        };
         let bar = gameplay_image(Texture::Bar).unwrap_or(white);
         upload(Texture::Bar, &bar);
         let mut background_aspect = None;
@@ -218,23 +227,14 @@ impl Skin {
             .copied()
             .chain([(Texture::Cover, default_cover.as_slice())])
         {
-            let override_image = || {
-                assets.and_then(|assets| {
-                    let path = if texture == Texture::Cover {
-                        cover.or(Some(assets.cover.as_path()))
-                    } else {
-                        assets.textures.get(&texture).map(|path| path.as_path())
-                    };
-                    path.and_then(|path| {
-                        SkinImage::open(path, device.limits().max_texture_dimension_2d)
-                    })
-                })
-            };
             // SkinAssets resolves selected backgrounds, including explicit external files.
             let prefer_native = assets.is_some_and(SkinAssets::prefers_native)
                 && !matches!(texture, Texture::Background(_) | Texture::Cover);
-            let (chosen_external, _) =
-                select_skin_image(prefer_native, override_image, || gameplay_image(texture));
+            let (chosen_external, _) = select_skin_image(
+                prefer_native,
+                || override_image(texture),
+                || gameplay_image(texture),
+            );
             if let (Texture::Background(side), Some(image), Some(assets)) =
                 (texture, &chosen_external, assets)
                 && side == assets.side
@@ -249,9 +249,8 @@ impl Skin {
                         format!("Skin texture {texture:?} failed to decode. {error}"),
                     )
                 })?;
-            // Affdata NoteIndirect modes 1 (Hold) / 3 (ArcTap, including SFX)
-            // and Arcade/Track ignore texel alpha. Confirmed from the shipped
-            // DXBC: alpha comes from note state / renderer color instead.
+            // Hold, ArcTap (including SFX), and track opacity come from the
+            // material color; ignore alpha from the source texture.
             if matches!(
                 texture,
                 Texture::Hold(..) | Texture::ArcTap(_) | Texture::SfxArcTap(..) | Texture::Track(_)
@@ -269,52 +268,23 @@ impl Skin {
         ] {
             let (image, _) = select_skin_image(
                 assets.is_some_and(SkinAssets::prefers_native),
-                || {
-                    assets
-                        .and_then(|assets| assets.textures.get(&texture))
-                        .and_then(|path| SkinImage::open(path, limit))
-                },
+                || override_image(texture),
                 || gameplay_image(texture),
             );
             let image = image.unwrap_or_else(|| procedural_hit_label(label, kind));
             upload(texture, &image);
         }
-        // Arcaea 7.0.260c (§7.10): approach_arrow centered on arc_cap, procedural open-source fallback.
-        let (approach_arrow, _) = select_skin_image(
-            assets.is_some_and(SkinAssets::prefers_native),
-            || {
-                assets
-                    .and_then(|assets| assets.textures.get(&Texture::ApproachArrow))
-                    .and_then(|path| SkinImage::open(path, limit))
-            },
-            || gameplay_image(Texture::ApproachArrow),
-        );
-        let approach_arrow = approach_arrow.unwrap_or_else(procedural_approach_arrow);
-        upload(Texture::ApproachArrow, &approach_arrow);
-        // Official v7.0.0 `tracecol` gold trace and v3.0.0 Arcahv scene control textures,
-        // loading from external packs when present and falling back to open-source procedural art.
         for (texture, fallback) in [
-            (
-                Texture::TraceBodyGold,
-                procedural_trace_body_gold as fn() -> SkinImage,
-            ),
-            (Texture::Redline, procedural_redline as fn() -> SkinImage),
-            (
-                Texture::ArcahvDistort,
-                procedural_arcahv_distort as fn() -> SkinImage,
-            ),
-            (
-                Texture::ArcahvDebris,
-                procedural_arcahv_debris as fn() -> SkinImage,
-            ),
+            (Texture::Flick, procedural_flick as fn() -> SkinImage),
+            (Texture::ApproachArrow, procedural_approach_arrow),
+            (Texture::TraceBodyGold, procedural_trace_body_gold),
+            (Texture::Redline, procedural_redline),
+            (Texture::ArcahvDistort, procedural_arcahv_distort),
+            (Texture::ArcahvDebris, procedural_arcahv_debris),
         ] {
             let (image, _) = select_skin_image(
                 assets.is_some_and(SkinAssets::prefers_native),
-                || {
-                    assets
-                        .and_then(|assets| assets.textures.get(&texture))
-                        .and_then(|path| SkinImage::open(path, limit))
-                },
+                || override_image(texture),
                 || gameplay_image(texture),
             );
             let image = image.unwrap_or_else(fallback);
@@ -537,7 +507,28 @@ fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
     }
 }
 
-/// Procedural open-source approach halo diamond/ring for ArcCap (§7.10), designed for additive blend.
+/// Upward arrow; the note quad rotates it to match the Flick velocity.
+fn procedural_flick() -> SkinImage {
+    let (width, height) = (82, 99);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let dx = ((x as f32 + 0.5) - width as f32 * 0.5).abs();
+            let y = y as f32 + 0.5;
+            let head = (y - 6.0 - dx * 1.2).min(51.0 - y);
+            let shaft = (12.0 - dx).min(y - 45.0).min(90.0 - y);
+            let alpha = ((head.max(shaft) + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            rgba.extend_from_slice(&[255, 255, 255, alpha]);
+        }
+    }
+    SkinImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// Procedural approach halo for the Arc cap, designed for additive blending.
 fn procedural_approach_arrow() -> SkinImage {
     let size = 128u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];

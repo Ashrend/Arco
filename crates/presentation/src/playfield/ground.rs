@@ -10,10 +10,10 @@ use super::{
 };
 
 const NOTE_HALF_WIDTH: f32 = 2.47 * 1.53 * 0.5;
-const AFFDATA_TAP_HALF_WIDTH: f32 = 3.82 * 0.5;
-const AFFDATA_HOLD_HALF_WIDTH: f32 = 3.825 * 0.5;
+const NATIVE_TAP_HALF_WIDTH: f32 = 3.82 * 0.5;
+const NATIVE_HOLD_HALF_WIDTH: f32 = 3.825 * 0.5;
 
-/// Affdata `ArcadeAlphaAppearance.TapAlpha`: fades notes in across world distance `90..100`.
+/// Fade notes in across world distance `90..100`.
 pub(super) fn tap_alpha(distance: f32) -> f32 {
     ((90.0 - distance) / 10.0).clamp(0.0, 1.0)
 }
@@ -22,7 +22,7 @@ fn approach_opacity(now: ChartTimeMs, note: ChartTimeMs) -> f32 {
     ((9000.0 - note.0.saturating_sub(now.0) as f32) / 1000.0).clamp(0.0, 1.0)
 }
 
-/// Affdata `ArcadeAlphaAppearance.TapLength`: scales tap depth by distance and scroll speed.
+/// Scale tap depth by distance and scroll speed.
 fn tap_length(distance: f32, velocity: f32) -> f32 {
     let speed_factor = (velocity.abs() * 0.015).clamp(1.0, 1.5);
     (2.0 + 3.4 * (distance / 100.0) * speed_factor).max(0.0)
@@ -227,7 +227,7 @@ fn draw_group<'a>(
                     continue;
                 }
                 let tap_half_width = match rig {
-                    CameraRig::Native => AFFDATA_TAP_HALF_WIDTH,
+                    CameraRig::Native => NATIVE_TAP_HALF_WIDTH,
                     CameraRig::ArcadePlus => NOTE_HALF_WIDTH,
                 };
                 let material = Material {
@@ -286,13 +286,13 @@ fn draw_group<'a>(
                     };
                     let (hold_half_width, color) = match rig {
                         CameraRig::Native => {
-                            // Affdata `ArcHoldNoteManager`: flash/miss multiplier modulates alpha.
+                            // The flash/miss multiplier modulates hold alpha.
                             let alpha =
                                 hold_opacity * brightness * if is_draft { 0.65 } else { 1.0 };
                             if alpha == 0.0 {
                                 continue;
                             }
-                            (AFFDATA_HOLD_HALF_WIDTH, selected_tint(alpha, selected))
+                            (NATIVE_HOLD_HALF_WIDTH, selected_tint(alpha, selected))
                         }
                         CameraRig::ArcadePlus => {
                             let alpha = hold_opacity * if is_draft { 0.65 } else { 1.0 };
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn passed_taps_shrink_with_signed_distance() {
-        // ArcadeAlphaAppearance.TapLength: past the judgment plane the note
+        // Past the judgment plane, the note
         // continues shrinking, including under negative BPM.
         assert!((tap_length(-25.0, 100.0) - 0.725).abs() < 1e-6);
         assert_eq!(tap_length(-100.0, 100.0), 0.0);

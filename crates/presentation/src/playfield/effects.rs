@@ -386,7 +386,7 @@ fn tap_flash(
     let u = (frame % columns) as f32 / columns as f32;
     let v = (frame / columns) as f32 / rows as f32;
     let half_size = match rig {
-        // Affdata `ArcTapNoteEffectComponent.PlayAt`: `size = 25.65 * frustum_h / 40 * aspect_scale`.
+        // Scale the effect sprite against frustum height and aspect ratio.
         CameraRig::Native => 0.5 * 25.65 * camera.effect_scale(),
         CameraRig::ArcadePlus => 3.0,
     };
@@ -412,7 +412,7 @@ fn long_flash(
     let low = particle[0].unwrap_or([0.4, 0.2, 0.4, 1.0]);
     let high = particle[1].unwrap_or([0.4, 0.2, 0.8, 1.0]);
     let position = camera.effect_position(position);
-    // Use Affdata `LongNote` ParticleSystem parameters consistently in both editor and
+    // Use the same long-note particle parameters in both editor and
     // preview modes so additive particles do not pile up into a blown-out core in editor view.
     let rate = 10.5_f64;
     let scale_factor = 1.1 * camera.effect_scale();
@@ -451,7 +451,7 @@ fn long_flash(
 }
 
 fn long_particle_color(seed: u32, low: [f32; 4], high: [f32; 4]) -> [f32; 4] {
-    // Affdata ArcLongNoteEffect.RefreshSkin assigns a TwoGradients startColor:
+    // Interpolate between the following particle start colors:
     // one constant end color and one start-color gradient with +/-0.1 RGB.
     // Both gradients have alpha 1. This is sampled at birth, not over lifetime.
     let variation = 0.2 * sample(seed, 0) - 0.1;
@@ -465,7 +465,7 @@ fn long_particle_color(seed: u32, low: [f32; 4], high: [f32; 4]) -> [f32; 4] {
     })
 }
 
-/// Affdata `ArcHitTypeEffects`: projects the 3D note anchor to 2D screen space, offsets
+/// Project the 3D note anchor to 2D screen space and offset
 /// upward by +80 (+110 for long notes) design px, rises +30 design px with cubic ease-out
 /// over 0.4 s, and fades linearly over 0.5 s (0.3 s for long notes).
 fn pure_popup(
