@@ -11,7 +11,7 @@ mod wall;
 
 use std::time::Instant;
 
-pub use arcs::SfxMesh;
+pub use arcs::{ArcTapInstance, ArcTapModelVertex, SfxMesh, arc_tap_box_model};
 pub use camera::{CameraMode, CameraRig, Viewport};
 pub use spectrum::{
     SPECTRUM_BLOCK_ROWS, SpectrumLayer, SpectrumSpan, SpectrumStyle, TrackSpectrum, spectrum_block,
@@ -127,16 +127,24 @@ pub struct Vertex {
     pub guide: Guide,
     pub note: Option<NoteHit>,
     pub selected: bool,
+    /// First vertex of the triangle pair emitted by Material::quad.
+    pub quad_start: bool,
 }
-
-pub const MAX_GPU_BUCKETS: usize = 32;
 
 #[derive(Clone, Copy, Default)]
 pub struct StaticTraceLayers {
     pub shadow: usize,
+    pub shadow_start: usize,
     pub body_start: usize,
     pub body_end: usize,
     pub head: usize,
+    pub head_start: usize,
+}
+
+pub struct TraceRun {
+    pub first: u32,
+    pub count: u32,
+    pub static_mesh: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -159,8 +167,40 @@ pub struct StaticTraceFrame<'a> {
     pub now_ms: i32,
     pub side: SkinSide,
     pub void_color: [f32; 4],
+    pub normal_palette: [[[f32; 4]; 4]; 2],
     pub layers: StaticTraceLayers,
     pub arc_body_splits: &'a [ArcBodySplit],
+    /// Trace index and two IEEE-754 depth words, in transparent draw order.
+    pub ordered: &'a [[u32; 3]],
+    pub shadow_runs: &'a [TraceRun],
+    pub head_runs: &'a [TraceRun],
+    pub excluded: &'a [u32],
+    pub judgment: &'a [u32],
+    pub visible_slopes: &'a [u32],
+}
+
+#[derive(Clone, Copy)]
+pub struct ArcTapBatch<'a> {
+    /// Draw both model runs before this vertex, after the connection layer.
+    pub before_vertex: usize,
+    /// SFX models precede ordinary ArcTaps in the same order as the CPU mesh.
+    pub sfx_count: usize,
+    pub instances: &'a [ArcTapInstance],
+    pub sfx_model: &'a SfxMesh,
+}
+
+#[derive(Clone, Copy)]
+pub struct NoteQuad {
+    pub corners: [[f32; 3]; 4],
+    pub color: [f32; 4],
+    pub texture: Texture,
+}
+
+#[derive(Clone, Copy)]
+pub struct NoteQuadBatch<'a> {
+    pub before_vertex: usize,
+    pub primary: &'a [NoteQuad],
+    pub secondary: &'a [NoteQuad],
 }
 
 pub struct PlayfieldFrame<'a> {
@@ -172,6 +212,15 @@ pub struct PlayfieldFrame<'a> {
     pub vertices: &'a [Vertex],
     pub spectrum: Option<TrackSpectrum<'a>>,
     pub static_traces: Option<StaticTraceFrame<'a>>,
+    pub arc_taps: Option<ArcTapBatch<'a>>,
+    pub ground_notes: Option<NoteQuadBatch<'a>>,
+    pub tap_shadows: Option<NoteQuadBatch<'a>>,
+    pub connections: Option<NoteQuadBatch<'a>>,
+    pub back_caps: Option<NoteQuadBatch<'a>>,
+    pub heights: Option<NoteQuadBatch<'a>>,
+    pub front_caps: Option<NoteQuadBatch<'a>>,
+    /// Animated judgment emits all tap flashes before the popup run; readbacks may alternate them.
+    pub grouped_judgments: bool,
     pub track_hit: Option<TrackHit>,
     pub track_time: Option<ChartTimeMs>,
     pub note_hit: Option<NoteHit>,
@@ -283,6 +332,7 @@ struct NoteScratch {
     ground: Vec<arcade_playback::IndexedGround>,
     arcs: Vec<arcade_playback::ArcCandidate>,
     connections: Vec<arcade_playback::ConnectionCandidate>,
+    connection_ranges: Vec<std::ops::Range<usize>>,
 }
 
 impl NoteScratch {
@@ -293,16 +343,21 @@ impl NoteScratch {
             (0..timeline.scroll_count())
                 .map(|slot| timeline.scroll_by_slot(slot).offset_at(preview.time)),
         );
-        timeline
-            .render_index()
-            .connection_candidates(&self.offsets, &mut self.connections);
+        timeline.render_index().connection_candidates(
+            &self.offsets,
+            &mut self.connection_ranges,
+            &mut self.connections,
+        );
     }
 }
 
 #[derive(Default)]
 pub struct Playfield {
+    /// Collect CPU stage boundaries for an explicitly sampled probe frame.
+    pub profile_prepare: bool,
     vertices: Vec<Vertex>,
     ground_foreground: Vec<Vertex>,
+    ground_quads: [Vec<NoteQuad>; 2],
     note_scratch: NoteScratch,
     arcs: arcs::ArcGeometry,
     beat_lines: Vec<BeatLine>,
@@ -329,6 +384,8 @@ pub struct Playfield {
     pub spectrum: Option<SpectrumLayer>,
     spectrum_spans: Vec<SpectrumSpan>,
     trace_capacity: usize,
+    instance_arc_taps: bool,
+    instance_note_quads: bool,
     trace_groups: Vec<StaticTraceGroupState>,
     trace_splits: Vec<ArcBodySplit>,
 }
@@ -337,6 +394,16 @@ impl Playfield {
     /// Enables GPU traces for renders consumed by a compatible PlayfieldPass.
     pub fn set_static_trace_capacity(&mut self, capacity: usize) {
         self.trace_capacity = capacity;
+    }
+
+    /// Enables ArcTap model instances for a desktop renderer.
+    pub fn set_arc_tap_instancing(&mut self, enabled: bool) {
+        self.instance_arc_taps = enabled;
+    }
+
+    /// Enables instanced ground notes, ArcTap shadows, and connection quads.
+    pub fn set_note_quad_instancing(&mut self, enabled: bool) {
+        self.instance_note_quads = enabled;
     }
 
     /// Builds the standard four-lane view. The pointer uses physical window pixels.
@@ -393,6 +460,17 @@ impl Playfield {
         preview: Option<Preview<'a>>,
         frame_time: Option<Instant>,
     ) -> PlayfieldFrame<'a> {
+        let start = self.profile_prepare.then(Instant::now);
+        let mut last = start;
+        let mut stage_ms = || {
+            last.as_mut().map_or(0.0, |last| {
+                let now = Instant::now();
+                let ms = (now - *last).as_secs_f64() * 1000.0;
+                *last = now;
+                ms
+            })
+        };
+        let mut scene_ms = 0.0;
         let mut track = self.track;
         let mut pose = Default::default();
         let rig_mix = self.camera_rig_mix.clamp(0.0, 1.0);
@@ -407,6 +485,7 @@ impl Playfield {
         if let Some(preview) = &preview {
             preview.timeline.sample_scene(preview.time, &mut self.scene);
             self.note_scratch.sample(preview);
+            scene_ms = stage_ms();
             track.opacity *= self.scene.lane_opacity;
             track.lane_widen = self.scene.lane_widen;
             track.camera_widen = self.scene.camera_widen;
@@ -529,6 +608,8 @@ impl Playfield {
             0
         };
         let mut static_traces = None;
+        let mut ground_vertex = 0;
+        self.ground_quads.iter_mut().for_each(Vec::clear);
         if let Some(preview) = preview {
             self.long_flashes.begin_sample(preview.time, frame_time);
             self.beat_lines.clear();
@@ -578,9 +659,18 @@ impl Playfield {
                 CameraRig::Native => 220.0 / 255.0,
                 CameraRig::ArcadePlus => 1.0,
             };
+            ground_vertex = self.vertices.len();
+            let instance_quads = self.instance_note_quads
+                && preview.draft.is_none()
+                && preview.selected.is_empty()
+                && (!pick_note || pointer.is_none());
+            let track_ms = stage_ms();
             ground::draw_notes(
-                &mut self.vertices,
-                &mut self.ground_foreground,
+                ground::Layers {
+                    holds: &mut self.vertices,
+                    foreground: &mut self.ground_foreground,
+                    quads: instance_quads.then_some(&mut self.ground_quads),
+                },
                 &preview,
                 ground::GroundStyle {
                     side: self.side,
@@ -592,6 +682,7 @@ impl Playfield {
                 &mut self.long_flashes,
                 &mut self.note_scratch,
             );
+            let ground_ms = stage_ms();
             let render = preview.timeline.render_index();
             let data = &render.static_traces;
             let mut gpu_time = i32::try_from(preview.time.0).ok().filter(|_| {
@@ -608,6 +699,15 @@ impl Playfield {
                         .all(|offset| offset.abs() <= f64::from(f32::MAX))
             });
             self.arcs.clear();
+            self.arcs.instance_quads = instance_quads;
+            self.arcs.instance_taps = self.instance_arc_taps
+                && preview.draft.is_none()
+                && preview.selected.is_empty()
+                && (!pick_note || pointer.is_none());
+            if gpu_time.is_some() {
+                self.arcs.prepare_traces(data);
+            }
+            let setup_ms = stage_ms();
             arcs::draw_notes(
                 &mut self.arcs,
                 &preview,
@@ -626,6 +726,7 @@ impl Playfield {
                 &mut self.long_flashes,
                 &mut self.note_scratch,
             );
+            let arcs_ms = stage_ms();
             if gpu_time.is_some() && !self.arcs.trace_splits(data, &mut self.trace_splits) {
                 gpu_time = None;
                 arcs::draw_notes(
@@ -643,11 +744,19 @@ impl Playfield {
                     &mut self.note_scratch,
                 );
             }
-            let layers = self.arcs.compose(&camera, &mut self.vertices, |vertices| {
-                if spectrum.is_none() && !self.hide_track_cursor {
-                    track::draw_cursor(vertices, track, cursor);
-                }
-            });
+            let splits_ms = stage_ms();
+            let layers = self.arcs.compose(
+                &camera,
+                &mut self.vertices,
+                gpu_time.is_some(),
+                self.note_skin.sfx_model.as_ref(),
+                |vertices| {
+                    if spectrum.is_none() && !self.hide_track_cursor {
+                        track::draw_cursor(vertices, track, cursor);
+                    }
+                },
+            );
+            let compose_ms = stage_ms();
             if let Some(now_ms) = gpu_time {
                 self.trace_groups.clear();
                 self.trace_groups
@@ -669,13 +778,21 @@ impl Playfield {
                     now_ms,
                     side: self.side,
                     void_color: self.note_skin.void.unwrap_or(arcs::DEFAULT_VOID_COLOR),
+                    normal_palette: arcs::normal_palette(&self.note_skin),
                     layers,
                     arc_body_splits: &self.trace_splits,
+                    ordered: &self.arcs.ordered,
+                    shadow_runs: &self.arcs.shadow_runs,
+                    head_runs: &self.arcs.head_runs,
+                    excluded: &self.arcs.excluded,
+                    judgment: &self.arcs.judgment,
+                    visible_slopes: &self.arcs.visible_slopes,
                 });
             }
             if spectrum.is_none() {
                 track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
             }
+            let groups_ms = stage_ms();
             self.judgment_effects.draw(
                 &mut self.vertices,
                 effects::EffectContext {
@@ -694,6 +811,13 @@ impl Playfield {
                 frame_time,
                 &self.note_scratch.offsets,
             );
+            if self.profile_prepare {
+                let effects_ms = stage_ms();
+                eprintln!(
+                    "prepare time={} scene={scene_ms:.3} track_camera={track_ms:.3} ground={ground_ms:.3} arc_setup={setup_ms:.3} draw_notes={arcs_ms:.3} trace_splits={splits_ms:.3} compose={compose_ms:.3} groups_sky={groups_ms:.3} effects={effects_ms:.3} ms",
+                    preview.time.0
+                );
+            }
             if !preview.selected.is_empty() {
                 for vertex in &mut self.vertices {
                     vertex.selected = vertex.note.is_some_and(|note| {
@@ -734,12 +858,41 @@ impl Playfield {
         if self.show_cover {
             track::draw_cover(&mut self.vertices, viewport);
         }
+        let [tap_shadows, back_caps, heights, front_caps, connections] =
+            preview.map_or([None; 5], |_| self.arcs.quad_batches());
         PlayfieldFrame {
             viewport,
             side: self.side,
             view_projection: camera.view_projection(),
             vertices: &self.vertices,
             static_traces,
+            arc_taps: (preview.is_some() && !self.arcs.tap_instances.is_empty()).then(|| {
+                ArcTapBatch {
+                    before_vertex: self.arcs.tap_vertex,
+                    sfx_count: self.arcs.sfx_count,
+                    instances: &self.arcs.tap_instances,
+                    sfx_model: self
+                        .note_skin
+                        .sfx_model
+                        .as_ref()
+                        .unwrap_or_else(|| SfxMesh::bundled()),
+                }
+            }),
+            ground_notes: self
+                .ground_quads
+                .iter()
+                .any(|quads| !quads.is_empty())
+                .then_some(NoteQuadBatch {
+                    before_vertex: ground_vertex,
+                    primary: &self.ground_quads[0],
+                    secondary: &self.ground_quads[1],
+                }),
+            tap_shadows,
+            back_caps,
+            heights,
+            front_caps,
+            grouped_judgments: frame_time.is_some(),
+            connections,
             spectrum: spectrum.map(|layer| TrackSpectrum {
                 data: &layer.data,
                 generation: layer.generation,

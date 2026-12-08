@@ -1,14 +1,15 @@
-use std::{collections::HashMap, time::Instant};
+use std::time::Instant;
 
 use arcade_chart::{ChartTimeMs, EventId};
+use rustc_hash::FxHashMap;
 
 #[derive(Default)]
 pub(super) struct LongFlashes {
-    counts: HashMap<EventId, u8>,
+    counts: FxHashMap<EventId, u8>,
     advance: bool,
     sample_time: Option<Instant>,
     last_global_time: Option<ChartTimeMs>,
-    arcs: HashMap<EventId, ArcVisualState>,
+    arcs: FxHashMap<EventId, ArcVisualState>,
     pub active: bool,
 }
 
@@ -47,7 +48,13 @@ impl LongFlashes {
             self.active = true;
             let count = self.counts.entry(id).or_default();
             *count = (*count + 1) % period;
+            if *count == 0 { 0.85 } else { 1.0 }
+        } else {
+            self.current_brightness(id)
         }
+    }
+
+    pub fn current_brightness(&self, id: EventId) -> f32 {
         if self.counts.get(&id) == Some(&0) {
             0.85
         } else {

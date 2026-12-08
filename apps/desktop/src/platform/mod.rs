@@ -1105,6 +1105,10 @@ impl ViewportWindow {
                 0
             },
         );
+        self.playfield
+            .set_arc_tap_instancing(playing || player_mode);
+        self.playfield
+            .set_note_quad_instancing(playing || player_mode);
         let frame = if self.chart.document.is_some() {
             self.playfield
                 .render_preview(viewport, pointer, preview, now)

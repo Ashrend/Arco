@@ -10,6 +10,7 @@ publish = false
 arcade-chart = { path = "../chart" }
 arcade-editor = { path = "../editor" }
 arcade-playback = { path = "../playback" }
+rustc-hash = "2.1"
 
 [dev-dependencies]
 arcade-aff = { path = "../aff" }

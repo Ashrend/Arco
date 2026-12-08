@@ -1,8 +1,10 @@
+mod arc_tap_gpu;
 mod copy;
 mod filter;
 #[cfg(test)]
 mod gameplay_probe;
 mod image_job;
+mod note_quad_gpu;
 mod playfield;
 mod selection;
 mod skin;
@@ -36,7 +38,21 @@ async fn request_playfield_device(
 ) -> Result<(gpu::Device, gpu::Queue), gpu::RequestDeviceError> {
     let required_features = gpu::Features::TEXTURE_BINDING_ARRAY
         | gpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-        | (adapter.features() & gpu::Features::INDIRECT_FIRST_INSTANCE);
+        | (adapter.features()
+            & (gpu::Features::INDIRECT_FIRST_INSTANCE | gpu::Features::DUAL_SOURCE_BLENDING));
+    #[cfg(test)]
+    let required_features = if std::env::var_os("ARCADE_PERF_PROFILE").is_some()
+        && adapter.features().contains(
+            gpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | gpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
+        ) {
+        required_features
+            | gpu::Features::TIMESTAMP_QUERY
+            | gpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+            | gpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+    } else {
+        required_features
+    };
     adapter
         .request_device(&gpu::DeviceDescriptor {
             required_features,

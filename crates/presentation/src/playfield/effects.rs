@@ -1,10 +1,11 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
 use arcade_chart::{ChartTimeMs, EventId, EventKind};
 use arcade_playback::{IndexedInputHold, IndexedInstantHit, IndexedNormalArc, SceneFrame};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     CameraRig, Preview, Texture, Vertex, arcs::judgment_point_for_rig, camera::Camera,
@@ -17,8 +18,8 @@ pub(super) struct JudgmentEffects {
     hits: Vec<Hit>,
     pure_hits: Vec<PureHit>,
     emitters: HashMap<Emitter, EmitterState>,
-    played_emitters: HashSet<Emitter>,
-    cell_counts: HashMap<(i32, i32), u8>,
+    played_emitters: FxHashSet<Emitter>,
+    cell_counts: FxHashMap<(i32, i32), u8>,
     long_effects: HashMap<Emitter, LongEffect>,
     candidates: Vec<EffectCandidate>,
 }
@@ -136,7 +137,7 @@ impl JudgmentEffects {
         let long_effects = &mut self.long_effects;
         let mut tap = |vertices: &mut Vec<Vertex>,
                        pure_hits: &mut Vec<PureHit>,
-                       cell_counts: &mut HashMap<(i32, i32), u8>,
+                       cell_counts: &mut FxHashMap<(i32, i32), u8>,
                        time: ChartTimeMs,
                        anchor,
                        sfx| {
@@ -336,7 +337,7 @@ impl JudgmentEffects {
 
 fn spawn_pure(
     pure_hits: &mut Vec<PureHit>,
-    cell_counts: &mut HashMap<(i32, i32), u8>,
+    cell_counts: &mut FxHashMap<(i32, i32), u8>,
     started: Instant,
     anchor: [f32; 3],
     long_note: bool,

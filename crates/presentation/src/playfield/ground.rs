@@ -3,9 +3,9 @@ use arcade_playback::flick_world as flick_center;
 use arcade_playback::{BeatLine, IndexedGround, SceneFrame, ScrollMap};
 
 use super::{
-    CameraMode, CameraRig, GuideAxis, NoteHit, Preview, SkinSide, Texture, Vertex,
+    CameraMode, CameraRig, GuideAxis, NoteHit, NoteQuad, Preview, SkinSide, Texture, Vertex,
     flash::LongFlashes,
-    mesh::{MINIMUM_HALF_PIXELS, Material, selected_tint, strip},
+    mesh::{MINIMUM_HALF_PIXELS, Material, floor_corners, selected_tint, strip},
     track::lane_center,
 };
 
@@ -62,18 +62,13 @@ pub(super) struct GroundStyle {
 }
 
 pub(super) fn draw_notes(
-    vertices: &mut Vec<Vertex>,
-    foreground: &mut Vec<Vertex>,
+    mut layers: Layers<'_>,
     preview: &Preview<'_>,
     style: GroundStyle,
     scene: &SceneFrame,
     flashes: &mut LongFlashes,
     scratch: &mut super::NoteScratch,
 ) {
-    let mut layers = Layers {
-        holds: vertices,
-        foreground,
-    };
     let style = Style {
         side: style.side,
         camera: style.camera,
@@ -83,7 +78,7 @@ pub(super) fn draw_notes(
     };
     let timeline = preview.timeline;
     for (slot, index) in timeline.render_index().groups.iter().enumerate() {
-        if index.id.is_some_and(|id| scene.is_group_hidden(id)) {
+        if !index.has_ground_notes() || index.id.is_some_and(|id| scene.is_group_hidden(id)) {
             continue;
         }
         let group = slot
@@ -92,10 +87,17 @@ pub(super) fn draw_notes(
         let attributes = group.map(|group| &group.attributes);
         let events = group.map_or_else(|| preview.chart.events(), |group| group.events());
         let now_offset = scratch.offsets[index.scroll_slot];
+        let no_input = attributes.is_some_and(TimingGroupAttributes::no_input);
+        let oldest = if preview.auto_judge && !no_input {
+            preview.time
+        } else {
+            ChartTimeMs(preview.time.0.saturating_sub(120))
+        };
         index.ground_candidates(
             preview.time,
             now_offset,
-            preview.auto_judge || attributes.is_some_and(TimingGroupAttributes::no_input),
+            preview.auto_judge || no_input,
+            oldest,
             &mut scratch.ground,
         );
         draw_group(
@@ -141,9 +143,27 @@ pub(super) fn draw_notes(
     layers.holds.append(layers.foreground);
 }
 
-struct Layers<'a> {
-    holds: &'a mut Vec<Vertex>,
-    foreground: &'a mut Vec<Vertex>,
+pub(super) struct Layers<'a> {
+    pub holds: &'a mut Vec<Vertex>,
+    pub foreground: &'a mut Vec<Vertex>,
+    pub quads: Option<&'a mut [Vec<NoteQuad>; 2]>,
+}
+
+impl Layers<'_> {
+    fn quad(&mut self, material: Material, corners: [[f32; 3]; 4], foreground: bool) {
+        if let Some(quads) = &mut self.quads {
+            if corners.iter().flatten().all(|value| value.is_finite()) {
+                quads[usize::from(foreground)].push(material.note_quad(corners));
+            }
+        } else {
+            let vertices = if foreground {
+                &mut self.foreground
+            } else {
+                &mut self.holds
+            };
+            material.quad(vertices, corners);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -210,16 +230,19 @@ fn draw_group<'a>(
                     CameraRig::Native => AFFDATA_TAP_HALF_WIDTH,
                     CameraRig::ArcadePlus => NOTE_HALF_WIDTH,
                 };
-                Material {
+                let material = Material {
                     color: selected_tint(if is_draft { alpha * 0.65 } else { alpha }, selected),
                     note: hit,
                     ..Material::sprite(Texture::Tap(side))
-                }
-                .floor(
-                    layers.foreground,
-                    strip(lane_center(note.lane), tap_half_width),
-                    [-distance - length, -distance],
-                    0.04,
+                };
+                layers.quad(
+                    material,
+                    floor_corners(
+                        strip(lane_center(note.lane), tap_half_width),
+                        [-distance - length, -distance],
+                        0.04,
+                    ),
+                    true,
                 );
             }
             EventKind::Hold(note)
@@ -283,16 +306,15 @@ fn draw_group<'a>(
                             (NOTE_HALF_WIDTH, color)
                         }
                     };
-                    Material {
+                    let material = Material {
                         color,
                         note: hit,
                         ..Material::sprite(Texture::Hold(side, selected || judging))
-                    }
-                    .floor(
-                        layers.holds,
-                        strip(lane_center(note.lane), hold_half_width),
-                        bounds,
-                        0.03,
+                    };
+                    layers.quad(
+                        material,
+                        floor_corners(strip(lane_center(note.lane), hold_half_width), bounds, 0.03),
+                        false,
                     );
                 }
             }
@@ -302,14 +324,15 @@ fn draw_group<'a>(
                 let distance = (offset - now_offset) as f32;
                 let alpha = approach_opacity(now, note.timing);
                 if (-100.0..100.0).contains(&distance) && alpha > 0.0 {
-                    Material {
+                    let material = Material {
                         note: hit,
                         color: selected_tint(alpha * if is_draft { 0.65 } else { 1.0 }, selected),
                         ..Material::sprite(Texture::Flick)
-                    }
-                    .quad(
-                        layers.foreground,
+                    };
+                    layers.quad(
+                        material,
                         flick_quad(note.position, note.velocity, -distance),
+                        true,
                     );
                 }
             }

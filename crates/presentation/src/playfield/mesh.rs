@@ -1,4 +1,4 @@
-use super::{Guide, GuideAxis, NoteHit, Texture, Vertex};
+use super::{Guide, GuideAxis, NoteHit, NoteQuad, Texture, Vertex};
 
 /// A pixel centre lies at most half a pixel from any line, so this half-width reaches every
 /// pixel a line crosses.
@@ -38,6 +38,31 @@ impl Material {
     pub fn quad(self, vertices: &mut Vec<Vertex>, corners: [[f32; 3]; 4]) {
         let [[left, bottom], [right, top]] = self.uv;
         let coordinates = [[left, bottom], [left, top], [right, top], [right, bottom]];
+        if corners.iter().flatten().all(|value| value.is_finite()) {
+            let [a, b, c, d] = std::array::from_fn(|index| Vertex {
+                position: corners[index],
+                color: self.color,
+                uv: coordinates[index],
+                texture: self.texture,
+                screen_space: self.screen_space,
+                guide: Guide::default(),
+                note: self.note,
+                selected: false,
+                quad_start: false,
+            });
+            vertices.extend([
+                Vertex {
+                    quad_start: true,
+                    ..a
+                },
+                b,
+                c,
+                a,
+                c,
+                d,
+            ]);
+            return;
+        }
         self.triangle(
             vertices,
             [corners[0], corners[1], corners[2]],
@@ -48,6 +73,16 @@ impl Material {
             [corners[0], corners[2], corners[3]],
             [coordinates[0], coordinates[2], coordinates[3]],
         );
+    }
+
+    pub fn note_quad(self, corners: [[f32; 3]; 4]) -> NoteQuad {
+        debug_assert_eq!(self.uv, [[0., 1.], [1., 0.]]);
+        debug_assert!(!self.screen_space);
+        NoteQuad {
+            corners,
+            color: self.color,
+            texture: self.texture,
+        }
     }
 
     pub fn triangle(self, vertices: &mut Vec<Vertex>, positions: [[f32; 3]; 3], uv: [[f32; 2]; 3]) {
@@ -63,19 +98,12 @@ impl Material {
             guide: Guide::default(),
             note: self.note,
             selected: false,
+            quad_start: false,
         }));
     }
 
     pub fn floor(self, vertices: &mut Vec<Vertex>, x: [f32; 2], z: [f32; 2], y: f32) {
-        self.quad(
-            vertices,
-            [
-                [x[0], y, z[1]],
-                [x[0], y, z[0]],
-                [x[1], y, z[0]],
-                [x[1], y, z[1]],
-            ],
-        );
+        self.quad(vertices, floor_corners(x, z, y));
     }
 
     pub fn floor_guide(
@@ -93,15 +121,7 @@ impl Material {
     }
 
     pub fn wall(self, vertices: &mut Vec<Vertex>, x: [f32; 2], y: [f32; 2], z: f32) {
-        self.quad(
-            vertices,
-            [
-                [x[0], y[0], z],
-                [x[0], y[1], z],
-                [x[1], y[1], z],
-                [x[1], y[0], z],
-            ],
-        );
+        self.quad(vertices, wall_corners(x, y, z));
     }
 
     pub fn wall_guide(
@@ -117,6 +137,24 @@ impl Material {
         self.wall(vertices, x, y, z);
         stamp_guide(&mut vertices[start..], axis, minimum);
     }
+}
+
+pub(super) fn wall_corners(x: [f32; 2], y: [f32; 2], z: f32) -> [[f32; 3]; 4] {
+    [
+        [x[0], y[0], z],
+        [x[0], y[1], z],
+        [x[1], y[1], z],
+        [x[1], y[0], z],
+    ]
+}
+
+pub(super) fn floor_corners(x: [f32; 2], z: [f32; 2], y: f32) -> [[f32; 3]; 4] {
+    [
+        [x[0], y, z[1]],
+        [x[0], y, z[0]],
+        [x[1], y, z[0]],
+        [x[1], y, z[1]],
+    ]
 }
 
 /// Records how far each vertex of a thin quad sits from its centre across `axis`.

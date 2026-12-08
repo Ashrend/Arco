@@ -55,8 +55,41 @@ fn vertex_main(
     return FragmentInput(clip, color, uv, tex_info);
 }
 
+@vertex
+fn vertex_arc_tap(
+    @location(0) offset: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) textures: vec2<u32>,
+    @location(3) center: vec3<f32>,
+    @location(4) half_width: f32,
+    @location(5) color: vec4<f32>,
+    @location(6) conflict: u32,
+) -> FragmentInput {
+    // X scales by +/-1 for a box. SFX offsets already include the OBJ scale.
+    let point = center + vec3<f32>(offset.x * half_width, offset.yz);
+    return FragmentInput(camera.transform * vec4<f32>(point, 1.0), color, uv, textures[conflict]);
+}
+
+@vertex
+fn vertex_note_quad(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) c: vec3<f32>,
+    @location(3) d: vec3<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) texture: u32,
+) -> FragmentInput {
+    let corner = array(0u, 1u, 2u, 0u, 2u, 3u)[vertex];
+    let position = array(a, b, c, d)[corner];
+    let uv = array(vec2<f32>(0.0, 1.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0))[corner];
+    return FragmentInput(camera.transform * vec4<f32>(position, 1.0), color, uv, texture);
+}
+
 fn sample_skin(input: FragmentInput) -> vec4<f32> {
     let slot = input.tex_info & 0xffffu;
+    // Slot zero is the immutable white texel for shadows, connections and solid geometry.
+    if slot == 0u { return vec4<f32>(1.0); }
     // Skin textures use one mip level and identical min/mag filters.
     if (input.tex_info & 0x10000u) != 0u {
         return textureSampleLevel(skin_textures[slot], skin_sampler_repeat, input.uv, 0.0);
@@ -80,6 +113,20 @@ fn fragment_tap_effect(input: FragmentInput) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(color.rgb * color.a, color.a);
+}
+
+fn is_tap_effect(texture: u32) -> bool {
+    let slot = texture & 0xffffu;
+    return slot == 15u || slot == 16u;
+}
+
+@fragment
+fn fragment_judgment_light(input: FragmentInput) -> @location(0) vec4<f32> {
+    let color = sample_skin(input) * input.color;
+    if color.a < 0.004 {
+        discard;
+    }
+    return vec4<f32>(color.rgb * select(1.0, color.a, is_tap_effect(input.tex_info)), color.a);
 }
 
 @fragment

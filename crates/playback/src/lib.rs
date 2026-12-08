@@ -16,9 +16,9 @@ use arcade_chart::{
 
 pub use render_index::{
     ArcCandidate, ArcCandidatePath, ArcScroll, ArcSortKey, ConnectionCandidate, IndexedArc,
-    IndexedGround, IndexedInputHold, IndexedInstantHit, IndexedNormalArc, RenderGroup, RenderIndex,
-    StaticTraceData, arc_base_order, arc_sort_key, arc_world, flick_world, ground_anchor,
-    split_offset,
+    IndexedGround, IndexedInputHold, IndexedInstantHit, IndexedNormalArc, NativeArcSampling,
+    RenderGroup, RenderIndex, StaticTraceData, arc_base_order, arc_sort_key, arc_world,
+    flick_world, ground_anchor, split_offset,
 };
 
 pub use scene::{CameraFrame, RedlineCue, SceneFrame};
@@ -240,13 +240,21 @@ impl Timeline {
     }
 
     pub fn ground_taps_at(&self, time: ChartTimeMs) -> &[GroundTap] {
+        &self.ground_taps[self.ground_tap_range(time)]
+    }
+
+    pub fn connected_ground_taps(&self, tap: &render_index::IndexedArcTap) -> &[GroundTap] {
+        &self.ground_taps[tap.ground_range()]
+    }
+
+    fn ground_tap_range(&self, time: ChartTimeMs) -> std::ops::Range<usize> {
         let start = self
             .ground_taps
             .partition_point(|tap| tap.time.0 < time.0.saturating_sub(1));
         let end = self
             .ground_taps
             .partition_point(|tap| tap.time.0 <= time.0.saturating_add(1));
-        &self.ground_taps[start..end]
+        start..end
     }
 }
 

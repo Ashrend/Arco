@@ -1,10 +1,14 @@
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use arcade_chart::TimingGroupAttributes;
 
 use super::super::{
     NoteHit, SkinSide, Texture, Vertex,
-    mesh::{Material, selected_tint, strip},
+    camera::Camera,
+    mesh::{Material, floor_corners, selected_tint, strip},
 };
 use super::ArcGeometry;
 
@@ -13,6 +17,7 @@ const SFX_OBJ: &str = include_str!(concat!(
     "/../../assets/skins/Arcade-Go/Playfield/Note/SfxArcTap/SfxArcTap.obj"
 ));
 
+#[derive(Clone, Copy)]
 pub(super) struct Appearance {
     pub hit: Option<NoteHit>,
     pub side: SkinSide,
@@ -26,7 +31,12 @@ pub(super) struct Appearance {
     pub selected: bool,
 }
 
-pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&SfxMesh>) {
+pub(super) fn draw(
+    vertices: &mut ArcGeometry,
+    camera: &Camera,
+    spec: Appearance,
+    model: Option<&SfxMesh>,
+) {
     let [x, _, z] = spec.position;
     // Affdata `ArcSkinManager.GetArcTapShadowTint`: black (alpha 100/255) on Light,
     // white (alpha 70/255) on Conflict.
@@ -44,7 +54,9 @@ pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&
         SkinSide::Light => [0.0, 0.0, 0.0, shadow_alpha * (100.0 / 255.0)],
         SkinSide::Conflict => [1.0, 1.0, 1.0, shadow_alpha * (70.0 / 255.0)],
     };
-    vertices.object([x, 0.028, z], |vertices| {
+    vertices.note_quad(
+        camera,
+        [x, 0.028, z],
         Material {
             color: shadow_color,
             ..Material::sprite(if spec.sfx {
@@ -52,21 +64,26 @@ pub(super) fn draw(vertices: &mut ArcGeometry, spec: Appearance, model: Option<&
             } else {
                 Texture::ArcTapShadow
             })
-        }
-        .floor(
-            vertices,
+        },
+        floor_corners(
             strip(x, 2.125 * spec.width),
             strip(shadow_z, 0.6 * spec.shadow_depth_scale),
             0.06,
-        );
-    });
-    vertices.object(spec.position, |vertices| {
-        if spec.sfx {
-            draw_sfx(vertices, &spec, model);
-        } else {
-            draw_box(vertices, &spec);
-        }
-    });
+        ),
+    );
+    if vertices.instance_taps {
+        vertices.push_tap(spec);
+        return;
+    }
+    vertices.object(spec.position, |vertices| draw_model(vertices, &spec, model));
+}
+
+pub(super) fn draw_model(vertices: &mut Vec<Vertex>, spec: &Appearance, model: Option<&SfxMesh>) {
+    if spec.sfx {
+        draw_sfx(vertices, spec, model);
+    } else {
+        draw_box(vertices, spec);
+    }
 }
 
 pub(super) fn fall_direction(attributes: Option<&TimingGroupAttributes>) -> [f32; 3] {
@@ -82,25 +99,14 @@ pub(super) fn fall_direction(attributes: Option<&TimingGroupAttributes>) -> [f32
 
 fn draw_box(vertices: &mut Vec<Vertex>, spec: &Appearance) {
     let [x, y, z] = spec.position;
-    // Affdata `ArcArcTap.NormalArcTapScale = (-4.4625, 0.6, -1.2)`.
-    let half_w = match spec.rig {
-        super::super::CameraRig::Native => 4.4625 * 0.5 * spec.width,
-        super::super::CameraRig::ArcadePlus => 2.125 * spec.width,
-    };
+    let half_w = spec.half_width();
     let x = strip(x, half_w);
     // The prefab scales a centered Unity cube, whose origin is Model.localPosition.
     let y = strip(y, 0.3);
     let z = strip(z, 0.6);
     let material = Material {
         note: spec.hit,
-        color: if let Some(mut color) = spec.designant
-            && !spec.selected
-        {
-            color[3] *= spec.alpha;
-            color
-        } else {
-            selected_tint(spec.alpha, spec.selected)
-        },
+        color: spec.tint(),
         ..Material::sprite(Texture::ArcTap(spec.side))
     };
     for height in y {
@@ -123,11 +129,9 @@ fn draw_box(vertices: &mut Vec<Vertex>, spec: &Appearance) {
 }
 
 fn draw_sfx(vertices: &mut Vec<Vertex>, spec: &Appearance, model: Option<&SfxMesh>) {
-    static MODEL: OnceLock<SfxMesh> = OnceLock::new();
-    let model = model.unwrap_or_else(|| {
-        MODEL.get_or_init(|| SfxMesh::parse(SFX_OBJ).expect("bundled SFX OBJ is valid"))
-    });
-    for face in &model.0 {
+    let model = model.unwrap_or_else(|| SfxMesh::bundled());
+    let color = spec.tint();
+    for face in &model.faces {
         let points = face.points.map(|[x, y, z]| {
             [
                 spec.position[0] - x * 4.2 * spec.width,
@@ -137,7 +141,7 @@ fn draw_sfx(vertices: &mut Vec<Vertex>, spec: &Appearance, model: Option<&SfxMes
         });
         Material {
             note: spec.hit,
-            color: selected_tint(spec.alpha, spec.selected),
+            color,
             ..Material::sprite(Texture::SfxArcTap(spec.side, face.core))
         }
         .triangle(vertices, points, face.uv);
@@ -150,11 +154,135 @@ struct Face {
     core: bool,
 }
 
-pub struct SfxMesh(Vec<Face>);
+#[derive(Clone, Copy)]
+pub struct ArcTapInstance {
+    pub position: [f32; 3],
+    pub half_width: f32,
+    pub color: [f32; 4],
+}
+
+impl Appearance {
+    fn half_width(self) -> f32 {
+        // Affdata ArcArcTap.NormalArcTapScale = (-4.4625, 0.6, -1.2).
+        match self.rig {
+            super::super::CameraRig::Native => 4.4625 * 0.5 * self.width,
+            super::super::CameraRig::ArcadePlus => 2.125 * self.width,
+        }
+    }
+
+    fn tint(self) -> [f32; 4] {
+        if let Some(mut color) = self.designant
+            && !self.selected
+            && !self.sfx
+        {
+            color[3] *= self.alpha;
+            color
+        } else {
+            selected_tint(self.alpha, self.selected)
+        }
+    }
+
+    pub(super) fn instance(self, mesh: &SfxMesh) -> Option<ArcTapInstance> {
+        // The instanced SFX model already has its authored scale baked into
+        // its vertices. Variable-width SFX and overflowing coordinates use
+        // per-triangle CPU validation, as does the picking path.
+        let half_width = if self.sfx { 1.0 } else { self.half_width() };
+        let extent = if self.sfx {
+            if self.width != 1.0 {
+                return None;
+            }
+            mesh.extent
+        } else {
+            [half_width.abs(), 0.3, 0.6]
+        };
+        if (0..3).any(|axis| !(self.position[axis].abs() + extent[axis]).is_finite()) {
+            return None;
+        }
+        Some(ArcTapInstance {
+            position: self.position,
+            half_width,
+            color: self.tint(),
+        })
+    }
+}
+
+/// A model triangle corner in ArcTap-local coordinates.
+pub struct ArcTapModelVertex {
+    pub offset: [f32; 3],
+    pub uv: [f32; 2],
+    pub core: bool,
+}
+
+pub fn arc_tap_box_model() -> Vec<ArcTapModelVertex> {
+    let mut vertices = Vec::new();
+    draw_box(
+        &mut vertices,
+        &Appearance {
+            hit: None,
+            side: SkinSide::Light,
+            rig: super::super::CameraRig::Native,
+            position: [0.0; 3],
+            width: 1.0,
+            shadow_depth_scale: 1.0,
+            alpha: 1.0,
+            sfx: false,
+            designant: None,
+            selected: false,
+        },
+    );
+    vertices
+        .into_iter()
+        .map(|v| ArcTapModelVertex {
+            offset: [v.position[0].signum(), v.position[1], v.position[2]],
+            uv: v.uv,
+            core: false,
+        })
+        .collect()
+}
+
+pub struct SfxMesh {
+    faces: Vec<Face>,
+    extent: [f32; 3],
+    generation: u64,
+}
 
 impl SfxMesh {
     pub fn parse(obj: &str) -> Option<Self> {
-        parse_model(obj).filter(|faces| !faces.is_empty()).map(Self)
+        static GENERATION: AtomicU64 = AtomicU64::new(1);
+        let faces = parse_model(obj).filter(|faces| !faces.is_empty())?;
+        let mut extent = [0.0_f32; 3];
+        for point in faces.iter().flat_map(|face| face.points) {
+            for (extent, position) in extent.iter_mut().zip(point) {
+                *extent = extent.max((position * 4.2).abs());
+            }
+        }
+        Some(Self {
+            faces,
+            extent,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
+    pub(in crate::playfield) fn bundled() -> &'static Self {
+        static MODEL: OnceLock<SfxMesh> = OnceLock::new();
+        MODEL.get_or_init(|| Self::parse(SFX_OBJ).expect("bundled SFX OBJ is valid"))
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn model_vertices(&self) -> impl Iterator<Item = ArcTapModelVertex> + '_ {
+        self.faces.iter().flat_map(|face| {
+            face.points
+                .into_iter()
+                .zip(face.uv)
+                .map(|([x, y, z], uv)| ArcTapModelVertex {
+                    offset: [-(x * 4.2), y * 4.2, z * 4.2],
+                    uv,
+                    core: face.core,
+                })
+        })
     }
 }
 

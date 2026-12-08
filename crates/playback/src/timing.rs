@@ -66,6 +66,10 @@ impl ScrollMap {
         self.offset(time)
     }
 
+    pub(crate) fn is_forward_only(&self) -> bool {
+        self.points.iter().all(|point| point.rate >= 0.0)
+    }
+
     /// Integrated offset and velocity (world units per second) at a chart time.
     pub fn offset_and_velocity_at(&self, time: ChartTimeMs) -> (f64, f64) {
         self.points

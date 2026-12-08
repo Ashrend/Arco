@@ -2,7 +2,7 @@ mod geometry;
 mod shape;
 mod tap;
 pub(super) use geometry::ArcGeometry;
-pub use tap::SfxMesh;
+pub use tap::{ArcTapInstance, ArcTapModelVertex, SfxMesh, arc_tap_box_model};
 
 use arcade_chart::{
     ArcLineType, ArcNote, ArcSpec, ChartTimeMs, EventId, EventKind, TimingGroupAttributes,
@@ -46,6 +46,8 @@ pub(super) fn draw_notes(
         (super::CameraRig::Native, TracePath::Gpu) => ArcCandidatePath::NativeGpu,
         (super::CameraRig::Native, _) => ArcCandidatePath::Native,
     };
+    let camera_x = camera.view_projection()[0];
+    let flat_shadows = camera_x[1] == 0.0 && camera_x[3] == 0.0;
     let mut connections = scratch.connections.as_slice();
     for (slot, group) in render.groups.iter().enumerate() {
         let group_connections = RenderIndex::take_connections(&mut connections, slot);
@@ -68,6 +70,28 @@ pub(super) fn draw_notes(
             &mut scratch.arcs,
         );
         let events = chart_group.map_or_else(|| preview.chart.events(), |group| group.events());
+        let draw = |note, id, indexed| ArcDraw {
+            group_key: group.id.map_or(0, |id| id.raw() as i32),
+            note,
+            id,
+            scroll: timeline.scroll_by_slot(group.scroll_slot),
+            now_offset,
+            offsets: &scratch.offsets,
+            indexed,
+            native_points: indexed.map_or(&[][..], |arc| group.native_points(arc)),
+            preview,
+            side,
+            skin,
+            rig,
+            camera,
+            no_input,
+            trace_col: attributes.is_some_and(TimingGroupAttributes::trace_col),
+            group_hidden,
+            ghost: false,
+            scene,
+            path,
+        };
+        let fall = tap::fall_direction(attributes);
         for &candidate in &scratch.arcs {
             let event = &events[candidate.event_index];
             if preview.draft.is_some_and(|draft| draft.hides(event.id)) {
@@ -78,30 +102,17 @@ pub(super) fn draw_notes(
             };
             let indexed = candidate.is_body().then(|| &group.arcs[candidate.index]);
             if path == TracePath::RestoreFuture
-                && !indexed.is_some_and(|arc| arc.gpu_static && note.spec.timing > preview.time)
+                && !indexed.and_then(|arc| arc.gpu_trace).is_some_and(|trace| {
+                    !vertices.is_trace_excluded(trace)
+                        && (note.spec.timing > preview.time
+                            || note.spec.timing == note.spec.end_timing)
+                })
+                && indexed.is_none_or(|arc| arc.gpu_segments.is_empty())
             {
                 continue;
             }
             vertices.event_order = group.event_base + candidate.event_index as u32;
-            let arc = ArcDraw {
-                group_key: group.id.map_or(0, |id| id.raw() as i32),
-                note,
-                id: event.id,
-                scroll: timeline.scroll_by_slot(group.scroll_slot),
-                now_offset,
-                offsets: &scratch.offsets,
-                indexed,
-                preview,
-                side,
-                skin,
-                rig,
-                camera,
-                no_input,
-                trace_col: attributes.is_some_and(TimingGroupAttributes::trace_col),
-                group_hidden,
-                ghost: false,
-                scene,
-            };
+            let arc = draw(note, event.id, indexed);
             if indexed.is_some() {
                 arc.draw_body(vertices, flashes);
             } else {
@@ -112,6 +123,7 @@ pub(super) fn draw_notes(
                 arc.draw_tap(
                     vertices,
                     TapDraw {
+                        ground: timeline.connected_ground_taps(tap),
                         hit: NoteHit {
                             id: tap.tap_id,
                             parent_arc: (!tap.is_sized_tap).then_some(tap.parent_id),
@@ -122,8 +134,55 @@ pub(super) fn draw_notes(
                         offset: tap.offset,
                         velocity: tap.velocity,
                     },
-                    tap::fall_direction(attributes),
+                    fall,
                 );
+            }
+        }
+        if path == TracePath::Gpu && !group_hidden {
+            for candidate in group.static_arcs(now_offset, flat_shadows) {
+                let instance = candidate.trace;
+                let trace = &render.static_traces.traces[instance as usize];
+                let zero = trace.flags & 4 != 0;
+                let timing = ChartTimeMs(i64::from(trace.timing_ms));
+                if !zero && timing <= preview.time {
+                    continue;
+                }
+                let depths @ [start, end] = trace.native_depths(now_offset);
+                if zero
+                    && (start > 0.0
+                        || (preview.time > timing
+                            && trace.flags & 8 != 0
+                            && preview.time.0 > i64::from(trace.zero_length_end_ms)))
+                {
+                    continue;
+                }
+                let near = start.max(end);
+                let far = start.min(end);
+                let body = near >= -90.0 && far <= 90.0;
+                let head = trace.flags & 2 != 0
+                    && preview.time <= timing
+                    && start <= 90.0
+                    && start + 0.15 >= -90.0;
+                vertices.event_order = group.event_base + candidate.event_index;
+                // The CPU clips individual triangles before projection. Preserve
+                // that tessellation where either layer meets a Z clipping plane.
+                if (body && (far < -90.0 || near > 90.0))
+                    || (head && (start < -90.0 || start + 0.15 > 90.0))
+                {
+                    vertices.exclude_trace(instance);
+                    let arc = &group.arcs[candidate.arc_index as usize];
+                    let EventKind::Arc(note) = &events[candidate.event_index as usize].kind else {
+                        unreachable!()
+                    };
+                    draw(note, arc.id, Some(arc)).draw_body(vertices, flashes);
+                    continue;
+                }
+                let distinct = trace.world_start != trace.world_end || start != end;
+                // Equal-Z ground quads cannot cover a pixel when world X
+                // changes neither clip-space Y nor W.
+                let shadow = (body && distinct && (start != end || !flat_shadows))
+                    .then(|| (trace.world_start[0] + trace.world_end[0]) * 0.5);
+                vertices.ordered_trace(camera, instance, depths, shadow, head);
             }
         }
     }
@@ -153,6 +212,7 @@ pub(super) fn draw_notes(
             now_offset: scratch.offsets[scroll_slot],
             offsets: &scratch.offsets,
             indexed: None,
+            native_points: &[],
             preview,
             side,
             skin,
@@ -163,12 +223,14 @@ pub(super) fn draw_notes(
             group_hidden: false,
             ghost: true,
             scene,
+            path: TracePath::Cpu,
         }
         .draw_draft(vertices, attributes, draft.only_taps, flashes);
     }
 }
 
-struct TapDraw {
+struct TapDraw<'a> {
+    ground: &'a [arcade_playback::GroundTap],
     hit: NoteHit,
     time: ChartTimeMs,
     coordinates: [f32; 2],
@@ -185,6 +247,7 @@ struct ArcDraw<'a> {
     now_offset: f64,
     offsets: &'a [f64],
     indexed: Option<&'a IndexedArc>,
+    native_points: &'a [[f32; 2]],
     preview: &'a Preview<'a>,
     side: SkinSide,
     skin: &'a NoteSkin,
@@ -195,6 +258,7 @@ struct ArcDraw<'a> {
     group_hidden: bool,
     ghost: bool,
     scene: &'a SceneFrame,
+    path: TracePath,
 }
 
 impl ArcDraw<'_> {
@@ -215,6 +279,7 @@ impl ArcDraw<'_> {
             self.draw_tap(
                 vertices,
                 TapDraw {
+                    ground: self.preview.timeline.ground_taps_at(time),
                     hit,
                     time,
                     coordinates,
@@ -272,9 +337,31 @@ impl ArcDraw<'_> {
         if !arc_scroll.in_range(self.now_offset, self.rig == super::CameraRig::Native) {
             return;
         }
+        if self.rig == super::CameraRig::Native
+            && self.is_void()
+            && spec.timing < spec.end_timing
+            && now > spec.end_timing
+        {
+            if self.path == TracePath::RestoreFuture {
+                return;
+            }
+            // A finished trace has no untrimmed segments. Its last cap can
+            // still fade according to wall time, independently of the body.
+            if let Some((point, alpha, scale)) = flashes.trace_cap(
+                self.id,
+                now,
+                spec.end_timing,
+                self.has_trace_successor(),
+                None,
+            ) {
+                self.draw_cap(vertices, point, Texture::ArcBackCap, alpha, scale);
+            }
+            return;
+        }
         let shape = match self.rig {
             super::CameraRig::Native => {
                 Shape::native(spec, self.scroll, now, self.now_offset, arc_scroll)
+                    .with_native_points(self.native_points)
             }
             super::CameraRig::ArcadePlus => Shape::new(spec, self.scroll, now, self.now_offset),
         };
@@ -299,8 +386,12 @@ impl ArcDraw<'_> {
             return;
         }
         let origin = world(spec.start_position, -distance);
+        let restore_segments = self.path == TracePath::RestoreFuture
+            && self.indexed.is_some_and(|arc| !arc.gpu_segments.is_empty());
         let current = shape.at_judgment();
-        let brightness = if judging {
+        let brightness = if judging && restore_segments {
+            flashes.current_brightness(self.id)
+        } else if judging {
             flashes.brightness(self.id, 5)
         } else {
             1.0
@@ -331,7 +422,9 @@ impl ArcDraw<'_> {
                 if self.is_void() { 0.21 } else { 0.35 },
             )
         });
-        let cap = if self.rig == super::CameraRig::Native && self.is_void() {
+        let cap = if restore_segments {
+            None
+        } else if self.rig == super::CameraRig::Native && self.is_void() {
             let successor = self.has_trace_successor();
             flashes.trace_cap(self.id, now, spec.end_timing, successor, current_cap)
         } else {
@@ -353,6 +446,27 @@ impl ArcDraw<'_> {
             if entry >= exit {
                 return;
             }
+            let instance = self.indexed.and_then(|arc| {
+                let index = arc.gpu_segments.start + segment.index as u32;
+                (index < arc.gpu_segments.end).then_some(index)
+            });
+            if restore_segments {
+                if !instance.is_some_and(|index| vertices.is_trace_excluded(index)) {
+                    return;
+                }
+            } else if let Some(index) = instance
+                && self.path == TracePath::Gpu
+                && (self.is_void() || segment.times[0] != segment.times[1])
+                && [entry, exit] == [0.0, 1.0]
+                && self.draw_static_segment(
+                    vertices,
+                    &segment,
+                    index,
+                    judging.then_some(brightness),
+                )
+            {
+                return;
+            }
             let distance = -segment.points[1][2];
             let fade = if !self.is_void() {
                 arc_distance_alpha(distance, zero_length)
@@ -361,6 +475,9 @@ impl ArcDraw<'_> {
             };
             self.draw_segment(vertices, material, &segment, [entry, exit], width, fade);
         });
+        if restore_segments && self.is_void() {
+            return;
+        }
         if distance.abs() <= 100.0 {
             if has_head {
                 let head = if !trim || now <= spec.timing {
@@ -375,31 +492,37 @@ impl ArcDraw<'_> {
                     }
                 };
                 if let Some(point) = head {
-                    let head_base = if self.uses_gold_trace() {
-                        [1.0, 1.0, 1.0, self.color(spec.start_position[1])[3]]
-                    } else {
-                        self.color(spec.start_position[1])
-                    };
-                    let mut color = tint(head_base, material.color);
-                    if !self.is_void() {
-                        color[3] *= arc_distance_alpha(-point[2], zero_length);
-                        // SubmitHead uses (225/255)^2, versus 225/255 on body slopes.
-                        if self.rig == super::CameraRig::Native {
-                            color[3] *= 225.0 / 255.0;
+                    let gpu_head = self.static_head(point, origin, judging);
+                    if let Some(index) = gpu_head
+                        && self.path == TracePath::Gpu
+                    {
+                        vertices.ordered_trace(self.camera, index, [point[2]; 2], None, true);
+                    } else if !restore_segments || gpu_head.is_some() {
+                        let head_base = if self.uses_gold_trace() {
+                            [1.0, 1.0, 1.0, self.color(spec.start_position[1])[3]]
+                        } else {
+                            self.color(spec.start_position[1])
+                        };
+                        let mut color = tint(head_base, material.color);
+                        if !self.is_void() {
+                            color[3] *= arc_distance_alpha(-point[2], zero_length);
+                            if self.rig == super::CameraRig::Native {
+                                color[3] *= 225.0 / 255.0;
+                            }
                         }
+                        let material = Material { color, ..material };
+                        let center = [point[0] - origin[0], point[1] - origin[1], point[2]];
+                        vertices.head(center, |vertices| {
+                            let start = vertices.len();
+                            draw_start_head(vertices, material, point, width);
+                            if self.rig == super::CameraRig::Native {
+                                clip_arc_depth(vertices, start);
+                            }
+                        });
                     }
-                    let material = Material { color, ..material };
-                    let center = [point[0] - origin[0], point[1] - origin[1], point[2]];
-                    vertices.head(center, |vertices| {
-                        let start = vertices.len();
-                        draw_start_head(vertices, material, point, width);
-                        if self.rig == super::CameraRig::Native {
-                            clip_arc_depth(vertices, start);
-                        }
-                    });
                 }
             }
-            if !self.is_void() {
+            if !restore_segments && !self.is_void() {
                 if (has_head || spec.start_position[1] != spec.end_position[1])
                     && (self.rig == super::CameraRig::Native || !trim || now <= spec.timing)
                 {
@@ -434,18 +557,15 @@ impl ArcDraw<'_> {
                         let mut color = tint(base, material.color);
                         color[3] *= arc_distance_alpha(distance, zero_length);
                         let top = (y - 0.45).max(0.05);
-                        vertices.object([x, (top + 0.05) * 0.5, z], |vertices| {
+                        vertices.note_quad(
+                            self.camera,
+                            [x, (top + 0.05) * 0.5, z],
                             Material {
                                 color,
                                 ..Material::sprite(Texture::HeightIndicator)
-                            }
-                            .wall(
-                                vertices,
-                                strip(x, 0.6),
-                                [0.05, top],
-                                z,
-                            );
-                        });
+                            },
+                            super::mesh::wall_corners(strip(x, 0.6), [0.05, top], z),
+                        );
                     }
                 }
                 if has_head && now <= spec.timing {
@@ -467,6 +587,59 @@ impl ArcDraw<'_> {
         }
     }
 
+    fn static_head(&self, point: [f32; 3], origin: [f32; 3], judging: bool) -> Option<u32> {
+        let segments = &self.indexed?.gpu_segments;
+        if self.path == TracePath::Cpu
+            || self.is_void()
+            || segments.is_empty()
+            || judging
+            || point != origin
+            || point[2] < -90.0
+            || point[2] + 0.9 > 90.0
+        {
+            return None;
+        }
+        let index = segments.start;
+        let trace = &self.preview.timeline.render_index().static_traces.traces[index as usize];
+        (trace.world_start == [point[0], point[1]]
+            && trace.normal_start_height == self.note.spec.start_position[1])
+            .then_some(index)
+    }
+
+    fn draw_static_segment(
+        &self,
+        vertices: &mut ArcGeometry,
+        segment: &Segment,
+        index: u32,
+        judgment: Option<f32>,
+    ) -> bool {
+        let [start, end] = segment.points;
+        let depths = [start[2], end[2]];
+        if depths.into_iter().any(|z| z.abs() > 90.0)
+            || ![start, end].into_iter().flatten().all(f32::is_finite)
+        {
+            return false;
+        }
+        let data = &self.preview.timeline.render_index().static_traces;
+        let trace = &data.traces[index as usize];
+        let [now_high, now_low] = arcade_playback::split_offset(self.now_offset);
+        let gpu_depths =
+            [trace.start_offset, trace.start_offset + trace.native_travel].map(|offset| {
+                let [high, low] = arcade_playback::split_offset(offset);
+                (now_high - high) + (now_low - low)
+            });
+        // Segment clipping uses f64 scroll offsets. Keep the CPU tessellation
+        // if splitting the offsets for WGSL would change endpoint rounding.
+        if gpu_depths != depths {
+            return false;
+        }
+        vertices.include_segment(data, index);
+        let shadow = (start != end).then(|| (start[0] + end[0]) * 0.5);
+        let tagged = vertices.tag_judgment(index, judgment);
+        vertices.ordered_trace(self.camera, tagged, depths, shadow, false);
+        true
+    }
+
     fn draw_segment(
         &self,
         vertices: &mut ArcGeometry,
@@ -480,22 +653,37 @@ impl ArcDraw<'_> {
         if from == to {
             return;
         }
+        let native = self.rig == super::CameraRig::Native;
+        let slam = native && !self.is_void() && segment.times[0] == segment.times[1];
+        let depths = [from[2], to[2]];
+        if native
+            && !slam
+            && (depths.into_iter().all(|z| z < -90.0) || depths.into_iter().all(|z| z > 90.0))
+        {
+            return;
+        }
+        let clip_slope = native && depths.into_iter().any(|z| z.abs() > 90.0);
         // Affdata ArcSegmentData supplies ToHeight in both ClipHeight.z and .w.
         let [low, high] = match self.rig {
             super::CameraRig::Native => [segment.heights[1]; 2],
             super::CameraRig::ArcadePlus => segment.heights,
         };
-        let color_at = |fraction| {
-            let base = if self.uses_gold_trace() {
+        let gold = self.uses_gold_trace();
+        let color_at_height = |height| {
+            let base = if gold {
                 // Affdata `ArcArcVisual.SegmentColor`: golden trace segments use pure white RGB
                 // so `trace_body_gold.png` provides the gold tone without double-tinting.
-                [1.0, 1.0, 1.0, self.color(low + (high - low) * fraction)[3]]
+                [1.0, 1.0, 1.0, self.color(height)[3]]
             } else {
-                self.color(low + (high - low) * fraction)
+                self.color(height)
             };
             let mut color = tint(base, material.color);
             color[3] *= fade;
             color
+        };
+        let constant_color = (low == high && low.is_finite()).then(|| color_at_height(low));
+        let color_at = |fraction| {
+            constant_color.unwrap_or_else(|| color_at_height(low + (high - low) * fraction))
         };
         // Affdata `ArcSkinManager.GetSegmentShadowTint` + `ArcSegmentData.Submit`:
         // black shadow on Light side, subtle white shadow on Conflict side.
@@ -503,11 +691,7 @@ impl ArcDraw<'_> {
             SkinSide::Light => 0.0,
             SkinSide::Conflict => 1.0,
         };
-        let trace_shadow_scale = if self.uses_gold_trace() {
-            188.0 / 255.0
-        } else {
-            125.0 / 255.0
-        };
+        let trace_shadow_scale = if gold { 188.0 / 255.0 } else { 125.0 / 255.0 };
         let shadow_alpha = match (self.rig, self.side, self.is_void()) {
             (super::CameraRig::Native, SkinSide::Light, false) => {
                 (50.0 / 255.0) * color_at(range[0])[3]
@@ -540,10 +724,7 @@ impl ArcDraw<'_> {
         };
         let [start, end] = segment.points;
         let center = std::array::from_fn(|axis| (start[axis] + end[axis]) * 0.5);
-        let shadow_points = if self.rig == super::CameraRig::Native
-            && !self.is_void()
-            && segment.times[0] == segment.times[1]
-        {
+        let shadow_points = if slam {
             let mut end = [to[0]; 2];
             if let Some(successor) = self.shadow_successor() {
                 let spec = &successor.spec;
@@ -575,7 +756,7 @@ impl ArcDraw<'_> {
         vertices.object([center[0], 0.028, center[2]], |vertices| {
             let start = vertices.len();
             shadow.quad(vertices, shadow_points);
-            if self.rig == super::CameraRig::Native {
+            if slam || clip_slope {
                 clip_arc_depth(vertices, start);
             }
         });
@@ -583,7 +764,7 @@ impl ArcDraw<'_> {
         // Arc.shader clamps abs(uv2.x). Split only at its color breakpoints so
         // perspective interpolation reproduces the per-pixel tint within each band.
         let mut breaks = [range[0], range[1], range[1], range[1], range[1]];
-        if self.color(0.0) != self.color(1.0) && low != high {
+        if low != high && self.color(0.0) != self.color(1.0) {
             for (target, height) in breaks[2..].iter_mut().zip([-1.0, 0.0, 1.0]) {
                 *target = ((height - low) / (high - low)).clamp(range[0], range[1]);
             }
@@ -596,15 +777,28 @@ impl ArcDraw<'_> {
             super::CameraRig::ArcadePlus => 0,
             super::CameraRig::Native => arc_base_order(self.note.spec.color, segment.points[1][1]),
         };
+        let key = (self.rig == super::CameraRig::Native)
+            .then(|| arc_sort_key(self.group_key, &self.note.spec, segment.index as i32));
         for (slope_index, side) in [(0, -width), (1, width)] {
-            let key = (self.rig == super::CameraRig::Native)
-                .then(|| arc_sort_key(self.group_key, &self.note.spec, segment.index as i32));
             vertices.arc_slope(
                 center,
                 base_order.wrapping_add(slope_index * 500),
                 key,
                 |vertices| {
                     let first_vertex = vertices.len();
+                    if let Some(color) = constant_color {
+                        let [first, last] = range;
+                        Material {
+                            color,
+                            uv: [[0.01, 0.99 - first * 0.98], [0.99, 0.99 - last * 0.98]],
+                            ..material
+                        }
+                        .quad(vertices, slope_points(from, to, width, side));
+                        if clip_slope {
+                            clip_arc_depth(vertices, first_vertex);
+                        }
+                        return;
+                    }
                     for pair in breaks.windows(2).filter(|pair| pair[0] < pair[1]) {
                         let (first, last) = (pair[0], pair[1]);
                         let [from, to] = [first, last].map(|fraction| segment.at(fraction));
@@ -614,15 +808,7 @@ impl ArcDraw<'_> {
                             ..material
                         };
                         let start = vertices.len();
-                        surface.quad(
-                            vertices,
-                            [
-                                [from[0], from[1] + width * 0.5, from[2]],
-                                [to[0], to[1] + width * 0.5, to[2]],
-                                [to[0] + side, to[1] - width * 0.5, to[2]],
-                                [from[0] + side, from[1] - width * 0.5, from[2]],
-                            ],
-                        );
+                        surface.quad(vertices, slope_points(from, to, width, side));
                         for (vertex, color) in vertices[start..]
                             .iter_mut()
                             .zip([near, far, far, near, far, near])
@@ -652,18 +838,20 @@ impl ArcDraw<'_> {
             super::CameraRig::ArcadePlus => 1.28 * scale,
         };
         let color = if self.note.spec.line_type == ArcLineType::Designant {
-            // Arcaea 7.0.260c (§7.10): seg_type 2 tints arc_cap with (240, 41, 97).
+            // Arcaea 7.0.260c (搂7.10): seg_type 2 tints arc_cap with (240, 41, 97).
             [240.0 / 255.0, 41.0 / 255.0, 97.0 / 255.0, alpha]
         } else {
             [1.0, 1.0, 1.0, alpha]
         };
-        vertices.object([x, y, z], |vertices| {
+        vertices.note_quad(
+            self.camera,
+            [x, y, z],
             Material {
                 color,
                 ..Material::sprite(texture)
-            }
-            .wall(vertices, strip(x, size), strip(y, size), z);
-        });
+            },
+            super::mesh::wall_corners(strip(x, size), strip(y, size), z),
+        );
     }
 
     fn shadow_successor(&self) -> Option<&ArcNote> {
@@ -727,13 +915,14 @@ impl ArcDraw<'_> {
         &self,
         vertices: &mut ArcGeometry,
         TapDraw {
+            ground,
             hit,
             time,
             coordinates,
             width,
             offset,
             velocity,
-        }: TapDraw,
+        }: TapDraw<'_>,
         fall: [f32; 3],
     ) {
         let [x, y, _] = world(coordinates, 0.0);
@@ -742,7 +931,7 @@ impl ArcDraw<'_> {
             && self.note.spec.line_type != ArcLineType::Designant
             && (self.note.spec.timing < self.note.spec.end_timing || self.note.spec.is_sized_tap())
         {
-            self.draw_connections(vertices, time, [x, y - 0.5]);
+            self.draw_connections(vertices, ground, [x, y - 0.5]);
         }
         let age = self.preview.time.0.saturating_sub(time.0);
         let snap = self.preview.auto_judge && !self.no_input && (1..10).contains(&age);
@@ -772,6 +961,7 @@ impl ArcDraw<'_> {
         };
         tap::draw(
             vertices,
+            self.camera,
             tap::Appearance {
                 hit: (!self.ghost).then_some(hit),
                 side: self.side,
@@ -789,8 +979,13 @@ impl ArcDraw<'_> {
         );
     }
 
-    fn draw_connections(&self, vertices: &mut ArcGeometry, time: ChartTimeMs, position: [f32; 2]) {
-        for tap in self.preview.timeline.ground_taps_at(time) {
+    fn draw_connections(
+        &self,
+        vertices: &mut ArcGeometry,
+        ground: &[arcade_playback::GroundTap],
+        position: [f32; 2],
+    ) {
+        for tap in ground {
             if !self.preview.note_visible(tap.time, false)
                 || tap
                     .group
@@ -825,17 +1020,16 @@ impl ArcDraw<'_> {
                 super::CameraRig::ArcadePlus => 0.05,
             };
             let center = [(from_x + to_x) * 0.5, to_y * 0.5, z];
-            vertices.object(center, |vertices| {
+            vertices.note_quad(
+                self.camera,
+                center,
                 Material {
                     color,
                     ..Material::sprite(Texture::ArcConnection)
-                }
-                .quad(
-                    vertices,
-                    self.camera
-                        .line_ribbon([from_x, 0.0, z], [to_x, to_y, z], half_width),
-                );
-            });
+                },
+                self.camera
+                    .line_ribbon([from_x, 0.0, z], [to_x, to_y, z], half_width),
+            );
         }
     }
 
@@ -906,6 +1100,15 @@ impl ArcDraw<'_> {
 /// `DAT_01ce02f8`: the world height that drives the trace's brightness falloff.
 const ARC_Y: f32 = 5.5;
 
+fn slope_points(from: [f32; 3], to: [f32; 3], width: f32, side: f32) -> [[f32; 3]; 4] {
+    [
+        [from[0], from[1] + width * 0.5, from[2]],
+        [to[0], to[1] + width * 0.5, to[2]],
+        [to[0] + side, to[1] - width * 0.5, to[2]],
+        [from[0] + side, from[1] - width * 0.5, from[2]],
+    ]
+}
+
 fn draw_start_head(
     vertices: &mut Vec<Vertex>,
     material: Material,
@@ -939,13 +1142,25 @@ fn arc_color(spec: &ArcSpec) -> [f32; 4] {
         ArcLineType::Void => DEFAULT_VOID_COLOR,
         // Segment type 2: (240, 41, 97).
         ArcLineType::Designant => [240.0 / 255.0, 41.0 / 255.0, 97.0 / 255.0, 0.88],
-        ArcLineType::Normal => match spec.color {
-            0 => [0.047, 0.8314, 0.8314, 0.8824],
-            1 => [1.0, 0.5882, 0.8627, 0.8824],
-            2 => [0.0, 1.0, 0.4759, 0.8824],
-            _ => [0.8, 0.8, 0.8, 0.8824],
-        },
+        ArcLineType::Normal => default_normal_color(spec.color),
     }
+}
+
+fn default_normal_color(index: i32) -> [f32; 4] {
+    match index {
+        0 => [0.047, 0.8314, 0.8314, 0.8824],
+        1 => [1.0, 0.5882, 0.8627, 0.8824],
+        2 => [0.0, 1.0, 0.4759, 0.8824],
+        _ => [0.8, 0.8, 0.8, 0.8824],
+    }
+}
+
+pub(super) fn normal_palette(skin: &NoteSkin) -> [[[f32; 4]; 4]; 2] {
+    let high = std::array::from_fn(|i| {
+        skin.arc_start[i].unwrap_or_else(|| default_normal_color(i as i32))
+    });
+    let low = std::array::from_fn(|i| skin.arc_end[i].unwrap_or(high[i]));
+    [low, high]
 }
 
 pub(super) fn judgment_point_for_rig(
@@ -1042,6 +1257,12 @@ fn clip_arc_depth(vertices: &mut Vec<Vertex>, start: usize) {
     {
         return;
     }
+    if vertices[start..].iter().all(|v| v.position[2] < -90.0)
+        || vertices[start..].iter().all(|v| v.position[2] > 90.0)
+    {
+        vertices.truncate(start);
+        return;
+    }
     // A slope supplies at most four color bands (eight triangles). The head
     // and shadow each supply two triangles. Copy only this object's suffix.
     let count = vertices.len() - start;
@@ -1061,7 +1282,12 @@ fn clip_arc_depth(vertices: &mut Vec<Vertex>, start: usize) {
             std::mem::swap(&mut polygon, &mut scratch);
         }
         for index in 1..len.saturating_sub(1) {
-            vertices.extend([polygon[0], polygon[index], polygon[index + 1]]);
+            vertices.extend(
+                [polygon[0], polygon[index], polygon[index + 1]].map(|mut vertex| {
+                    vertex.quad_start = false;
+                    vertex
+                }),
+            );
         }
     }
 }

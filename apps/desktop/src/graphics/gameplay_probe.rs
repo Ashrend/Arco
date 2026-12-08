@@ -58,21 +58,19 @@ fn renders_external_gameplay_skin() {
         field.camera_rig_mix = 1.0;
         field.note_skin = assets.notes;
         assert_eq!(field.note_skin.sfx_model.is_some(), name != "fallback");
-        let frame = field.prepare_preview(
-            Viewport::new([0, 0], [size.width, size.height]).unwrap(),
-            None,
-            Preview {
-                chart: &chart,
-                timeline: &timeline,
-                time: ChartTimeMs(500),
-                group: None,
-                grid_density: 0.,
-                selected: &[],
-                draft: None,
-                auto_judge: true,
-                play_start: None,
-            },
-        );
+        let viewport = Viewport::new([0, 0], [size.width, size.height]).unwrap();
+        let preview = Preview {
+            chart: &chart,
+            timeline: &timeline,
+            time: ChartTimeMs(500),
+            group: None,
+            grid_density: 0.,
+            selected: &[],
+            draft: None,
+            auto_judge: true,
+            play_start: None,
+        };
+        let frame = field.prepare_preview(viewport, None, preview);
         assert!(frame.vertices.iter().any(|v| v.texture == Texture::Flick));
         assert!(
             frame
@@ -89,6 +87,77 @@ fn renders_external_gameplay_skin() {
             &frame,
         );
         let pixels = read_pixels(&device, &queue, &color, [draw]);
+        field.set_arc_tap_instancing(true);
+        field.set_note_quad_instancing(true);
+        field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
+        let frame = field.prepare_preview(viewport, None, preview);
+        let taps = frame.arc_taps.expect("GPU ArcTap models");
+        assert!(taps.sfx_count > 0 && taps.sfx_count < taps.instances.len());
+        pass.stage(&device, &queue, &frame);
+        let draw = pass.encode(
+            &device,
+            &color.create_view(&Default::default()),
+            &depth,
+            &frame,
+        );
+        let instanced = read_pixels(&device, &queue, &color, [draw]);
+        assert!(
+            instanced == pixels,
+            "{name}: note instancing changed pixels"
+        );
+
+        // A cold still never advances FlashCount. Compare the fifth judging
+        // update too, including the segment that crosses the judgment plane.
+        let origin = std::time::Instant::now();
+        let mut animation = |gpu_path: bool| {
+            let skin = std::mem::take(&mut field.note_skin);
+            field = Playfield::default();
+            field.side = assets.side;
+            field.camera_rig_mix = 1.0;
+            field.note_skin = skin;
+            if gpu_path {
+                field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
+                field.set_note_quad_instancing(true);
+                field.set_arc_tap_instancing(true);
+            }
+            for tick in 0..5 {
+                let mut frame = field.render_preview(
+                    viewport,
+                    None,
+                    Preview {
+                        time: ChartTimeMs(810 + tick * 16),
+                        play_start: Some(ChartTimeMs(0)),
+                        ..preview
+                    },
+                    origin + std::time::Duration::from_millis(tick as u64 * 16),
+                );
+                if tick == 4 {
+                    // Reference also keeps the original combined Conflict blend pipeline.
+                    frame.grouped_judgments = gpu_path;
+                    if gpu_path {
+                        assert!(
+                            !frame.static_traces.unwrap().judgment.is_empty(),
+                            "judged segments must be instanced"
+                        );
+                    }
+                    pass.stage(&device, &queue, &frame);
+                    let draw = pass.encode(
+                        &device,
+                        &color.create_view(&Default::default()),
+                        &depth,
+                        &frame,
+                    );
+                    return read_pixels(&device, &queue, &color, [draw]);
+                }
+            }
+            unreachable!()
+        };
+        let reference = animation(false);
+        assert!(
+            animation(true) == reference,
+            "{name}: judging flash changed pixels"
+        );
+
         if let Some(old) = &previous {
             assert!(&pixels != old, "{name} rendered identically");
         }
@@ -727,8 +796,89 @@ fn preview_hud_official_alignment_default_and_external_skin() {
     let _ = std::fs::remove_dir_all(&synth_dir);
 }
 
+// Stagger judgment and approach across groups with different scroll velocities.
+fn mixed_note_chart() -> Vec<u8> {
+    use std::fmt::Write;
+
+    let mut aff = String::from("AudioOffset:0\n-\ntiming(0,174,4);\n");
+    for group in 0..12 {
+        let attributes = ["", "fadingholds", "angley35", "noinput"][group % 4];
+        let bpm = 156 + group % 4 * 12;
+        writeln!(aff, "timinggroup({attributes}){{timing(0,{bpm},4);").unwrap();
+        for beat in 0..32 {
+            let time = 640 + beat * 390 + group * 47;
+            let pattern = (beat + group) % 4;
+            let lane = 1 + pattern;
+            let next_lane = 1 + (pattern + 1) % 4;
+            let x = ["0.12", "0.37", "0.62", "0.87"][pattern];
+            let other_x = ["0.87", "0.62", "0.37", "0.12"][pattern];
+            let curve = ["siso", "b", "si", "s"][pattern];
+            let color = (beat + group) % 3;
+            let length = [380, 760, 1170][color];
+            let tap = time + 118;
+            let sfx = time + 253;
+            writeln!(
+                aff,
+                "({time},{lane});({tap},{next_lane});({},{});hold({},{},{lane});\n\
+                 arc({time},{},{x},{other_x},{curve},-0.25,1.05,{color},none,false);\n\
+                 arc({},{},{x},{x},s,0.65,0.65,0,none,true)[arctap({tap})];\n\
+                 arc({sfx},{sfx},{other_x},{other_x},s,0.91,0.91,0,probe_wav,true)[arctap({sfx})];",
+                time + 276,
+                1 + (pattern + 2) % 4,
+                time + 30,
+                time + 349,
+                time + length,
+                tap - 70,
+                tap + 70,
+            )
+            .unwrap();
+        }
+        aff.push_str("};\n");
+    }
+    aff.into_bytes()
+}
+
+fn performance_adapter(instance: &gpu::Instance) -> Option<gpu::Adapter> {
+    use gpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+
+    let adapters = pollster::block_on(instance.enumerate_adapters(gpu::Backends::VULKAN));
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        println!(
+            "Vulkan adapter name={:?} type={:?} driver={:?} driver_info={:?}",
+            info.name, info.device_type, info.driver, info.driver_info,
+        );
+    }
+    let choice = std::env::var("ARCADE_PERF_ADAPTER");
+    let adapter = match choice.as_deref() {
+        Ok("list") => return None,
+        Ok("integrated" | "discrete") => {
+            let kind = if choice.as_deref() == Ok("integrated") {
+                IntegratedGpu
+            } else {
+                DiscreteGpu
+            };
+            adapters
+                .into_iter()
+                .find(|a| a.get_info().device_type == kind)
+        }
+        Ok("low_power") => {
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+                power_preference: gpu::PowerPreference::LowPower,
+                ..Default::default()
+            }))
+            .ok()
+        }
+        Err(std::env::VarError::NotPresent) => {
+            pollster::block_on(instance.request_adapter(&Default::default())).ok()
+        }
+        _ => panic!("ARCADE_PERF_ADAPTER must be list, integrated, low_power, or discrete"),
+    };
+    Some(adapter.unwrap_or_else(|| panic!("no Vulkan adapter matching {choice:?}")))
+}
+
 #[test]
-#[ignore = "requires Vulkan and an AFF path in ARCADE_PERF_CHART"]
+#[ignore = "requires Vulkan and ARCADE_PERF_CHART or ARCADE_PERF_MIXED_NOTES"]
 fn chart_perf_and_golden_regression() {
     use arcade_presentation::playfield::SkinSide;
     use std::env;
@@ -762,8 +912,24 @@ fn chart_perf_and_golden_regression() {
         );
     }
 
-    let Some(chart_path) = env::var_os("ARCADE_PERF_CHART").map(PathBuf::from) else {
-        println!("Set ARCADE_PERF_CHART to an AFF file to run the performance probe.");
+    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+        backends: gpu::Backends::VULKAN,
+        ..gpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let Some(adapter) = performance_adapter(&instance) else {
+        return;
+    };
+    let mixed = env::var_os("ARCADE_PERF_MIXED_NOTES").is_some();
+    let (label, bytes) = if mixed {
+        ("mixed_notes", mixed_note_chart())
+    } else if let Some(path) = env::var_os("ARCADE_PERF_CHART").map(PathBuf::from) {
+        (
+            "play_f10",
+            std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display())),
+        )
+    } else {
+        println!("Set ARCADE_PERF_CHART to an AFF file or enable ARCADE_PERF_MIXED_NOTES.");
         return;
     };
     let bpm = env_number("ARCADE_PERF_BPM", 174.0_f32);
@@ -783,11 +949,6 @@ fn chart_perf_and_golden_regression() {
     let allowed_max_diff = env_number("ARCADE_GOLDEN_MAX_DIFF", 0_u8);
     let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1_000.0;
 
-    let instance = gpu::Instance::new(gpu::InstanceDescriptor {
-        backends: gpu::Backends::VULKAN,
-        ..gpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let info = adapter.get_info();
     println!(
         "adapter name={:?} backend={:?} driver={:?} driver_info={:?}",
@@ -812,6 +973,7 @@ fn chart_perf_and_golden_regression() {
             gpu::Features::INDIRECT_FIRST_INSTANCE,
         ),
         ("TIMESTAMP_QUERY", gpu::Features::TIMESTAMP_QUERY),
+        ("DUAL_SOURCE_BLENDING", gpu::Features::DUAL_SOURCE_BLENDING),
     ] {
         println!("{name}={}", features.contains(feature));
     }
@@ -835,14 +997,10 @@ fn chart_perf_and_golden_regression() {
         limits.max_storage_buffers_per_shader_stage,
     );
 
-    let bytes = std::fs::read(&chart_path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", chart_path.display()));
     let start = Instant::now();
     let decoded = arcade_aff::decode(&bytes);
     let decode_ms = ms(start.elapsed());
-    let chart = decoded
-        .unwrap_or_else(|error| panic!("cannot decode {}: {error}", chart_path.display()))
-        .chart;
+    let chart = decoded.expect("decode performance fixture").chart;
     println!(
         "arcade_aff::decode={decode_ms:.3} ms events={} timing_groups={}",
         chart.event_count(),
@@ -861,6 +1019,13 @@ fn chart_perf_and_golden_regression() {
     let timeline_f10 = build_timeline(30, "1.0");
 
     let (device, queue) = pollster::block_on(super::request_playfield_device(&adapter)).unwrap();
+    let limits = device.limits();
+    println!(
+        "device max_buffer_size={} max_storage_buffer_binding_size={} static_trace_capacity={}",
+        limits.max_buffer_size,
+        limits.max_storage_buffer_binding_size,
+        super::trace_gpu::TraceGpu::capacity(&device),
+    );
     let size = gpu::Extent3d {
         width: 1280,
         height: 720,
@@ -899,12 +1064,16 @@ fn chart_perf_and_golden_regression() {
         } else {
             (Default::default(), None)
         };
-    let new_field = |editor_view| {
+    let new_field = |editor_view: bool| {
         let mut field = Playfield::default();
         field.side = SkinSide::Conflict;
         field.editor_view = editor_view;
         field.camera_rig_mix = if editor_view { 0.0 } else { 1.0 };
         field.track.background_aspect = background_aspect;
+        field.set_arc_tap_instancing(!editor_view && env::var_os("ARCADE_PERF_CPU_TAPS").is_none());
+        field.set_note_quad_instancing(
+            !editor_view && env::var_os("ARCADE_PERF_CPU_QUADS").is_none(),
+        );
         field
     };
     let viewport = Viewport::new([0, 0], [size.width, size.height]).unwrap();
@@ -928,7 +1097,7 @@ fn chart_perf_and_golden_regression() {
         timeline: &timeline_f10,
         ..play_preview
     };
-    let cases: [(_, _, _, &[i64]); 3] = [
+    let stress_cases: [(_, _, _, &[i64]); 3] = [
         (
             "play_f50",
             false,
@@ -936,13 +1105,28 @@ fn chart_perf_and_golden_regression() {
             &[0, 72_500, 94_500, 102_500, 136_250, 163_000, 166_500],
         ),
         ("edit_f50", true, edit_preview, &[72_500, 166_500]),
-        ("play_f10", false, slow_preview, &[72_500, 163_000]),
+        (
+            "play_f10",
+            false,
+            slow_preview,
+            &[0, 72_500, 94_500, 102_500, 136_250, 163_000, 166_500],
+        ),
     ];
-    for (case, editor_view, preview, times) in cases {
+    let mixed_times: &[i64] = &[
+        0, 660, 770, 910, 1_180, 2_260, 3_180, 4_000, 6_420, 9_030, 12_350, 13_730,
+    ];
+    let mixed_cases = [(label, false, slow_preview, mixed_times)];
+    let cases = if mixed {
+        mixed_cases.as_slice()
+    } else {
+        stress_cases.as_slice()
+    };
+    let use_gpu_traces = env::var_os("ARCADE_PERF_CPU_TRACES").is_none();
+    for &(case, editor_view, preview, times) in cases {
         for &time in times {
             let mut field = new_field(editor_view);
             field.note_skin = std::mem::take(&mut note_skin);
-            if !editor_view && std::env::var_os("ARCADE_PERF_CPU_TRACES").is_none() {
+            if !editor_view && use_gpu_traces {
                 field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
             }
             let start = Instant::now();
@@ -955,6 +1139,79 @@ fn chart_perf_and_golden_regression() {
                 },
             );
             let prepare_ms = ms(start.elapsed());
+            if mixed && time == 0 {
+                for (name, present) in [
+                    (
+                        "Tap",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| matches!(v.texture, Texture::Tap(_)))
+                            || frame.ground_notes.is_some_and(|batch| {
+                                batch
+                                    .secondary
+                                    .iter()
+                                    .any(|quad| matches!(quad.texture, Texture::Tap(_)))
+                            }),
+                    ),
+                    (
+                        "Hold",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| matches!(v.texture, Texture::Hold(..)))
+                            || frame
+                                .ground_notes
+                                .is_some_and(|batch| !batch.primary.is_empty()),
+                    ),
+                    (
+                        "Normal Arc",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| v.texture == Texture::ArcBody(false))
+                            || frame.static_traces.is_some_and(|traces| {
+                                traces.data.traces.iter().enumerate().any(|(index, trace)| {
+                                    trace.is_normal()
+                                        && traces.excluded[index / 32] & (1 << (index % 32)) != 0
+                                })
+                            }),
+                    ),
+                    (
+                        "ArcTap",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| matches!(v.texture, Texture::ArcTap(_)))
+                            || frame
+                                .arc_taps
+                                .as_ref()
+                                .is_some_and(|taps| taps.sfx_count < taps.instances.len()),
+                    ),
+                    (
+                        "SFX ArcTap",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| matches!(v.texture, Texture::SfxArcTap(..)))
+                            || frame
+                                .arc_taps
+                                .as_ref()
+                                .is_some_and(|taps| taps.sfx_count > 0),
+                    ),
+                    (
+                        "Connection",
+                        frame
+                            .vertices
+                            .iter()
+                            .any(|v| v.texture == Texture::ArcConnection)
+                            || frame.connections.is_some(),
+                    ),
+                ] {
+                    assert!(present, "missing {name} in the mixed-note fixture");
+                }
+            }
+
             let start = Instant::now();
             pass.stage(&device, &queue, &frame);
             let stage_ms = ms(start.elapsed());
@@ -1037,9 +1294,33 @@ fn chart_perf_and_golden_regression() {
         }
     }
 
+    if mixed || env::var_os("ARCADE_PERF_E2E_STEP_MS").is_some() {
+        let step = env_number("ARCADE_PERF_E2E_STEP_MS", 16_usize);
+        assert!(step > 0, "ARCADE_PERF_E2E_STEP_MS must be positive");
+        let mut field = new_field(false);
+        field.note_skin = note_skin;
+        if use_gpu_traces {
+            field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
+        }
+        measure_chart_frames(
+            &device,
+            &queue,
+            &target,
+            &depth,
+            &mut pass,
+            &mut field,
+            *cases.last().unwrap(),
+            step,
+        );
+        return;
+    }
+    if golden_dir.is_some() {
+        return;
+    }
+
     let mut field = new_field(false);
     field.note_skin = note_skin;
-    if env::var_os("ARCADE_PERF_CPU_TRACES").is_none() {
+    if use_gpu_traces {
         field.set_static_trace_capacity(super::trace_gpu::TraceGpu::capacity(&device));
     }
     let budget = Duration::from_secs(15);
@@ -1114,6 +1395,312 @@ fn chart_perf_and_golden_regression() {
     assert!(
         peak_states < 128,
         "retained {peak_states} Arc visual states"
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reuses the golden probe's render target and pipeline"
+)]
+fn measure_chart_frames(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    target: &gpu::TextureView,
+    depth: &gpu::TextureView,
+    playfield: &mut PlayfieldPass,
+    field: &mut Playfield,
+    (label, _, preview, landmarks): (&str, bool, Preview<'_>, &[i64]),
+    step: usize,
+) {
+    use arcade_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
+    use std::time::{Duration, Instant};
+
+    let size = target.texture().size();
+    let layout = Layout::new([size.width, size.height], 1.0).unwrap();
+    let viewport = layout.viewport().unwrap();
+    let mut ui = super::ui::UiPass::new(device, queue, target.texture().format()).unwrap();
+    let end = preview.timeline.end().0;
+    let mut times: Vec<_> = (0..=end)
+        .step_by(step)
+        .chain(landmarks.iter().copied().filter(|&time| time <= end))
+        .chain([end])
+        .collect();
+    times.sort_unstable();
+    times.dedup();
+    let mut hud = EditorHud {
+        chart_loaded: true,
+        chrome_opacity: 1.0,
+        project: true,
+        playing: true,
+        full_window: true,
+        pressed: None,
+        density: 4.0,
+        clock: 0,
+        chart_clock: true,
+        progress: 0.0,
+        score: 0,
+        combo: 0,
+        combo_break_from: 0,
+        combo_pulse: 0.0,
+        combo_color: [255; 4],
+        rate: 100,
+        velocity: 30,
+        offset: preview.chart.audio_offset.0,
+        bpm: 174.0,
+        group: String::new(),
+        title: if label == "mixed_notes" {
+            "Mixed notes"
+        } else {
+            "Glitched Universe"
+        },
+        artist: "",
+        rating: "11",
+        difficulty: Some(3),
+        can_undo: false,
+        can_redo: false,
+        watch: false,
+        auto: true,
+        sort_by_type: false,
+        mcp_active: false,
+        has_proposal: false,
+        focused: None,
+        notice: None,
+    };
+    let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1_000.0;
+    let profile = std::env::var_os("ARCADE_PERF_PROFILE").is_some();
+    let queries = (profile
+        && device
+            .features()
+            .contains(gpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS))
+    .then(|| {
+        let buffer = |usage| {
+            device.create_buffer(&gpu::BufferDescriptor {
+                label: None,
+                size: 64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        (
+            device.create_query_set(&gpu::QuerySetDescriptor {
+                label: Some("Probe pass boundaries"),
+                ty: gpu::QueryType::Timestamp,
+                count: 8,
+            }),
+            buffer(gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC),
+            buffer(gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ),
+        )
+    });
+    let playback_start = Instant::now();
+    let mut samples = Vec::with_capacity(times.len());
+    let mut peak = None::<(i64, f64, [f64; 5])>;
+    let mut phase_sums = [0.0; 5];
+    let mut work_sums = [0; 5];
+    let mut work_peaks = [0; 5];
+    println!(
+        "{label} end-to-end offscreen flow=1.0 speed=30 auto_judge={} end={end} ms step={step} ms",
+        preview.auto_judge
+    );
+    // Warm the pipeline and static uploads separately from the advancing samples.
+    for (index, time) in std::iter::once(0).chain(times).enumerate() {
+        let sample_profile = profile && matches!(time, 72_500 | 163_000 | 167_136);
+        field.profile_prepare = sample_profile;
+        let start = Instant::now();
+        let score = preview.timeline.score_at(ChartTimeMs(time));
+        hud.clock = time;
+        hud.progress = time as f32 / end.max(1) as f32;
+        hud.score = score.points;
+        hud.combo = score.combo;
+        let mut overlay = Frame::new(None, None);
+        editor_hud(&mut overlay, &layout, &hud);
+        let after_hud = Instant::now();
+        let frame = field.render_preview(
+            viewport,
+            None,
+            Preview {
+                time: ChartTimeMs(time),
+                ..preview
+            },
+            playback_start + Duration::from_millis(time.max(0) as u64),
+        );
+        let sample_queries = queries
+            .as_ref()
+            .filter(|_| (sample_profile || index == 0) && frame.static_traces.is_some());
+        playfield.profile_queries = sample_queries.map(|(q, _, _)| q.clone());
+        let after_prepare = Instant::now();
+        playfield.stage(device, queue, &frame);
+        let after_stage = Instant::now();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        playfield.encode_into(&mut encoder, device, target, depth, &frame);
+        if let Some((q, _, _)) = sample_queries {
+            encoder.write_timestamp(q, 6);
+        }
+        let after_scene = Instant::now();
+        let fingerprint = super::ui_fingerprint(&layout, &overlay, &overlay.paint, 0);
+        ui.encode_into(
+            &mut encoder,
+            device,
+            queue,
+            target,
+            &layout,
+            &overlay,
+            Some(fingerprint),
+        );
+        if let Some((q, _, _)) = sample_queries {
+            encoder.write_timestamp(q, 7);
+        }
+        let commands = encoder.finish();
+        let submit = Instant::now();
+        let submission = queue.submit([commands]);
+        device
+            .poll(gpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .unwrap();
+        let done = Instant::now();
+        if let Some((q, resolve, read)) = sample_queries {
+            // Keep query resolution and the transfer to host-visible memory in
+            // separate submissions. Some integrated Vulkan drivers otherwise
+            // expose the preceding sample's timestamps in the staging buffer.
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.resolve_query_set(q, 0..8, resolve, 0);
+            let resolved = queue.submit([encoder.finish()]);
+            device
+                .poll(gpu::PollType::Wait {
+                    submission_index: Some(resolved),
+                    timeout: Some(Duration::from_secs(10)),
+                })
+                .unwrap();
+            let mut copy = device.create_command_encoder(&Default::default());
+            copy.copy_buffer_to_buffer(resolve, 0, read, 0, 64);
+            let copied = queue.submit([copy.finish()]);
+            read.map_async(gpu::MapMode::Read, .., |r| r.unwrap());
+            device
+                .poll(gpu::PollType::Wait {
+                    submission_index: Some(copied),
+                    timeout: Some(Duration::from_secs(10)),
+                })
+                .unwrap();
+            let bytes = read.get_mapped_range(..);
+            let t: &[u64] = bytemuck::cast_slice(&bytes);
+            let ms = |i: usize| {
+                t[i + 1].wrapping_sub(t[i]) as f64 * f64::from(queue.get_timestamp_period()) * 1e-6
+            };
+            if t.windows(2).all(|pair| pair[0] <= pair[1]) && t[0] != t[7] {
+                println!(
+                    "gpu time={time} compute={:.3} playfield_draw={:.3} hud={:.3} ms [track_ground={:.3} shadows={:.3} body={:.3} caps_taps={:.3} heads_effects={:.3}]",
+                    ms(0),
+                    (1..6).map(ms).sum::<f64>(),
+                    ms(6),
+                    ms(1),
+                    ms(2),
+                    ms(3),
+                    ms(4),
+                    ms(5)
+                );
+            } else {
+                println!("gpu time={time} timestamp sample unavailable: {t:?}");
+            }
+            drop(bytes);
+            read.unmap();
+        }
+        if sample_profile {
+            let mut counts = std::collections::HashMap::new();
+            for v in frame.vertices {
+                *counts.entry(v.texture).or_insert(0usize) += 1;
+            }
+            let mut counts: Vec<_> = counts.into_iter().collect();
+            counts.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
+            println!("cpu vertices time={time}: {counts:?}");
+        }
+        let total = ms(done - start);
+        let phases = [
+            ms(after_prepare - after_hud),
+            ms(after_stage - after_prepare),
+            ms(after_scene - after_stage),
+            ms((after_hud - start) + (submit - after_scene)),
+            ms(done - submit),
+        ];
+        let (_, mesh_bytes) = playfield.staged_mesh_size();
+        let work = [
+            frame.vertices.len(),
+            mesh_bytes,
+            playfield.last_draw_calls(),
+            frame
+                .static_traces
+                .as_ref()
+                .map_or(0, super::trace_gpu::TraceGpu::frame_bytes),
+            frame.static_traces.as_ref().map_or(0, |traces| {
+                2 * (traces.arc_body_splits.len() + 1)
+                    + traces.shadow_runs.len()
+                    + traces.head_runs.len()
+            }),
+        ];
+        if index == 0 || landmarks.contains(&time) || time == 167_136 {
+            println!(
+                "{label} time={time} warmup={} prepare_preview={:.3} stage={:.3} encode={:.3} hud_cpu={:.3} submit_to_complete={:.3} total={total:.3} ms vertices={} mesh_bytes={} draw_calls={} trace_bytes={} indirect_commands={} gpu_traces={}",
+                index == 0,
+                phases[0],
+                phases[1],
+                phases[2],
+                phases[3],
+                phases[4],
+                work[0],
+                work[1],
+                work[2],
+                work[3],
+                work[4],
+                frame
+                    .static_traces
+                    .map_or(0, |traces| traces.data.traces.len()),
+            );
+        }
+        if index != 0 {
+            for (sum, phase) in phase_sums.iter_mut().zip(phases) {
+                *sum += phase;
+            }
+            for ((sum, peak), value) in work_sums.iter_mut().zip(&mut work_peaks).zip(work) {
+                *sum += value;
+                *peak = (*peak).max(value);
+            }
+            samples.push(total);
+            if peak.is_none_or(|(_, max, _)| total > max) {
+                peak = Some((time, total, phases));
+            }
+        }
+    }
+    samples.sort_unstable_by(f64::total_cmp);
+    let count = samples.len();
+    let avg = samples.iter().sum::<f64>() / count as f64;
+    let percentile = |percent: usize| samples[(count * percent).div_ceil(100) - 1];
+    let (peak_time, max, [peak_prepare, peak_stage, peak_encode, peak_hud, peak_submit]) =
+        peak.unwrap();
+    let over_1250us = count - samples.partition_point(|&t| t <= 1.25);
+    let over_2ms = count - samples.partition_point(|&t| t <= 2.0);
+    println!(
+        "{label} end-to-end count={count} avg={avg:.3} p50={:.3} p95={:.3} p99={:.3} max={max:.3} ms at={peak_time} avg_fps={:.1} over_1.25ms={over_1250us} over_2ms={over_2ms}",
+        percentile(50),
+        percentile(95),
+        percentile(99),
+        1_000.0 / avg,
+    );
+    let [prepare, stage, encode, hud, gpu] = phase_sums.map(|sum| sum / count as f64);
+    let [vertices, bytes, calls, trace_bytes, indirect] =
+        work_sums.map(|sum| sum as f64 / count as f64);
+    println!(
+        "{label} mean ms prepare_preview={prepare:.3} stage={stage:.3} encode={encode:.3} hud_cpu={hud:.3} submit_to_complete={gpu:.3}"
+    );
+    println!(
+        "{label} slowest time={peak_time} prepare_preview={peak_prepare:.3} stage={peak_stage:.3} encode={peak_encode:.3} hud_cpu={peak_hud:.3} submit_to_complete={peak_submit:.3}"
+    );
+    println!(
+        "{label} mean vertices={vertices:.1} mesh_bytes={bytes:.1} draw_calls={calls:.1} peak vertices={} mesh_bytes={} draw_calls={}",
+        work_peaks[0], work_peaks[1], work_peaks[2]
+    );
+    println!(
+        "{label} mean trace_bytes={trace_bytes:.1} indirect_commands={indirect:.1} peak trace_bytes={} indirect_commands={}",
+        work_peaks[3], work_peaks[4]
     );
 }
 

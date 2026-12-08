@@ -1,5 +1,5 @@
 use arcade_chart::{ArcSpec, ChartTimeMs};
-use arcade_playback::{ArcScroll, ScrollMap};
+use arcade_playback::{ArcScroll, NativeArcSampling, ScrollMap};
 
 use super::world;
 
@@ -10,6 +10,7 @@ pub(super) struct Shape<'a> {
     duration: i128,
     count: i128,
     native_step: Option<f64>,
+    native_points: &'a [[f32; 2]],
     now_offset: f64,
     start_distance: f64,
     start_velocity: f64,
@@ -22,7 +23,7 @@ pub(super) struct Segment {
     pub heights: [f32; 2],
 }
 
-impl Shape<'_> {
+impl<'shape> Shape<'shape> {
     pub fn new<'a>(
         spec: &'a ArcSpec,
         scroll: &'a ScrollMap,
@@ -47,6 +48,7 @@ impl Shape<'_> {
             duration,
             count,
             native_step: None,
+            native_points: &[],
             now_offset,
             start_distance: 0.0,
             start_velocity: 0.0,
@@ -62,21 +64,30 @@ impl Shape<'_> {
         now_offset: f64,
         arc: ArcScroll,
     ) -> Shape<'a> {
-        let mut shape = Self::new(spec, scroll, now, now_offset);
-        shape.start_distance = arc.start_offset - now_offset;
-        shape.start_velocity = arc.start_velocity;
-        let rate = if shape.duration < 1000 { 14.0 } else { 7.0 };
-        let smoothness = f64::from(spec.smoothness.unwrap_or(1.0).max(1.0));
-        let straight_trace = spec.line_type != arcade_chart::ArcLineType::Normal
-            && spec.curve == arcade_chart::ArcCurve::S;
-        let step = if straight_trace {
-            shape.duration.max(1) as f64
-        } else {
-            1000.0 / (rate * smoothness)
-        };
-        shape.count = ((shape.duration as f64 / step).ceil() as i128).max(1);
-        shape.native_step = Some(step);
-        shape
+        let duration = elapsed(spec.end_timing, spec.timing);
+        let sample = NativeArcSampling::new(spec, duration);
+        Shape {
+            spec,
+            scroll,
+            now,
+            duration,
+            count: sample.count,
+            native_step: Some(sample.step),
+            native_points: &[],
+            now_offset,
+            start_distance: arc.start_offset - now_offset,
+            start_velocity: arc.start_velocity,
+        }
+    }
+
+    pub fn with_native_points(mut self, points: &'shape [[f32; 2]]) -> Self {
+        self.native_points = points;
+        self
+    }
+
+    fn native_depth(&self, offset: f64) -> f32 {
+        // Preserve the subtraction before adding the fractional boundary's travel.
+        -((self.start_distance + offset * self.start_velocity / 1000.0) as f32)
     }
 
     /// Offset from the arc's start, in milliseconds, of the boundary before `index`.
@@ -116,6 +127,9 @@ impl Shape<'_> {
             .map(|offset| ChartTimeMs((i128::from(self.spec.timing.0) + offset as i128) as i64));
         let coordinates = if self.duration == 0 {
             [self.spec.start_position, self.spec.end_position]
+        } else if !self.native_points.is_empty() {
+            let index = index as usize;
+            [self.native_points[index], self.native_points[index + 1]]
         } else {
             [start, end].map(|offset| {
                 self.spec
@@ -125,12 +139,12 @@ impl Shape<'_> {
         let points = std::array::from_fn(|i| {
             world(
                 coordinates[i],
-                -if self.native_step.is_some() {
+                if self.native_step.is_some() {
                     // Affdata default AllowCrossTiming=false: each Arc retains its
                     // starting velocity, including fractional sampling boundaries.
-                    (self.start_distance + offsets[i] * self.start_velocity / 1000.0) as f32
+                    self.native_depth(offsets[i])
                 } else {
-                    (self.scroll.offset_at(times[i]) - self.now_offset) as f32
+                    -((self.scroll.offset_at(times[i]) - self.now_offset) as f32)
                 },
             )
         });
@@ -159,9 +173,9 @@ impl Shape<'_> {
         if self.duration == 0 {
             visit(self.segment(0));
         } else if self.duration > 0 {
-            if self.native_step.is_some() {
-                let start = self.segment(0).points[0][2];
-                let end = self.segment(self.count - 1).points[1][2];
+            if let Some(step) = self.native_step {
+                let start = self.native_depth(0.0);
+                let end = self.native_depth((self.count as f64 * step).min(self.duration as f64));
                 let Some([entry, exit]) = clip_depth([f64::from(start), f64::from(end)]) else {
                     return;
                 };
@@ -245,8 +259,11 @@ fn clip_depth([from, to]: [f64; 2]) -> Option<[f64; 2]> {
     if !from.is_finite() || !to.is_finite() {
         return None;
     }
+    if from.abs() <= 100.0 && to.abs() <= 100.0 {
+        return Some([0.0, 1.0]);
+    }
     if from == to {
-        return (-100.0..=100.0).contains(&from).then_some([0.0, 1.0]);
+        return None;
     }
     let first = (-100.0 - from) / (to - from);
     let last = (100.0 - from) / (to - from);
