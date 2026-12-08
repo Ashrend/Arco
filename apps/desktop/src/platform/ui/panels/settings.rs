@@ -77,7 +77,11 @@ const PAGES: [(SettingsPage, Text, Sprite); 11] = [
     (SettingsPage::Volume, Text::Audio, Sprite::Volume),
     (SettingsPage::Hotkeys, Text::Shortcuts, Sprite::Hotkeys),
     (SettingsPage::Grid, Text::Grid, Sprite::Grid),
-    (SettingsPage::Spectrum, Text::Spectrum, Sprite::Volume),
+    (
+        SettingsPage::Spectrum,
+        Text::SpectrumStyle,
+        Sprite::Spectrum,
+    ),
     (SettingsPage::RadialMenu, Text::RadialMenu, Sprite::Settings),
     (SettingsPage::Agent, Text::AiMcp, Sprite::Agent),
     (SettingsPage::About, Text::About, Sprite::Folder),
@@ -597,29 +601,22 @@ impl ViewportWindow {
     fn spectrum_settings(&self, frame: &mut Frame, body: Rect) {
         let locale = frame.font_locale;
         let prefs = self.preferences.spectrum;
-        for (i, (title, description, action, value)) in [
-            (
-                Text::TrackSpectrum.get(locale),
-                Text::ShowTheSongSLogFrequencySpectrum.get(locale),
-                Action::ToggleSpectrum,
-                prefs.enabled,
-            ),
-            (
-                Text::HideDuringPlayback.get(locale),
-                Text::AlsoHideInPreviewAndObsRecordings.get(locale),
-                Action::ToggleSpectrumPlayback,
-                prefs.hide_in_playback,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let card = frame.setting_card_reserved(body, i, title, description, 118.);
-            toggle(frame, card, action, value);
-        }
+        let playback = frame.setting_card_reserved(
+            body,
+            0,
+            Text::HideDuringPlayback.get(locale),
+            Text::AlsoHideInPreviewAndObsRecordings.get(locale),
+            118.,
+        );
+        toggle(
+            frame,
+            playback,
+            Action::ToggleSpectrumPlayback,
+            prefs.hide_in_playback,
+        );
         let frequency = frame.setting_card_reserved(
             body,
-            2,
+            1,
             Text::FrequencyLayout.get(locale),
             Text::ChooseWhereLowFrequenciesAppear.get(locale),
             382.,
@@ -666,7 +663,7 @@ impl ViewportWindow {
         .into_iter()
         .enumerate()
         {
-            let card = frame.setting_card_reserved(body, i + 3, title, description, 474.);
+            let card = frame.setting_card_reserved(body, i + 2, title, description, 474.);
             frame.slider(
                 Rect::new(card.right() - 466., card.y + 32., 304., 36.),
                 action,

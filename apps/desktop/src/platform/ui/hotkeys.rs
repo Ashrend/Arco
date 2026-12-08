@@ -1,4 +1,6 @@
-use arco_editor::{NoteAction, ReselectField, SelectionModifiers, Tool};
+use arco_editor::{
+    DragMode as MiddleDragMode, NoteAction, ReselectField, SelectionModifiers, Tool,
+};
 use arco_playback::Step;
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{Action, Align, Frame, Panel, Rect};
@@ -187,9 +189,24 @@ const BINDINGS: &[Binding] = &[
         "reselect-lane",
         Text::ReselectLane,
         F5,
-        0,
+        SHIFT,
         Act(Reselect(ReselectField::Lane))
     ),
+    binding!(
+        "drag-time",
+        Text::DragTime,
+        F5,
+        0,
+        Act(DragMode(MiddleDragMode::Time))
+    ),
+    binding!(
+        "drag-position",
+        Text::DragPosition,
+        F6,
+        0,
+        Act(DragMode(MiddleDragMode::Position))
+    ),
+    binding!("camera", Text::SwitchCamera, F6, SHIFT, Act(Camera)),
     binding!(
         "forward",
         Text::ScrollForward,
@@ -292,7 +309,8 @@ const HOTKEY_GROUPS: &[(Text, &[&str])] = &[
             "ending",
         ],
     ),
-    (Text::Other, &["cancel-fixed", "grid"]),
+    (Text::MiddleDrag, &["drag-time", "drag-position"]),
+    (Text::Other, &["cancel-fixed", "grid", "camera"]),
 ];
 
 enum HotkeyRow<'a> {
@@ -430,22 +448,11 @@ impl ViewportWindow {
     }
 
     fn binding_for(&self, key: KeyCode) -> Option<&'static Binding> {
-        let modifiers = modifier_bits(self.modifiers);
-        let pressed = chord(key, modifiers);
-        let active = BINDINGS
-            .iter()
-            .filter(|binding| !matches!(binding.command, SelectionModifier));
-        let rebound = active
-            .clone()
-            .find(|binding| self.preferences.hotkeys.get(binding.id) == Some(&pressed));
-        let ordinary = || {
-            active.clone().find(|binding| {
-                !self.preferences.hotkeys.contains_key(binding.id)
-                    && binding.modifiers == modifiers
-                    && binding.key == key
-            })
-        };
-        rebound.or_else(ordinary)
+        binding_for(
+            key,
+            modifier_bits(self.modifiers),
+            &self.preferences.hotkeys,
+        )
     }
 
     pub(in crate::platform) fn execute_hotkey(&mut self, key: KeyCode, repeat: bool) -> bool {
@@ -469,6 +476,8 @@ impl ViewportWindow {
                         | CycleArcCurve
                         | ToggleArcTap
                         | ToggleCreation
+                        | DragMode(_)
+                        | Camera
                 );
                 if !editing || (self.chart.document.is_some() && !self.is_player_mode()) {
                     self.invoke_ui_action(action);
@@ -597,6 +606,27 @@ impl ViewportWindow {
     }
 }
 
+fn binding_for(
+    key: KeyCode,
+    modifiers: u8,
+    hotkeys: &std::collections::BTreeMap<String, String>,
+) -> Option<&'static Binding> {
+    let pressed = chord(key, modifiers);
+    let active = BINDINGS
+        .iter()
+        .filter(|binding| !matches!(binding.command, SelectionModifier));
+    active
+        .clone()
+        .find(|binding| hotkeys.get(binding.id) == Some(&pressed))
+        .or_else(|| {
+            active.clone().find(|binding| {
+                !hotkeys.contains_key(binding.id)
+                    && binding.modifiers == modifiers
+                    && binding.key == key
+            })
+        })
+}
+
 fn modifier_bits(modifiers: ModifiersState) -> u8 {
     (u8::from(modifiers.control_key()) * CONTROL)
         | (u8::from(modifiers.alt_key()) * ALT)
@@ -630,5 +660,37 @@ impl ScrollRepeat {
             });
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn middle_drag_reselect_and_camera_use_configurable_distinct_chords() {
+        let mut hotkeys = BTreeMap::new();
+        for (key, mods, id) in [
+            (F5, 0, "drag-time"),
+            (F6, 0, "drag-position"),
+            (F5, SHIFT, "reselect-lane"),
+            (F6, SHIFT, "camera"),
+        ] {
+            let binding = binding_for(key, mods, &hotkeys).unwrap();
+            assert_eq!(binding.id, id);
+            assert!(HOTKEY_GROUPS.iter().any(|(_, ids)| ids.contains(&id)));
+            hotkeys.insert(id.into(), chord(key, mods | ALT));
+            assert!(binding_for(key, mods, &hotkeys).is_none());
+            assert_eq!(binding_for(key, mods | ALT, &hotkeys).unwrap().id, id);
+        }
+        assert!(matches!(
+            binding_for(F5, ALT, &hotkeys).unwrap().command,
+            Act(DragMode(MiddleDragMode::Time))
+        ));
+        assert!(matches!(
+            binding_for(F6, ALT, &hotkeys).unwrap().command,
+            Act(DragMode(MiddleDragMode::Position))
+        ));
     }
 }

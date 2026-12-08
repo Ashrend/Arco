@@ -202,11 +202,32 @@ impl ApplicationHandler for Probe {
                 .capture_chrome(&frame, &layout, &Frame::default())
                 .save(self.root.join(format!("centered-{}.png", size[0])))
                 .unwrap();
+            let toggle = app
+                .ui_frame(&layout)
+                .control_rect(Action::ToggleSpectrum)
+                .unwrap();
+            app.pointer = Some(toggle.center().map(|value| f64::from(value * layout.scale)));
+            for enabled in [false, true] {
+                assert!(app.ui_left(true));
+                app.ui_pointer_released();
+                assert!(app.ui_left(false));
+                assert_eq!(app.preferences.spectrum.enabled, enabled);
+                assert_eq!(
+                    Preferences::load(&app.preferences_path)
+                        .unwrap()
+                        .spectrum
+                        .enabled,
+                    enabled
+                );
+            }
             app.execute_ui_action(Action::SettingsPage(SettingsPage::Spectrum))
                 .unwrap();
             let ui = app.ui_frame(&layout);
+            assert!(!ui.paint.iter().any(|paint| matches!(paint,
+                Paint::Label { value, .. } if value == "启用轨道频谱"
+            )));
             for text in [
-                "启用轨道频谱",
+                "频谱样式",
                 "播放与录制时隐藏",
                 "频率分布",
                 "左低右高",

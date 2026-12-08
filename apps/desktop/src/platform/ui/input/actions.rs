@@ -168,6 +168,7 @@ impl ViewportWindow {
             } else {
                 "auto on"
             })?,
+            Action::DragMode(mode) => self.change_drag_mode(mode),
             Action::Camera => self.playfield.camera_mode = self.playfield.camera_mode.next(),
             Action::Exit => self.ui.exit = true,
             Action::UndoClose => {

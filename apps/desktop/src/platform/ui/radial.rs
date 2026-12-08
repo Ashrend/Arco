@@ -84,7 +84,7 @@ pub(super) struct RadialDraft {
     preview: [Editor; 3],
     preview_state: usize,
     preview_actual: bool,
-    preview_path: Vec<(String, Tool)>,
+    preview_path: Vec<(String, Editor)>,
 }
 
 impl RadialDraft {
@@ -174,7 +174,7 @@ impl RadialDraft {
 
     fn reset_preview_path(&mut self) {
         if let Some((_, tool)) = self.preview_path.first() {
-            self.preview[self.preview_state].select_creation_tool(*tool);
+            self.preview[self.preview_state].inherit_creation_settings(tool);
         }
         self.preview_path.clear();
     }
@@ -265,7 +265,7 @@ impl ViewportWindow {
     fn radial_choices(&self, draft: &RadialDraft, picker: Picker) -> Vec<Choice> {
         let choices: Vec<_> = match picker {
             Picker::Commands { enter, .. } => self.menu_command_catalog().into_iter().filter(|command| {
-                !enter || matches!(&command.binding, MenuBinding::Native(id) if id.as_str() == "tool.select_mode")
+                !enter || matches!(&command.binding, MenuBinding::Native(id) if id.is_creation_choice())
             }).map(Choice::Command).collect(),
             Picker::Pages { .. } | Picker::MoveItem => draft.profile.pages.keys().filter(|id| {
                 !matches!(picker, Picker::Pages { link: true } | Picker::MoveItem) || **id != draft.page
@@ -582,12 +582,9 @@ impl ViewportWindow {
                         && let Some(page) = preview.item.submenu
                     {
                         let editor = &mut draft.preview[draft.preview_state];
-                        let previous = editor.active_tool();
-                        if let Some(command) = preview
-                            .item
-                            .command
-                            .filter(|command| command.id.as_str() == "tool.select_mode")
-                        {
+                        let mut previous = Editor::new(Chart::default());
+                        previous.inherit_creation_settings(editor);
+                        if let Some(command) = preview.item.command {
                             let mut context = CommandExecContext {
                                 editor,
                                 timeline: None,
@@ -603,7 +600,7 @@ impl ViewportWindow {
             }
             RadialAction::PreviewBack => {
                 if let Some((_, tool)) = draft.preview_path.pop() {
-                    draft.preview[draft.preview_state].select_creation_tool(tool);
+                    draft.preview[draft.preview_state].inherit_creation_settings(&tool);
                 }
             }
             RadialAction::PreviewState(index) if index < 3 => {
@@ -820,7 +817,12 @@ pub(in crate::platform) fn menu_label<'a>(
                 .map(|entry| (entry.id.clone(), entry_label(entry).to_owned()))
                 .collect()
         });
-    if DEFAULTS.get(id).is_some_and(|value| value == label) {
+    if DEFAULTS.get(id).is_some_and(|value| value == label)
+        || crate::platform::radial_menu::creation_preset_label(label)
+        || (id == "creation.4" && label == "ArcTap ·")
+        || (id == "arctap.0" && label == "加在 Arc 上")
+        || (id == "arctap.1" && label == "单独创建")
+    {
         i18n::builtin(label, locale)
     } else {
         label
@@ -905,8 +907,13 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
             } = &mut entry.node
         {
             if enter {
-                *current =
-                    invocation.map(|cmd| cmd.with_arg("tool", ParamValue::String("arc".into())));
+                *current = invocation.map(|cmd| {
+                    if cmd.id.as_str() == "tool.select_mode" && !cmd.args.contains_key("tool") {
+                        cmd.with_arg("tool", ParamValue::String("arc".into()))
+                    } else {
+                        cmd
+                    }
+                });
             } else if submenu.is_none() {
                 *label = command.label;
                 *current = invocation;

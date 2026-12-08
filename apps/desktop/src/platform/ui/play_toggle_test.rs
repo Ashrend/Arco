@@ -3,8 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arco_chart::ChartTimeMs;
-use arco_editor::Tool;
+use arco_chart::{ChartTimeMs, EventKind, GroundLane};
+use arco_editor::{DragMode, Tool};
 use arco_presentation::{
     playfield::CameraMode,
     ui::{Action, Layout, Paint, Panel, Rect, Sprite},
@@ -53,12 +53,15 @@ impl ApplicationHandler for PlaybackWindow {
         }
         app.draw().unwrap();
         verify_blank_clicks(&mut app);
+        verify_middle_drag(&mut app);
         app.preferences.auto = true;
         app.chart.configure(&app.preferences);
         app.show_ui_panel(Panel::Timing);
         press(&mut app, KeyCode::Backquote);
         press(&mut app, KeyCode::Digit3);
+        app.modifiers = ModifiersState::SHIFT;
         press(&mut app, KeyCode::F6);
+        app.modifiers = ModifiersState::empty();
         let initial_arc = app.chart.editor.creation_arc_options();
         app.chart.seek(750);
 
@@ -310,6 +313,89 @@ fn click_pointer(app: &mut ViewportWindow) {
     }
     app.ui_pointer_released();
     app.ui_left(false);
+}
+
+fn verify_middle_drag(app: &mut ViewportWindow) {
+    app.chart.seek(0);
+    let grid = app.chart.show_grid;
+    app.chart.show_grid = false;
+    let tap = app
+        .chart
+        .editor
+        .chart()
+        .events()
+        .iter()
+        .find(|event| matches!(event.kind, EventKind::Tap(_)))
+        .unwrap()
+        .id;
+    let point = |app: &mut ViewportWindow, time, lane, y_offset: f32, z_offset: f32| {
+        let viewport = app.ui_layout(Instant::now()).unwrap().viewport().unwrap();
+        let preview = app.chart.preview();
+        let z = -preview
+            .timeline
+            .scroll(None)
+            .distance(preview.time, ChartTimeMs(time)) as f32
+            + z_offset;
+        let [x, y, _] = arco_playback::ground_anchor(GroundLane::Number(lane));
+        let y = y + y_offset;
+        let frame = app.playfield.prepare_preview(viewport, None, preview);
+        let [a, b, c, d] = frame.view_projection;
+        let clip: [f32; 4] = std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z + d[i]);
+        let [ox, oy] = viewport.origin().map(f64::from);
+        let [w, h] = viewport.size().map(f64::from);
+        [
+            ox + (1.0 + f64::from(clip[0] / clip[3])) * w * 0.5,
+            oy + (1.0 - f64::from(clip[1] / clip[3])) * h * 0.5,
+        ]
+    };
+    let grab = point(app, 1000, 2, 0.04, -1.0);
+    app.pointer = Some(grab);
+    assert_eq!(app.pointer_target().note, Some(tap));
+    app.middle_button(true);
+    assert!(app.chart.editor.is_dragging_note());
+    assert!(app.chart.editor.preview().unwrap().hides(tap));
+    app.chart.show_grid = true;
+    app.pointer = Some(point(app, 1518, 2, 0.0, 0.0));
+    app.update_pointer_draft();
+    let EventKind::Tap(ghost) = &app.chart.editor.preview().unwrap().notes[0].event.kind else {
+        panic!()
+    };
+    assert_eq!(ghost.timing, ChartTimeMs(1500));
+    app.chart.show_grid = false;
+    press(app, KeyCode::F6);
+    assert_eq!(app.chart.editor.drag_mode(), DragMode::Position);
+    app.pointer = Some(point(app, 1500, 4, 0.0, 0.0));
+    app.update_pointer_draft();
+    press(app, KeyCode::F5);
+    assert_eq!(app.chart.editor.drag_mode(), DragMode::Time);
+    app.pointer = Some(point(app, 2000, 4, 0.0, 0.0));
+    app.update_pointer_draft();
+    let target = app.pointer_target().ground.unwrap().time;
+    app.middle_button(false);
+    let EventKind::Tap(moved) = &app
+        .chart
+        .editor
+        .chart()
+        .locate_note(tap)
+        .unwrap()
+        .event
+        .kind
+    else {
+        panic!()
+    };
+    assert_eq!(moved.timing, target);
+    assert_eq!(moved.lane, GroundLane::Number(4));
+    assert_eq!(app.chart.editor.engine().history_entries().len(), 1);
+    app.chart.editor.undo();
+    app.chart.refresh_timeline();
+    app.pointer = Some(grab);
+    app.middle_button(true);
+    assert!(app.chart.editor.is_dragging_note());
+    press(app, KeyCode::Escape);
+    app.middle_button(false);
+    assert!(!app.chart.editor.is_dragging_note());
+    assert!(!app.chart.editor.can_undo());
+    app.chart.show_grid = grid;
 }
 
 fn press(app: &mut ViewportWindow, key: KeyCode) {

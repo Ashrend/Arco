@@ -144,8 +144,7 @@ fn check_default_menu(app: &mut ViewportWindow) {
     select_menu(app, "SiSo");
     assert_eq!(app.chart.editor.creation_arc_options().2, ArcCurve::SiSo);
     open_menu(app);
-    dwell(app, "ArcTap ·");
-    select_menu(app, "单独创建");
+    select_menu(app, "单 ArcTap");
     assert!(app.chart.editor.arc_tap_standalone());
     app.chart.editor.toggle_creation();
 

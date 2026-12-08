@@ -56,6 +56,9 @@ def tool(name):
         stroke((3.5,18.2),(9.2,18.2))
         arc(14.0,18.4,2.3,2.0,0,360)
         stroke((16.3,18.2),(16.3,10.6),(20.5,12.0))
+    elif name=='Spectrum':
+        for x, half in zip((4, 8, 12, 16, 20), (3, 5, 8, 5, 3)):
+            stroke((x, 12-half), (x, 12+half))
     elif name=='Agent':
         # Clean dual-sparkle AI / MCP glyph using smooth quadratic Bezier four-point stars.
         def sparkle(cx, cy, r, pull=0.18):
@@ -78,7 +81,7 @@ def tool(name):
     return image.resize((96,96),Image.Resampling.LANCZOS)
 
 
-NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap Songlist Agent'.split()
+NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap Songlist Agent Spectrum'.split()
 sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')

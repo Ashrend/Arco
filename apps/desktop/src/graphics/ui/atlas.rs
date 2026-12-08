@@ -8,6 +8,8 @@ use winit::window::Window;
 
 use super::super::ImageJob;
 
+const COMMAND_COUNT: u32 = Sprite::Spectrum as u32 - Sprite::Save as u32 + 1;
+const COMMAND_SHEET: &[u8] = include_bytes!("../../../icons/commands.png");
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
 const HEIGHT: u32 = 4096;
@@ -162,9 +164,10 @@ impl Atlas {
             debug_assert_eq!(images.len(), *sprite as usize);
             images.push(tile);
         }
-        let commands = decode(include_bytes!("../../../icons/commands.png"))?;
+        let commands = decode(COMMAND_SHEET)?;
+        debug_assert_eq!(commands.dimensions(), (COMMAND_COUNT * 96, 96));
         debug_assert_eq!(images.len(), Sprite::Save as usize);
-        for cell in 0..=(Sprite::Agent as u32 - Sprite::Save as u32) {
+        for cell in 0..COMMAND_COUNT {
             let tile = shelf
                 .alloc(96, 96)
                 .ok_or_else(|| io::Error::other("Command icon atlas full"))?;
@@ -173,7 +176,7 @@ impl Atlas {
             images.push(tile);
         }
         let mut small_commands = Vec::new();
-        for cell in 0..=(Sprite::Agent as u32 - Sprite::Save as u32) {
+        for cell in 0..COMMAND_COUNT {
             let original = image::imageops::crop_imm(&commands, cell * 96, 0, 96, 96).to_image();
             let mut variants = [WHITE; 5];
             for (slot, size) in variants.iter_mut().zip(COMMAND_SIZES) {
@@ -218,6 +221,7 @@ impl Atlas {
         }
         upload(queue, &texture, WHITE, &[255; 4]);
         let fonts = default_skin_fonts()?;
+        debug_assert_eq!(small_commands.len(), COMMAND_COUNT as usize);
         let atlas = Self {
             texture,
             images,
@@ -1132,4 +1136,31 @@ fn is_customizable(sprite: Sprite) -> bool {
     (Sprite::Play as usize..=Sprite::ShutterRight as usize).contains(&(sprite as usize))
         && sprite != Sprite::Cover
         || sprite == Sprite::Tutorial
+}
+
+#[cfg(test)]
+mod spectrum_icon_tests {
+    use super::*;
+
+    #[test]
+    fn spectrum_fills_the_last_command_cell_and_keeps_five_distinct_bars() {
+        let sheet = decode(COMMAND_SHEET).unwrap();
+        let cell = Sprite::Spectrum as u32 - Sprite::Save as u32;
+        assert_eq!(Sprite::Spectrum as u32, Sprite::Agent as u32 + 1);
+        assert_eq!(sheet.dimensions(), ((cell + 1) * 96, 96));
+        let icon = image::imageops::crop_imm(&sheet, cell * 96, 0, 96, 96).to_image();
+        for size in COMMAND_SIZES {
+            let small = image::imageops::resize(&icon, size, size, FilterType::Lanczos3);
+            let mut runs = 0;
+            let mut previous = false;
+            for x in 0..size {
+                let present = small.get_pixel(x, size / 2)[3] >= 128;
+                runs += usize::from(present && !previous);
+                previous = present;
+            }
+            assert_eq!(runs, 5, "{size}px");
+            assert!(small.get_pixel(size / 2, size / 4)[3] >= 128, "{size}px");
+            assert!(small.get_pixel(0, size / 2)[3] < 128, "{size}px");
+        }
+    }
 }

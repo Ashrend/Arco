@@ -408,6 +408,24 @@ impl ViewportWindow {
         self.close_marking_menu();
     }
 
+    pub(in crate::platform) fn permits_note_drag(&self) -> bool {
+        self.chart.document.is_some()
+            && !self.is_player_mode()
+            && self.messages.is_empty()
+            && self.ui.menu.is_none()
+            && self.ui.dropdown.is_none()
+            && self.ui.focus.is_none()
+            && self.ui.slider.is_none()
+            && self.ui.pressed.is_none()
+            && self.ui.shutter.is_none()
+            && self.ui.panel.is_none_or(|panel| {
+                matches!(
+                    panel,
+                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                )
+            })
+    }
+
     pub(in crate::platform) fn ui_right(&mut self, pressed: bool) {
         if !self.messages.is_empty() {
             return;
@@ -433,6 +451,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn open_marking_menu(&mut self, pinned: bool) {
+        self.chart.editor.cancel_note_drag();
         let Some(layout) = self.ui_layout(Instant::now()) else {
             return;
         };

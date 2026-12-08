@@ -2,6 +2,7 @@ mod actions;
 mod batch;
 mod commands;
 mod draft;
+mod drag;
 mod engine;
 mod menu;
 mod prompt;
@@ -23,6 +24,8 @@ pub use commands::{
     CommandRegistry, ParamSpec, ParamType, ParamValue, TargetSelector, parse_curve,
 };
 use draft::{ArcStep, Draft, Reselect, standalone};
+use drag::NoteDrag;
+pub use drag::{ArcEnd, DragMode};
 pub use engine::{
     ChangeSet, ChartOp, ChartQuery, ChartSummary, DocumentEngine, DryRunReport, EditOrigin,
     EngineError, EngineErrorKind, EventPatch, HistoryEntry, NoteFilter, ProposalSummary,
@@ -111,6 +114,8 @@ pub struct Editor {
     range_anchor: Option<ChartTimeMs>,
     draft: Option<Draft>,
     ghost: Option<DraftNote>,
+    note_drag: Option<NoteDrag>,
+    drag_mode: DragMode,
     transfer: Option<Transfer>,
     prompt: Option<InteractivePrompt>,
     completed_prompt: Option<CompletedPrompt>,
@@ -131,6 +136,8 @@ impl Editor {
             range_anchor: None,
             draft: None,
             ghost: None,
+            note_drag: None,
+            drag_mode: DragMode::default(),
             transfer: None,
             prompt: None,
             completed_prompt: None,
@@ -274,7 +281,10 @@ impl Editor {
     }
 
     pub fn has_operation(&self) -> bool {
-        self.draft.is_some() || self.transfer.is_some() || self.prompt.is_some()
+        self.draft.is_some()
+            || self.transfer.is_some()
+            || self.prompt.is_some()
+            || self.is_dragging_note()
     }
 
     pub fn group(&self) -> Option<TimingGroupId> {
@@ -316,6 +326,9 @@ impl Editor {
     }
 
     pub fn wall_time(&self) -> Option<ChartTimeMs> {
+        if self.is_dragging_note() {
+            return self.drag_wall().map(|(time, _)| time);
+        }
         if let Some(prompt) = &self.prompt {
             return prompt.wall_time();
         }
@@ -387,7 +400,12 @@ impl Editor {
         if let Some(transfer) = &self.transfer {
             return Some(transfer.preview());
         }
-        if let Some(ghost) = self.ghost.as_ref() {
+        if let Some(ghost) = self
+            .note_drag
+            .as_ref()
+            .map(NoteDrag::draft)
+            .or(self.ghost.as_ref())
+        {
             return Some(DraftPreview {
                 notes: std::slice::from_ref(ghost),
                 hidden: None,
@@ -418,6 +436,7 @@ impl Editor {
 
     pub fn inherit_creation_settings(&mut self, previous: &Self) {
         self.enabled = previous.enabled;
+        self.drag_mode = previous.drag_mode;
         self.tool = previous.tool;
         self.single_arc_tap = previous.single_arc_tap;
         self.arc_void = previous.arc_void;
@@ -466,14 +485,22 @@ impl Editor {
     }
 
     pub fn toggle_arc_line(&mut self) {
+        self.set_creation_arc_line(!self.arc_void);
+    }
+
+    pub fn set_creation_arc_line(&mut self, void: bool) {
         if !self.has_operation() && self.active_tool() == Tool::Arc {
-            self.arc_void = !self.arc_void;
+            self.arc_void = void;
         }
     }
 
     pub fn toggle_arc_color(&mut self) {
-        if !self.has_operation() && self.active_tool() == Tool::Arc {
-            self.arc_color ^= 1;
+        self.set_creation_arc_color(i32::from(self.arc_color == 0));
+    }
+
+    pub fn set_creation_arc_color(&mut self, color: i32) {
+        if !self.has_operation() && self.active_tool() == Tool::Arc && (0..=3).contains(&color) {
+            self.arc_color = color;
         }
     }
 
@@ -498,6 +525,9 @@ impl Editor {
     pub fn cancel_interaction(&mut self) -> bool {
         self.ghost = None;
         self.range_anchor = None;
+        if self.cancel_note_drag() {
+            return true;
+        }
         if self.prompt.take().is_some() {
             self.completed_prompt = None;
             return true;
@@ -567,6 +597,9 @@ impl Editor {
     }
 
     pub fn click(&mut self, pointer: Pointer, modifiers: SelectionModifiers) {
+        if self.is_dragging_note() {
+            return;
+        }
         let pointer = pointer.for_chart();
         if let Some(mut prompt) = self.prompt.take() {
             if let Some(completed) = prompt.accept_click(pointer) {

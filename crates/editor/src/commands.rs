@@ -23,6 +23,21 @@ impl CommandId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn is_creation_choice(&self) -> bool {
+        matches!(
+            self.as_str(),
+            "tool.select_mode"
+                | "tool.arc.toggle_line"
+                | "tool.arc.set_line"
+                | "tool.arc.toggle_color"
+                | "tool.arc.set_color"
+                | "tool.arc.cycle_curve"
+                | "tool.arc.set_curve"
+                | "tool.arctap.toggle_mode"
+                | "tool.arctap.set_standalone"
+        )
+    }
 }
 
 impl From<&str> for CommandId {
@@ -370,27 +385,11 @@ fn idle_with_selection(ctx: &CommandReadContext<'_>) -> Availability {
     }
 }
 
-fn creation_mode(ctx: &CommandReadContext<'_>) -> Availability {
-    if ctx.editor.creation_enabled() && !ctx.editor.has_operation() {
-        Availability::Enabled
+fn creation_command(ctx: &CommandReadContext<'_>) -> Availability {
+    if ctx.editor.has_operation() {
+        Availability::Disabled("有正在进行的操作".into())
     } else {
-        Availability::Disabled("请在空闲的点立得模式下选择工具".into())
-    }
-}
-
-fn creation_arc(ctx: &CommandReadContext<'_>) -> Availability {
-    if ctx.editor.active_tool() == Tool::Arc && !ctx.editor.has_operation() {
         Availability::Enabled
-    } else {
-        Availability::Disabled("请先选择 Arc 创建工具".into())
-    }
-}
-
-fn creation_arc_tap(ctx: &CommandReadContext<'_>) -> Availability {
-    if ctx.editor.active_tool() == Tool::ArcTap && !ctx.editor.has_operation() {
-        Availability::Enabled
-    } else {
-        Availability::Disabled("请先选择 ArcTap 创建工具".into())
     }
 }
 
@@ -1090,7 +1089,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         "tool.select_mode",
         "选择创建工具",
         CommandCategory::Create,
-        "在点立得中切换创建工具类型（select/tap/hold/arc/arctap）",
+        "选择工具，创建工具会自动开启点立得（select/tap/hold/arc/arctap）",
         vec![ParamSpec {
             name: "tool".into(),
             label: "工具".into(),
@@ -1100,7 +1099,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        creation_mode,
+        creation_command,
         |ctx, inv| {
             let tool = match inv.args.get("tool").and_then(ParamValue::as_str) {
                 Some("select") => Tool::Select,
@@ -1115,7 +1114,11 @@ fn register_builtins(reg: &mut CommandRegistry) {
                     ));
                 }
             };
-            ctx.editor.select_creation_tool(tool);
+            if tool == Tool::Select {
+                ctx.editor.select_creation_tool(tool);
+            } else {
+                ctx.editor.activate(tool);
+            }
             Ok(CommandOutcome::default())
         },
     );
@@ -1128,8 +1131,9 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        creation_arc,
+        creation_command,
         |ctx, _| {
+            ctx.editor.activate(Tool::Arc);
             ctx.editor.toggle_arc_line();
             Ok(CommandOutcome::default())
         },
@@ -1143,9 +1147,69 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        creation_arc,
+        creation_command,
         |ctx, _| {
+            ctx.editor.activate(Tool::Arc);
             ctx.editor.toggle_arc_color();
+            Ok(CommandOutcome::default())
+        },
+    );
+
+    add(
+        "tool.arc.set_line",
+        "设置 Arc 线型",
+        CommandCategory::Create,
+        "设置新建 Arc 的虚实线型",
+        vec![ParamSpec {
+            name: "void".into(),
+            label: "虚线 Trace".into(),
+            param_type: ParamType::Bool,
+            required: true,
+            default: None,
+        }],
+        false,
+        false,
+        creation_command,
+        |ctx, inv| {
+            let void = inv
+                .args
+                .get("void")
+                .and_then(ParamValue::as_bool)
+                .ok_or_else(|| EngineError::new(EngineErrorKind::InvalidValue, "缺少 void 参数"))?;
+            ctx.editor.activate(Tool::Arc);
+            ctx.editor.set_creation_arc_line(void);
+            Ok(CommandOutcome::default())
+        },
+    );
+
+    add(
+        "tool.arc.set_color",
+        "设置 Arc 颜色",
+        CommandCategory::Create,
+        "设置新建 Arc 的颜色（0–3）",
+        vec![ParamSpec {
+            name: "color".into(),
+            label: "颜色".into(),
+            param_type: ParamType::Int,
+            required: true,
+            default: None,
+        }],
+        false,
+        false,
+        creation_command,
+        |ctx, inv| {
+            let color = inv
+                .args
+                .get("color")
+                .and_then(|value| match value {
+                    ParamValue::Int(color @ 0..=3) => Some(*color),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    EngineError::new(EngineErrorKind::InvalidValue, "Arc 颜色须为 0–3")
+                })?;
+            ctx.editor.activate(Tool::Arc);
+            ctx.editor.set_creation_arc_color(color as i32);
             Ok(CommandOutcome::default())
         },
     );
@@ -1158,8 +1222,9 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        creation_arc,
+        creation_command,
         |ctx, _| {
+            ctx.editor.activate(Tool::Arc);
             ctx.editor.cycle_arc_curve();
             Ok(CommandOutcome::default())
         },
@@ -1179,7 +1244,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        creation_arc,
+        creation_command,
         |ctx, inv| {
             let curve = inv
                 .args
@@ -1189,6 +1254,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
                 .ok_or_else(|| {
                     EngineError::new(EngineErrorKind::InvalidValue, "无效的 Arc 曲线类型")
                 })?;
+            ctx.editor.activate(Tool::Arc);
             ctx.editor.set_creation_arc_curve(curve);
             Ok(CommandOutcome::default())
         },
@@ -1202,8 +1268,9 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         false,
         false,
-        creation_arc_tap,
+        creation_command,
         |ctx, _| {
+            ctx.editor.activate(Tool::ArcTap);
             ctx.editor.toggle_arc_tap_mode();
             Ok(CommandOutcome::default())
         },
@@ -1223,7 +1290,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
         }],
         false,
         false,
-        creation_arc_tap,
+        creation_command,
         |ctx, inv| {
             let standalone = inv
                 .args
@@ -1232,6 +1299,7 @@ fn register_builtins(reg: &mut CommandRegistry) {
                 .ok_or_else(|| {
                     EngineError::new(EngineErrorKind::InvalidValue, "缺少 standalone 参数")
                 })?;
+            ctx.editor.activate(Tool::ArcTap);
             ctx.editor.set_arc_tap_standalone(standalone);
             Ok(CommandOutcome::default())
         },
@@ -1333,5 +1401,140 @@ pub fn parse_curve(name: &str) -> Option<ArcCurve> {
         "sosi" => Some(ArcCurve::SoSi),
         "soso" => Some(ArcCurve::SoSo),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+    use crate::{GroundPoint, Pointer, SelectionModifiers};
+    use arco_chart::{ArcLineType, Chart};
+
+    fn run(
+        editor: &mut Editor,
+        invocation: CommandInvocation,
+    ) -> Result<CommandOutcome, EngineError> {
+        CommandRegistry::with_builtins().execute(
+            &invocation,
+            &mut CommandExecContext {
+                editor,
+                timeline: None,
+                grid_enabled: true,
+                grid_density: 4.0,
+                current_time: ChartTimeMs(0),
+            },
+        )
+    }
+
+    #[test]
+    fn creation_choices_activate_their_tool_from_an_idle_editor() {
+        for tool in ["tap", "hold", "arc", "arctap"] {
+            let mut editor = Editor::new(Chart::default());
+            run(
+                &mut editor,
+                CommandInvocation::new("tool.select_mode")
+                    .with_arg("tool", ParamValue::String(tool.into())),
+            )
+            .unwrap();
+            assert!(editor.creation_enabled());
+            assert_ne!(editor.active_tool(), Tool::Select);
+            run(
+                &mut editor,
+                CommandInvocation::new("tool.select_mode")
+                    .with_arg("tool", ParamValue::String("select".into())),
+            )
+            .unwrap();
+            assert_eq!(editor.active_tool(), Tool::Select);
+        }
+        let mut editor = Editor::new(Chart::default());
+        run(
+            &mut editor,
+            CommandInvocation::new("tool.arctap.set_standalone")
+                .with_arg("standalone", ParamValue::Bool(true)),
+        )
+        .unwrap();
+        assert!(editor.arc_tap_standalone());
+        assert_eq!(editor.active_tool(), Tool::ArcTap);
+        run(
+            &mut editor,
+            CommandInvocation::new("tool.arctap.toggle_mode"),
+        )
+        .unwrap();
+        assert!(!editor.arc_tap_standalone());
+        editor.activate(Tool::Select);
+        run(
+            &mut editor,
+            CommandInvocation::new("tool.arctap.toggle_mode"),
+        )
+        .unwrap();
+        assert!(editor.arc_tap_standalone());
+
+        for (invocation, expected) in [
+            (
+                CommandInvocation::new("tool.arc.toggle_color"),
+                (1, ArcLineType::Normal, ArcCurve::S),
+            ),
+            (
+                CommandInvocation::new("tool.arc.toggle_line"),
+                (1, ArcLineType::Void, ArcCurve::S),
+            ),
+            (
+                CommandInvocation::new("tool.arc.cycle_curve"),
+                (1, ArcLineType::Void, ArcCurve::B),
+            ),
+            (
+                CommandInvocation::new("tool.arc.set_curve")
+                    .with_arg("curve", ParamValue::String("siso".into())),
+                (1, ArcLineType::Void, ArcCurve::SiSo),
+            ),
+            (
+                CommandInvocation::new("tool.arc.set_line")
+                    .with_arg("void", ParamValue::Bool(false)),
+                (1, ArcLineType::Normal, ArcCurve::SiSo),
+            ),
+            (
+                CommandInvocation::new("tool.arc.set_color").with_arg("color", ParamValue::Int(3)),
+                (3, ArcLineType::Normal, ArcCurve::SiSo),
+            ),
+        ] {
+            editor.activate(Tool::Hold);
+            run(&mut editor, invocation).unwrap();
+            assert_eq!(editor.active_tool(), Tool::Arc);
+            assert_eq!(editor.creation_arc_options(), expected);
+        }
+        editor.activate(Tool::Select);
+        assert!(
+            run(
+                &mut editor,
+                CommandInvocation::new("tool.arc.set_color").with_arg("color", ParamValue::Int(4))
+            )
+            .is_err()
+        );
+        assert_eq!(editor.active_tool(), Tool::Select);
+        editor.activate(Tool::Hold);
+        editor.click(
+            Pointer {
+                ground: Some(GroundPoint {
+                    time: ChartTimeMs(0),
+                    lane: 2,
+                }),
+                ..Default::default()
+            },
+            SelectionModifiers::default(),
+        );
+        assert!(editor.has_operation());
+        let id = CommandId::new("tool.arc.toggle_line");
+        let context = CommandReadContext {
+            editor: &editor,
+            grid_enabled: true,
+            grid_density: 4.0,
+        };
+        assert!(
+            !CommandRegistry::with_builtins()
+                .availability(&id, &context)
+                .is_enabled()
+        );
+        run(&mut editor, CommandInvocation::new(id)).unwrap();
+        assert_eq!(editor.active_tool(), Tool::Hold);
     }
 }

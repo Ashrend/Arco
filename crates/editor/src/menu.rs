@@ -255,7 +255,7 @@ impl RadialMenuProfile {
                             *count += 1;
                             if command
                                 .as_ref()
-                                .is_some_and(|cmd| cmd.id.as_str() != "tool.select_mode")
+                                .is_some_and(|cmd| !cmd.id.is_creation_choice())
                             {
                                 return Err(fail("进入子菜单时只可选择创建工具"));
                             }
@@ -311,6 +311,19 @@ impl RadialMenuProfile {
         }
         Ok(())
     }
+}
+
+fn arctap_mode(standalone: bool) -> MenuNode {
+    MenuNode::command(
+        if standalone {
+            "单 ArcTap"
+        } else {
+            "附着 ArcTap"
+        },
+        CommandInvocation::new("tool.arctap.set_standalone")
+            .with_arg("standalone", ParamValue::Bool(standalone)),
+        MenuCondition::Always,
+    )
 }
 
 /// Data-driven radial marking menu specification with built-in Arcade-Plus v0.6.11 preset
@@ -443,15 +456,7 @@ impl RadialMenuModel {
                     ),
                     MenuCondition::Always,
                 ),
-                MenuNode::submenu(
-                    "ArcTap ·",
-                    Self::PAGE_ARCTAP,
-                    Some(
-                        CommandInvocation::new("tool.select_mode")
-                            .with_arg("tool", ParamValue::String("arctap".into())),
-                    ),
-                    MenuCondition::Always,
-                ),
+                arctap_mode(true),
                 MenuNode::command(
                     "退出",
                     CommandInvocation::new("tool.toggle_creation"),
@@ -473,6 +478,23 @@ impl RadialMenuModel {
                 },
             ],
         );
+
+        // Keep the IDs of the existing entries after inserting the new choice.
+        model
+            .profile
+            .pages
+            .get_mut(Self::PAGE_CREATION)
+            .unwrap()
+            .entries
+            .insert(
+                5,
+                MenuEntry {
+                    id: "creation.attached-arctap".into(),
+                    direction: None,
+                    node: arctap_mode(false),
+                    script: None,
+                },
+            );
 
         model.set_page(
             Self::PAGE_ARC,
@@ -552,20 +574,7 @@ impl RadialMenuModel {
 
         model.set_page(
             Self::PAGE_ARCTAP,
-            vec![
-                MenuNode::command(
-                    "加在 Arc 上",
-                    CommandInvocation::new("tool.arctap.set_standalone")
-                        .with_arg("standalone", ParamValue::Bool(false)),
-                    MenuCondition::Always,
-                ),
-                MenuNode::command(
-                    "单独创建",
-                    CommandInvocation::new("tool.arctap.set_standalone")
-                        .with_arg("standalone", ParamValue::Bool(true)),
-                    MenuCondition::Always,
-                ),
-            ],
+            vec![arctap_mode(false), arctap_mode(true)],
         );
 
         model
@@ -765,6 +774,38 @@ mod tests {
     use super::*;
     use crate::Editor;
     use arco_chart::Chart;
+
+    #[test]
+    fn arctap_modes_are_direct_creation_choices_and_can_enter_a_submenu() {
+        let mut profile = RadialMenuModel::arcade_plus_default().profile;
+        for page in [RadialMenuModel::PAGE_CREATION, RadialMenuModel::PAGE_ARCTAP] {
+            let entries = &profile.pages[page].entries;
+            assert!(entries.len() <= 10);
+            for (label, standalone) in [("单 ArcTap", true), ("附着 ArcTap", false)] {
+                assert!(entries.iter().any(|entry| matches!(&entry.node,
+                    MenuNode::Item { label: title, command: Some(cmd), submenu: None, .. }
+                    if title == label && cmd.id.as_str() == "tool.arctap.set_standalone"
+                        && cmd.args.get("standalone") == Some(&ParamValue::Bool(standalone))
+                )));
+            }
+        }
+        let named = MenuNode::submenu(
+            "单 ArcTap",
+            RadialMenuModel::PAGE_ARCTAP,
+            Some(
+                CommandInvocation::new("tool.arctap.set_standalone")
+                    .with_arg("standalone", ParamValue::Bool(true)),
+            ),
+            MenuCondition::Always,
+        );
+        profile
+            .pages
+            .get_mut(RadialMenuModel::PAGE_ROOT)
+            .unwrap()
+            .entries[0]
+            .node = named;
+        assert!(profile.validate().is_ok());
+    }
 
     #[test]
     fn profile_rejects_cycles_duplicate_ids_and_missing_operation_cancel() {

@@ -6,6 +6,10 @@ use super::ViewportWindow;
 
 impl ViewportWindow {
     pub(super) fn key(&mut self, key: KeyCode, repeat: bool, text: Option<&str>) {
+        if key == KeyCode::Escape && self.chart.editor.cancel_note_drag() {
+            self.update_status();
+            return;
+        }
         if !repeat && self.traverse_ui(key) {
             return;
         }
@@ -47,7 +51,6 @@ impl ViewportWindow {
             match key {
                 KeyCode::Escape => self.invoke_ui_action(Action::Note(NoteAction::Cancel)),
                 KeyCode::KeyV => self.invoke_ui_action(Action::ToggleWall),
-                KeyCode::F6 => self.invoke_ui_action(Action::Camera),
                 KeyCode::F7 => {
                     let next = match self.playfield.side {
                         arco_presentation::playfield::SkinSide::Light => 1,

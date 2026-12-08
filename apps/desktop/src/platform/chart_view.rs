@@ -894,7 +894,9 @@ impl ChartView {
         } else {
             i18n::builtin(self.editor.status(), locale)
         };
-        i18n::window_title(locale, self.time().0, name, dirty, group, status)
+        let drag = i18n::drag_status(&self.editor).get(locale);
+        let status = format!("{status} · {drag}");
+        i18n::window_title(locale, self.time().0, name, dirty, group, &status)
     }
 }
 

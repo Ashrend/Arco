@@ -234,16 +234,22 @@ impl ApplicationHandler<McpUserEvent> for App {
                 if viewport.contact.is_some() => {}
             WindowEvent::MouseInput {
                 state,
+                button: MouseButton::Middle,
+                ..
+            } => viewport.middle_button(state.is_pressed()),
+            WindowEvent::MouseInput {
+                state,
                 button: MouseButton::Right,
                 ..
             } => {
                 viewport.ui_right(state.is_pressed());
+                viewport.update_status();
             }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => {
+            } if !viewport.chart.editor.is_dragging_note() => {
                 if !state.is_pressed() {
                     viewport.ui_pointer_released();
                 }
@@ -270,11 +276,12 @@ impl ApplicationHandler<McpUserEvent> for App {
             }
             WindowEvent::Focused(false) => {
                 viewport.cancel_touch();
+                viewport.chart.editor.cancel_note_drag();
                 viewport.clear_key_state();
                 viewport.update_held_input(Instant::now());
                 viewport.chart.editor.end_range_selection();
                 viewport.update_pointer_draft();
-                viewport.window.request_redraw();
+                viewport.update_status();
             }
             WindowEvent::Occluded(occluded) => {
                 viewport.occluded = occluded;
@@ -1036,29 +1043,79 @@ impl ViewportWindow {
 
     fn update_pointer_draft(&mut self) {
         if !self.is_player_mode() && self.chart.editor.wants_motion() {
-            let pointer = self.pointer_target();
-            self.chart.editor.move_pointer(pointer);
+            if self.chart.editor.is_dragging_note() {
+                let (pointer, _, wide) = self.edit_pointer_target(true);
+                self.chart.editor.move_note_drag(pointer, wide);
+            } else {
+                let pointer = self.pointer_target();
+                self.chart.editor.move_pointer(pointer);
+            }
+        }
+    }
+
+    fn middle_button(&mut self, pressed: bool) {
+        if pressed {
+            if !self.permits_note_drag() || self.chart.editor.has_operation() {
+                return;
+            }
+            let (pointer, end, _) = self.edit_pointer_target(true);
+            self.chart.editor.begin_note_drag(pointer, end);
+        } else if self.chart.editor.is_dragging_note() {
+            if self.permits_note_drag() {
+                if let Err(error) = self.chart.editor.finish_note_drag() {
+                    self.announce(
+                        i18n::builtin(&error.to_string(), self.preferences.ui_locale).into(),
+                    );
+                }
+                self.chart.refresh_timeline();
+            } else {
+                self.chart.editor.cancel_note_drag();
+            }
+        }
+        self.update_status();
+    }
+
+    fn change_drag_mode(&mut self, mode: arco_editor::DragMode) {
+        if self.permits_note_drag() && self.chart.editor.drag_mode() != mode {
+            let ground =
+                if self.chart.editor.is_dragging_note() && mode == arco_editor::DragMode::Time {
+                    self.pointer_target().ground
+                } else {
+                    None
+                };
+            self.chart.editor.set_drag_mode(mode, ground);
         }
     }
 
     fn pointer_target(&mut self) -> Pointer {
+        self.edit_pointer_target(self.chart.editor.is_dragging_note())
+            .0
+    }
+
+    fn edit_pointer_target(
+        &mut self,
+        for_drag: bool,
+    ) -> (Pointer, Option<arco_editor::ArcEnd>, bool) {
         let Some(layout) = self.ui_layout(Instant::now()) else {
-            return Pointer::default();
+            return (Pointer::default(), None, false);
         };
         let Some(viewport) = layout.viewport() else {
-            return Pointer::default();
+            return (Pointer::default(), None, false);
         };
         let pointer = self.playfield_pointer(&layout, &self.ui_hit_frame(&layout));
         self.playfield.camera_rig_mix = layout.player;
         self.configure_edit_cursor();
+        self.playfield.snap_drag_cursor = for_drag;
         let preview = self.chart.preview();
         let frame = self.playfield.prepare_preview(viewport, pointer, preview);
-        frame.pointer_target()
+        (frame.pointer_target(), frame.arc_end, frame.wide_lanes)
     }
 
     fn configure_edit_cursor(&mut self) {
         let editing = self.chart.document.is_some() && !self.is_player_mode();
         let editor = &self.chart.editor;
+        self.playfield.drag_wall = editing.then(|| editor.drag_wall()).flatten();
+        self.playfield.snap_drag_cursor = editing && editor.is_dragging_note();
         self.playfield.hide_track_cursor = !editing || !editor.shows_track_cursor();
         self.playfield.wall_follows_track = editing && editor.wall_follows_track();
         self.playfield.wall_time = if editing {

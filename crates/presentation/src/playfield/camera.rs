@@ -475,6 +475,22 @@ impl Camera {
         std::array::from_fn(|column| std::array::from_fn(|row| rows[row][column] as f32))
     }
 
+    /// Projects a point in front of the near plane to physical window pixels.
+    pub fn world_to_screen(&self, position: [f64; 3]) -> Option<[f64; 2]> {
+        let offset = std::array::from_fn(|axis| position[axis] - self.eye[axis]);
+        let depth = dot(offset, self.forward);
+        let w = self.clip_w(depth);
+        if !(self.near..=self.far).contains(&depth) || w <= 0.0 {
+            return None;
+        }
+        let x = dot(offset, self.right) / (w * self.half_width);
+        let y = dot(offset, self.up) / (w * self.half_height);
+        Some([
+            f64::from(self.viewport.origin[0]) + (1.0 + x) * f64::from(self.viewport.size[0]) * 0.5,
+            f64::from(self.viewport.origin[1]) + (1.0 - y) * f64::from(self.viewport.size[1]) * 0.5,
+        ])
+    }
+
     pub fn ray_at(&self, point: [f64; 2]) -> Option<Ray> {
         let [x, y] = self.viewport.normalized_point(point)?;
         let offset: [f64; 3] = std::array::from_fn(|axis| {
@@ -614,6 +630,37 @@ use std::time::Instant;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_physical_pixels_with_viewport_offset_and_rejects_points_behind_the_camera() {
+        let viewport = Viewport::new([37, 83], [960, 540]).unwrap();
+        for (mode, mix) in [
+            (CameraMode::Gameplay, 0.0),
+            (CameraMode::Gameplay, 1.0),
+            (CameraMode::Overhead, 0.0),
+            (CameraMode::Side, 0.0),
+            (CameraMode::Side, 0.5),
+        ] {
+            let camera = Camera::editor(viewport, mode, mix, CameraFrame::default(), 0.0, 0.0);
+            let center = std::array::from_fn(|axis| camera.eye[axis] + 20.0 * camera.forward[axis]);
+            let screen = camera.world_to_screen(center).unwrap();
+            assert!((screen[0] - 517.0).abs() < 1e-10);
+            assert!((screen[1] - 353.0).abs() < 1e-10);
+            let off_center =
+                std::array::from_fn(|axis| center[axis] + camera.up[axis] + camera.right[axis]);
+            let screen = camera.world_to_screen(off_center).unwrap();
+            assert!(screen[0] > 517.0 && screen[1] < 353.0);
+            let ray = camera.ray_at(screen).unwrap();
+            let offset = std::array::from_fn(|axis| off_center[axis] - ray.origin[axis]);
+            assert!(
+                cross(ray.direction, offset)
+                    .iter()
+                    .all(|value| value.abs() < 1e-9)
+            );
+            let behind = std::array::from_fn(|axis| camera.eye[axis] - camera.forward[axis]);
+            assert_eq!(camera.world_to_screen(behind), None);
+        }
+    }
 
     #[test]
     fn orthographic_editor_views_blend_to_native_and_keep_projection_aligned_with_rays() {

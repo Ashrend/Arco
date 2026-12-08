@@ -35,6 +35,7 @@ pub struct EditorHud<'a> {
     pub can_redo: bool,
     pub watch: bool,
     pub auto: bool,
+    pub spectrum: bool,
     pub sort_by_type: bool,
     pub mcp_active: bool,
     pub has_proposal: bool,
@@ -511,7 +512,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
             frame.colors.stroke,
         );
         let top = width * (230. / 1920.) + 14.;
-        let scale = (rail / 100.).min((bottom - top) / 344.).max(0.01);
+        let scale = (rail / 100.).min((bottom - top) / 426.).max(0.01);
         let icon_size = 68. * scale;
         let icon_x = right + (rail - icon_size) * 0.5;
         let pitch = 82. * scale;
@@ -528,6 +529,12 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 Action::Show(Panel::AgentMcp),
                 Sprite::Agent,
                 state.mcp_active || state.has_proposal,
+                !state.full_window,
+            ),
+            (
+                Action::ToggleSpectrum,
+                Sprite::Spectrum,
+                state.spectrum,
                 !state.full_window,
             ),
         ]
@@ -862,5 +869,90 @@ fn edit_field(
         frame.focused_field(rect, field, text, mark);
     } else {
         frame.field(rect, field, value, enabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_five_right_rail_buttons_fit_at_800_by_450() {
+        let layout = Layout::new([800, 450], 0.0).unwrap();
+        let hud = EditorHud {
+            chart_loaded: true,
+            chrome_opacity: 1.0,
+            project: true,
+            playing: false,
+            full_window: false,
+            pressed: None,
+            density: 4.0,
+            clock: 0,
+            chart_clock: false,
+            progress: 0.0,
+            score: 0,
+            combo: 0,
+            combo_break_from: 0,
+            combo_pulse: 0.0,
+            combo_color: [255; 4],
+            rate: 100,
+            velocity: 135,
+            offset: 0,
+            bpm: 100.0,
+            group: String::new(),
+            title: "",
+            artist: "",
+            rating: "",
+            difficulty: None,
+            can_undo: false,
+            can_redo: false,
+            watch: false,
+            auto: false,
+            spectrum: true,
+            sort_by_type: false,
+            mcp_active: false,
+            has_proposal: false,
+            focused: None,
+            notice: None,
+        };
+        let mut frame = Frame::default();
+        editor_bars(&mut frame, &layout, &hud);
+        let buttons = [
+            Action::Show(Panel::Timing),
+            Action::Show(Panel::Faults),
+            Action::Show(Panel::Songlist),
+            Action::Show(Panel::AgentMcp),
+            Action::ToggleSpectrum,
+        ];
+        let rects = buttons.map(|action| {
+            let rect = frame.control_rect(action).unwrap();
+            assert_eq!(
+                frame.hit(rect.center()).and_then(|hit| hit.action),
+                Some(action)
+            );
+            assert!(rect.x >= layout.bounds.width - layout.right_rail);
+            assert!(rect.right() <= layout.bounds.width);
+            assert!(rect.bottom() <= layout.bounds.height - layout.bar_height);
+            rect
+        });
+        assert!(rects.windows(2).all(|pair| pair[0].bottom() < pair[1].y));
+        assert!(frame.paint.iter().any(|paint| matches!(
+            paint,
+            Paint::Image {
+                sprite: Sprite::Spectrum,
+                ..
+            }
+        )));
+
+        let mut frame = Frame::default();
+        editor_bars(
+            &mut frame,
+            &layout,
+            &EditorHud {
+                full_window: true,
+                ..hud
+            },
+        );
+        assert!(frame.control_rect(Action::ToggleSpectrum).is_none());
     }
 }

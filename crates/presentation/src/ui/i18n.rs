@@ -119,7 +119,7 @@ catalog! {
     EditorEnterCreationMode => "进入点立得创建模式", "進入點立得創建模式", "作成モードに入ります", "Enter creation mode";
     EditorToggleCreationMode => "开启或退出点立得创建模式", "開啟或退出點立得創建模式", "作成モードを切り替えます", "Toggle creation mode";
     EditorChooseTool => "选择创建工具", "選擇創建工具", "ツールを選択", "Choose tool";
-    EditorSelectTheCreationToolSelectTapHold => "在点立得中切换创建工具类型（select/tap/hold/arc/arctap）", "在點立得中切換創建工具類型（select/tap/hold/arc/arctap）", "作成ツールを切り替えます（select/tap/hold/arc/arctap）", "Select the creation tool: select/tap/hold/arc/arctap";
+    EditorSelectTheCreationToolSelectTapHold => "选择工具，创建工具会自动开启点立得（select/tap/hold/arc/arctap）", "選擇工具，建立工具會自動開啟點立得（select/tap/hold/arc/arctap）", "ツールを選択し、作成ツールの場合はクリック作成を有効にします（select/tap/hold/arc/arctap）", "Select a tool. Creation tools enable click-to-create (select/tap/hold/arc/arctap)";
     EditorTool => "工具", "工具", "ツール", "Tool";
     EditorInvalidToolType => "无效的工具类型", "無效的工具類型", "ツールの種類が無効です", "Invalid tool type";
     EditorToggleArcType => "切换虚实", "切換虛實", "Arc 種別切替", "Toggle Arc type";
@@ -166,7 +166,7 @@ catalog! {
     EditorScriptPreview => "脚本预览", "腳本預覽", "スクリプトプレビュー", "Script preview";
     EditorAiProposalPreview => "AI 提议预览", "AI 提議預覽", "AI 提案プレビュー", "AI proposal preview";
     EditorStandaloneArctap => "单独 ArcTap", "單獨 ArcTap", "単独 ArcTap", "Standalone ArcTap";
-    EditorAttachedArctap => "附着 ArcTap", "附著 ArcTap", "接続 ArcTap", "Attached ArcTap";
+    EditorAttachedArctap => "附着 ArcTap", "附著 ArcTap", "配置 ArcTap", "Attached ArcTap";
     EditorDeleteSelectedNotes => "删除所选音符", "刪除所選音符", "選択ノーツを削除", "Delete selected notes";
     EditorCreateTap => "创建 Tap", "創建 Tap", "Tap 作成", "Create Tap";
     EditorAttachArctap => "添加附着 ArcTap", "添加附著 ArcTap", "ArcTap を接続", "Attach ArcTap";
@@ -234,6 +234,26 @@ catalog! {
     Audio => "音频", "音訊", "オーディオ", "Audio";
     Shortcuts => "快捷键", "快捷鍵", "ショートカット", "Shortcuts";
     Grid => "网格线", "格線", "グリッド", "Grid";
+    SpectrumStyle => "频谱样式", "頻譜樣式", "スペクトラムの表示設定", "Spectrum style";
+    MiddleDrag => "中键拖动", "中鍵拖曳", "中ボタンドラッグ", "Middle-button drag";
+    DragTime => "中键：拖动时间", "中鍵：拖曳時間", "中ボタン：時刻を移動", "Middle drag: Time";
+    DragPosition => "中键：拖动位置", "中鍵：拖曳位置", "中ボタン：位置を移動", "Middle drag: Position";
+    DraggingTime => "正在拖动音符时间", "正在拖曳音符時間", "ノーツの時刻を移動中", "Dragging note time";
+    DraggingPosition => "正在拖动音符位置", "正在拖曳音符位置", "ノーツの位置を移動中", "Dragging note position";
+    SwitchCamera => "切换视角", "切換視角", "視点切替", "Switch camera view";
+    SingleArctap => "单 ArcTap", "單 ArcTap", "単体 ArcTap", "Single ArcTap";
+    LegacyArctapSubmenu => "ArcTap ·", "ArcTap ·", "ArcTap ·", "ArcTap ·";
+    SolidArc => "Arc · 实线", "Arc · 實線", "Arc · 実線", "Arc · Solid";
+    TraceArc => "Arc · 虚线 Trace", "Arc · 虛線 Trace", "Arc · トレース", "Arc · Trace";
+    BlueArc => "Arc · 蓝色", "Arc · 藍色", "Arc · 青", "Arc · Blue";
+    RedArc => "Arc · 红色", "Arc · 紅色", "Arc · 赤", "Arc · Red";
+    TraceLine => "虚线 Trace", "虛線 Trace", "トレース", "Trace line";
+    SetArcLine => "设置 Arc 线型", "設定 Arc 線型", "Arc の線種を設定", "Set Arc line type";
+    SetNewArcLine => "设置新建 Arc 的虚实线型", "設定新建 Arc 的虛實線型", "新しい Arc の通常／トレースを設定します", "Set the line type of new Arcs";
+    SetArcColor => "设置 Arc 颜色", "設定 Arc 顏色", "Arc の色を設定", "Set Arc color";
+    SetNewArcColor => "设置新建 Arc 的颜色（0–3）", "設定新建 Arc 的顏色（0–3）", "新しい Arc の色（0～3）を設定します", "Set the color of new Arcs (0–3)";
+    MissingVoid => "缺少 void 参数", "缺少 void 參數", "void パラメーターが必要です", "Missing void parameter";
+    InvalidArcColor => "Arc 颜色须为 0–3", "Arc 顏色須為 0–3", "Arc の色は 0～3 を指定してください", "Arc color must be 0–3";
     Spectrum => "轨道频谱", "軌道頻譜", "スペクトラム", "Spectrum";
     RadialMenu => "右键轮盘", "右鍵轉盤", "円形メニュー", "Radial menu";
     AiMcp => "AI 与 MCP", "AI 與 MCP", "AI と MCP", "AI & MCP";
@@ -1036,6 +1056,15 @@ pub fn audio_cover_bpm_chart_sounds(
         ),
     }
 }
+pub fn drag_status(editor: &arco_editor::Editor) -> Text {
+    match (editor.drag_mode(), editor.is_dragging_note()) {
+        (arco_editor::DragMode::Time, false) => Text::DragTime,
+        (arco_editor::DragMode::Position, false) => Text::DragPosition,
+        (arco_editor::DragMode::Time, true) => Text::DraggingTime,
+        (arco_editor::DragMode::Position, true) => Text::DraggingPosition,
+    }
+}
+
 pub fn window_title(
     locale: FontLocale,
     arg0: impl std::fmt::Display,

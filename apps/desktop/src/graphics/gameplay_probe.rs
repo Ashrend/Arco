@@ -343,6 +343,7 @@ fn editor_chrome_meets_playfield_pixels() {
     );
     let mut hud = Frame::new(None, None);
     let state = EditorHud {
+        spectrum: false,
         chart_loaded: false,
         chrome_opacity: 1.,
         project: false,
@@ -537,6 +538,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
         );
         let mut hud = Frame::new(None, None);
         let state = EditorHud {
+            spectrum: false,
             chart_loaded: true,
             chrome_opacity: 1.,
             project: true,
@@ -769,6 +771,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
         );
         let mut hud = Frame::new(None, None);
         let state = EditorHud {
+            spectrum: false,
             chart_loaded: true,
             chrome_opacity: 1.,
             project: true,
@@ -1463,6 +1466,7 @@ fn measure_chart_frames(
     times.sort_unstable();
     times.dedup();
     let mut hud = EditorHud {
+        spectrum: false,
         chart_loaded: true,
         chrome_opacity: 1.0,
         project: true,

@@ -20,8 +20,8 @@ pub use track::{TrackHit, TrackStyle};
 pub use wall::WallHit;
 pub use wall::parse_grid;
 
-use arco_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
-use arco_editor::{DraftPreview, GroundPoint, Pointer};
+use arco_chart::{ArcLineType, Chart, ChartTimeMs, EventId, EventKind, TimingGroupId};
+use arco_editor::{ArcEnd, DraftPreview, GroundPoint, Pointer};
 use arco_playback::{BeatLine, RedlineCue, SceneFrame, Timeline};
 use camera::{Camera, CameraTilt};
 
@@ -224,6 +224,9 @@ pub struct PlayfieldFrame<'a> {
     pub track_hit: Option<TrackHit>,
     pub track_time: Option<ChartTimeMs>,
     pub note_hit: Option<NoteHit>,
+    pub hit_point: Option<[f64; 3]>,
+    pub arc_end: Option<ArcEnd>,
+    pub wide_lanes: bool,
     pub wall_hit: Option<WallHit>,
 }
 
@@ -376,6 +379,8 @@ pub struct Playfield {
     pub camera_rig_mix: f32,
     pub wall_time: Option<ChartTimeMs>,
     pub wall_follows_track: bool,
+    pub drag_wall: Option<(ChartTimeMs, Option<TimingGroupId>)>,
+    pub snap_drag_cursor: bool,
     pub hide_track_cursor: bool,
     pub show_cover: bool,
     pub note_skin: NoteSkin,
@@ -635,14 +640,24 @@ impl Playfield {
                             .abs()
                             .total_cmp(&(b.distance - target_distance).abs())
                     })
-                    .filter(|line| (line.distance - target_distance).abs() < 5.0);
+                    .filter(|line| {
+                        self.snap_drag_cursor || (line.distance - target_distance).abs() < 5.0
+                    });
                 let time = snapped.map_or_else(
                     || {
-                        scroll.time_at_distance(
+                        let time = scroll.time_at_distance(
                             preview.time,
                             preview.timeline.end(),
                             f64::from(target_distance),
-                        )
+                        );
+                        if self.snap_drag_cursor && preview.grid_density > 0.0 {
+                            scroll
+                                .edit_grid_times(time, preview.timeline.end(), preview.grid_density)
+                                .0
+                                .unwrap_or(time)
+                        } else {
+                            time
+                        }
                     },
                     |line| line.time,
                 );
@@ -833,8 +848,12 @@ impl Playfield {
             } else {
                 self.wall_time
             };
-            if let Some(time) = wall_time {
-                let z = -scroll.distance(preview.time, time) as f32;
+            let wall = self
+                .drag_wall
+                .map(|(time, group)| (time, preview.timeline.scroll(group)))
+                .or_else(|| wall_time.map(|time| (time, scroll)));
+            if let Some((time, wall_scroll)) = wall {
+                let z = -wall_scroll.distance(preview.time, time) as f32;
                 let wall = wall::Wall {
                     depth: z,
                     track,
@@ -860,6 +879,45 @@ impl Playfield {
         }
         let [tap_shadows, back_caps, heights, front_caps, connections] =
             preview.map_or([None; 5], |_| self.arcs.quad_batches());
+        let intersection = ray
+            .filter(|_| pick_note)
+            .and_then(|ray| picking::nearest(ray, &self.vertices));
+        let arc_end = intersection
+            .filter(|hit| hit.note.parent_arc.is_none())
+            .zip(pointer)
+            .zip(preview)
+            .and_then(|((hit, pointer), preview)| {
+                let note = preview.chart.locate_note(hit.note.id)?;
+                let EventKind::Arc(arc) = &note.event.kind else {
+                    return None;
+                };
+                let trimmed = arc.spec.line_type != ArcLineType::Normal
+                    || note
+                        .location
+                        .group
+                        .and_then(|id| preview.chart.timing_group(id))
+                        .is_some_and(|group| group.attributes.no_input())
+                    || (preview.auto_judge
+                        && preview.timeline.arc_is_judging(
+                            note.event.id,
+                            preview.play_start,
+                            preview.time,
+                        ));
+                let first = if trimmed && arc.spec.timing < arc.spec.end_timing {
+                    arc.spec.timing.max(preview.time)
+                } else {
+                    arc.spec.timing
+                };
+                Some(picking::arc_end(
+                    &camera,
+                    pointer,
+                    hit.point,
+                    &arc.spec,
+                    preview.timeline.scroll(note.location.group),
+                    preview.time,
+                    first,
+                ))
+            });
         PlayfieldFrame {
             viewport,
             side: self.side,
@@ -906,9 +964,10 @@ impl Playfield {
             }),
             track_hit,
             track_time,
-            note_hit: ray
-                .filter(|_| pick_note)
-                .and_then(|ray| picking::nearest(ray, &self.vertices)),
+            note_hit: intersection.map(|hit| hit.note),
+            hit_point: intersection.map(|hit| hit.point),
+            arc_end,
+            wide_lanes: track.lane_widen > 0.0,
             wall_hit,
         }
     }

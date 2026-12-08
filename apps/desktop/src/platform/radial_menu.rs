@@ -2,9 +2,9 @@ use arco_presentation::ui::i18n::{self, Text};
 use std::{fs, io, path::PathBuf};
 
 use arco_editor::{
-    Availability, CommandArgs, CommandId, CommandInvocation, CommandReadContext, EditOrigin,
-    MenuNode, MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel, RadialMenuProfile,
-    ResolvedMenuItem, TargetSelector,
+    Availability, CommandArgs, CommandId, CommandInvocation, CommandReadContext, CommandRegistry,
+    EditOrigin, MenuNode, MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel,
+    RadialMenuProfile, ResolvedMenuItem, TargetSelector,
 };
 use arco_script::{ScriptToolInfo, ScriptToolKind};
 
@@ -171,6 +171,7 @@ impl ViewportWindow {
                 params: desc.params.clone(),
             })
             .collect();
+        commands.extend(creation_presets(&self.commands));
         commands.push(MenuCommand {
             label: Text::ToggleGrid.get(locale).into(),
             detail: "view.toggle_grid".into(),
@@ -272,6 +273,88 @@ impl ViewportWindow {
     }
 }
 
+const CREATION_PRESETS: &[(&str, &str, &str, ParamValue)] = &[
+    (
+        "单 ArcTap",
+        "tool.arctap.set_standalone",
+        "standalone",
+        ParamValue::Bool(true),
+    ),
+    (
+        "附着 ArcTap",
+        "tool.arctap.set_standalone",
+        "standalone",
+        ParamValue::Bool(false),
+    ),
+    (
+        "Arc · 实线",
+        "tool.arc.set_line",
+        "void",
+        ParamValue::Bool(false),
+    ),
+    (
+        "Arc · 虚线 Trace",
+        "tool.arc.set_line",
+        "void",
+        ParamValue::Bool(true),
+    ),
+    (
+        "Arc · 蓝色",
+        "tool.arc.set_color",
+        "color",
+        ParamValue::Int(0),
+    ),
+    (
+        "Arc · 红色",
+        "tool.arc.set_color",
+        "color",
+        ParamValue::Int(1),
+    ),
+];
+
+const CURVE_PRESETS: &[(&str, &str)] = &[
+    ("Arc · S", "s"),
+    ("Arc · B", "b"),
+    ("Arc · Si", "si"),
+    ("Arc · So", "so"),
+    ("Arc · SiSi", "sisi"),
+    ("Arc · SiSo", "siso"),
+    ("Arc · SoSi", "sosi"),
+    ("Arc · SoSo", "soso"),
+];
+
+pub(super) fn creation_preset_label(label: &str) -> bool {
+    CREATION_PRESETS.iter().any(|(title, ..)| *title == label)
+}
+
+fn creation_presets(registry: &CommandRegistry) -> impl Iterator<Item = MenuCommand> + '_ {
+    CREATION_PRESETS
+        .iter()
+        .cloned()
+        .chain(CURVE_PRESETS.iter().map(|&(label, curve)| {
+            (
+                label,
+                "tool.arc.set_curve",
+                "curve",
+                ParamValue::String(curve.into()),
+            )
+        }))
+        .filter_map(|(label, command, parameter, value)| {
+            let id = CommandId::new(command);
+            let mut params = registry.descriptor(&id)?.params.clone();
+            params
+                .iter_mut()
+                .find(|spec| spec.name == parameter)?
+                .default = Some(value);
+            Some(MenuCommand {
+                label: label.into(),
+                detail: command.into(),
+                binding: MenuBinding::Native(id),
+                params,
+            })
+        })
+}
+
 fn script_params(tool: &ScriptToolInfo) -> &[ParamSpec] {
     match &tool.kind {
         ScriptToolKind::Parameterized(params) => params,
@@ -281,6 +364,10 @@ fn script_params(tool: &ScriptToolInfo) -> &[ParamSpec] {
 
 pub(super) fn parameter_choices(command: &str, parameter: &str) -> &'static [&'static str] {
     match (command, parameter) {
+        ("tool.arc.set_line", "void") | ("tool.arctap.set_standalone", "standalone") => {
+            &["false", "true"]
+        }
+        ("tool.arc.set_color", "color") => &["0", "1", "2", "3"],
         ("tool.select_mode", "tool") => &["select", "tap", "hold", "arc", "arctap"],
         ("tool.arc.set_curve", "curve") => &["s", "b", "si", "so", "sisi", "siso", "sosi", "soso"],
         ("tool.reselect", "field") => &[
@@ -334,9 +421,20 @@ fn validate_args(
             _ => false,
         };
         let choices = parameter_choices(command, &spec.name);
-        if !typed
-            || (!choices.is_empty() && value.as_str().is_none_or(|value| !choices.contains(&value)))
-        {
+        let allowed = choices.is_empty()
+            || choices.iter().any(|choice| match value {
+                ParamValue::String(value) => value == choice,
+                ParamValue::Bool(value) => {
+                    if *value {
+                        *choice == "true"
+                    } else {
+                        *choice == "false"
+                    }
+                }
+                ParamValue::Int(value) => choice.parse::<i64>() == Ok(*value),
+                _ => false,
+            });
+        if !typed || !allowed {
             return Err(i18n::invalid_parameter(
                 locale,
                 i18n::builtin(&spec.label, locale),
@@ -344,4 +442,58 @@ fn validate_args(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creation_catalog_has_fourteen_prefilled_and_editable_choices() {
+        use arco_presentation::ui::FontLocale;
+        let registry = CommandRegistry::with_builtins();
+        let presets: Vec<_> = creation_presets(&registry).collect();
+        assert_eq!(presets.len(), 14);
+        for (preset, (label, id, key, value)) in
+            presets
+                .into_iter()
+                .zip(
+                    CREATION_PRESETS
+                        .iter()
+                        .cloned()
+                        .chain(CURVE_PRESETS.iter().map(|&(label, curve)| {
+                            (
+                                label,
+                                "tool.arc.set_curve",
+                                "curve",
+                                ParamValue::String(curve.into()),
+                            )
+                        })),
+                )
+        {
+            assert_eq!(preset.label, label);
+            assert_eq!(preset.detail, id);
+            assert_eq!(preset.params.len(), 1);
+            assert_eq!(preset.params[0].name, key);
+            assert_eq!(preset.params[0].default.as_ref(), Some(&value));
+            let MenuBinding::Native(id) = &preset.binding else {
+                panic!()
+            };
+            assert!(id.is_creation_choice());
+            let args = CommandArgs::from([(key.into(), value)]);
+            validate_args(FontLocale::EnUs, id.as_str(), &preset.params, &args).unwrap();
+        }
+        let color = registry
+            .descriptor(&CommandId::new("tool.arc.set_color"))
+            .unwrap();
+        assert!(
+            validate_args(
+                FontLocale::EnUs,
+                color.id.as_str(),
+                &color.params,
+                &CommandArgs::from([("color".into(), ParamValue::Int(4))])
+            )
+            .is_err()
+        );
+    }
 }

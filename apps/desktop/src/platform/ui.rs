@@ -386,6 +386,7 @@ impl ViewportWindow {
         });
         let startup = self.entrance(self.ui.startup);
         let state = EditorHud {
+            spectrum: self.preferences.spectrum.enabled,
             chrome_opacity: 1. - 0.38 * startup * startup,
             chart_loaded: self.chart.document.is_some(),
             project: project.is_some(),
@@ -553,6 +554,9 @@ impl ViewportWindow {
             self.ui.playback.set(false, now, self.preferences.ui_motion);
         } else if self.obs.is_recording() && self.ui.held.is_none() && self.chart.is_playing() {
             self.ui.playback.set(true, now, self.preferences.ui_motion);
+        }
+        if self.is_player_mode() {
+            self.chart.editor.cancel_note_drag();
         }
     }
 
@@ -844,11 +848,13 @@ pub(super) fn cursor_information(
     } else {
         None
     };
-    let Some(time) = time else {
-        return;
-    };
-    let offset = editor.chart().audio_offset.0;
-    let mut lines = i18n::audio_nchart(locale, time.0 + offset, time.0);
+    let mut lines = time.map_or_else(String::new, |time| {
+        i18n::audio_nchart(locale, time.0 + editor.chart().audio_offset.0, time.0)
+    });
+    if !lines.is_empty() {
+        lines.push('\n');
+    }
+    lines.push_str(i18n::drag_status(editor).get(locale));
     if let Some(hit) = viewport.wall_hit {
         let [x, y] = hit.coordinates;
         lines.push_str(&i18n::nposition(locale, x, y));
@@ -881,14 +887,15 @@ pub(super) fn cursor_information(
             _ => {}
         }
     }
-    if editor.has_operation() {
+    if editor.has_operation() && !editor.is_dragging_note() {
         lines.push('\n');
         lines.push_str(i18n::builtin(editor.status(), locale));
     }
     if let Some(anchor) = editor.range_anchor() {
         lines.push_str(&i18n::nrange_starts_at(locale, anchor.0));
     }
-    if let [id] = editor.selection()
+    if let Some(time) = time
+        && let [id] = editor.selection()
         && let Some(note) = editor.chart().locate_note(*id)
         && note.child.is_none()
         && let EventKind::Arc(arc) = &note.event.kind
