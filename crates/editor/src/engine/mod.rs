@@ -4,7 +4,7 @@ mod transaction;
 
 use std::collections::{HashSet, VecDeque};
 
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, ArcSpec, ArcTap, Chart, ChartFault, ChartTimeMs, EntityLocator, Event, EventId,
     EventKind, EventLocation, Timing, TimingGroup, TimingGroupAttributes, TimingGroupId,
     scan_faults,

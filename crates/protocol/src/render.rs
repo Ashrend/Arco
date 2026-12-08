@@ -1,9 +1,9 @@
 use std::io::Cursor;
 
-use arcade_chart::{ArcLineType, Chart, ChartTimeMs, EventKind, TimingGroupAttributes};
-use arcade_editor::DraftPreview;
-use arcade_playback::Timeline;
-use arcade_presentation::playfield::{CameraMode, Playfield, Preview, Texture, Viewport};
+use arco_chart::{ArcLineType, Chart, ChartTimeMs, EventKind, TimingGroupAttributes};
+use arco_editor::DraftPreview;
+use arco_playback::Timeline;
+use arco_presentation::playfield::{CameraMode, Playfield, Preview, Texture, Viewport};
 
 use crate::spatial::{camera_mode_name, rasterize_tri};
 
@@ -351,7 +351,7 @@ pub fn render_cross_section_png(
 
     // Helper to draw a slice of events.
     let draw_events = |canvas: &mut Canvas,
-                       events: &[arcade_chart::Event],
+                       events: &[arco_chart::Event],
                        attrs: Option<&TimingGroupAttributes>,
                        is_draft: bool| {
         let no_input = attrs.is_some_and(TimingGroupAttributes::no_input);
@@ -590,7 +590,7 @@ pub fn render_orthographic_png(
         canvas.draw_text(6, py - 3, &format!("{ms}"), 1, [155, 170, 205, 255]);
     }
 
-    let draw_events = |canvas: &mut Canvas, events: &[arcade_chart::Event], is_draft: bool| {
+    let draw_events = |canvas: &mut Canvas, events: &[arco_chart::Event], is_draft: bool| {
         for event in events {
             if !is_draft && draft.is_some_and(|d| d.hides(event.id)) {
                 continue;

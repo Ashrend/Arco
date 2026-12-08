@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ArcNote, ArcSpec, Chart, ChartTimeMs, Event, EventId, EventKind,
     EventLocation, GroundLane, TimingGroupId,
 };
@@ -268,7 +268,7 @@ pub struct ArcScroll {
 }
 
 impl ArcScroll {
-    pub fn new(spec: &arcade_chart::ArcSpec, scroll: &ScrollMap) -> Self {
+    pub fn new(spec: &arco_chart::ArcSpec, scroll: &ScrollMap) -> Self {
         let (start_offset, start_velocity) = scroll.offset_and_velocity_at(spec.timing);
         let duration = i128::from(spec.end_timing.0) - i128::from(spec.timing.0);
         Self {

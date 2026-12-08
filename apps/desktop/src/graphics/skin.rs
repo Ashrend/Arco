@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::project::{SkinAssets, load_image};
-use arcade_presentation::playfield::{
+use arco_presentation::playfield::{
     SkinSide::{Conflict, Light},
     Texture,
 };
@@ -14,7 +14,7 @@ macro_rules! png {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/skins/Arcade-Go/Playfield/",
+            "/../../assets/skins/Arco/Playfield/",
             $file
         ))
     };
@@ -220,8 +220,7 @@ impl Skin {
         let bar = gameplay_image(Texture::Bar).unwrap_or(white);
         upload(Texture::Bar, &bar);
         let mut background_aspect = None;
-        let default_cover =
-            include_bytes!("../../../../assets/skins/Arcade-Go/UI/UnknownCover.png");
+        let default_cover = include_bytes!("../../../../assets/skins/Arco/UI/UnknownCover.png");
         for (texture, bytes) in SPRITES
             .iter()
             .copied()
@@ -364,7 +363,7 @@ enum HitTextKind {
 fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
     let (width, height) = (114u32, 108u32);
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    let font_bytes = include_bytes!("../../../../assets/skins/Arcade-Go/Fonts/Exo-Regular.ttf");
+    let font_bytes = include_bytes!("../../../../assets/skins/Arco/Fonts/Exo-Regular.ttf");
     let Ok(font) =
         fontdue::Font::from_bytes(font_bytes.as_slice(), fontdue::FontSettings::default())
     else {
@@ -801,7 +800,7 @@ impl SkinImage {
             depth_or_array_layers: 1,
         };
         let texture = device.create_texture(&gpu::TextureDescriptor {
-            label: Some("Arcade-Go skin texture"),
+            label: Some("Arco skin texture"),
             size,
             mip_level_count: 1,
             sample_count: 1,

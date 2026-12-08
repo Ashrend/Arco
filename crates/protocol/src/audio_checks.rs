@@ -1,6 +1,6 @@
-use arcade_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
-use arcade_editor::ChartOp;
-use arcade_playback::{Timeline, spectrum::Spectrum};
+use arco_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
+use arco_editor::ChartOp;
+use arco_playback::{Timeline, spectrum::Spectrum};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -102,7 +102,7 @@ impl AudioProvider for Synthetic {
 }
 
 fn session(permission: AgentPermissionMode) -> HeadlessSession {
-    let chart = arcade_aff::decode(b"AudioOffset:100\n-\ntiming(0,120,4);\n(1012,1);\n")
+    let chart = arco_aff::decode(b"AudioOffset:100\n-\ntiming(0,120,4);\n(1012,1);\n")
         .unwrap()
         .chart;
     HeadlessSession::new(chart, permission).unwrap()

@@ -1,10 +1,10 @@
 use super::*;
-use arcade_playback::Timeline;
+use arco_playback::Timeline;
 
 fn fixture() -> PlaybackRequest {
-    let chart = arcade_aff::decode(b"-\ntiming(0,120,4);(0,1);hold(0,100,2);hold(25,100,3);\narc(0,100,0,1,s,0,1,0,none,true)[arctap(9),arctap(10)];\narc(9,100,1,1,s,0,0,1,none,false);arc(10,100,0,0,s,0,0,0,none,false);\narc(0,100,0,0,s,0,0,0,chime_wav,true)[arctap(11)];\ntiminggroup(noinput){(30,1);};").unwrap().chart;
+    let chart = arco_aff::decode(b"-\ntiming(0,120,4);(0,1);hold(0,100,2);hold(25,100,3);\narc(0,100,0,1,s,0,1,0,none,true)[arctap(9),arctap(10)];\narc(9,100,1,1,s,0,0,1,none,false);arc(10,100,0,0,s,0,0,0,none,false);\narc(0,100,0,0,s,0,0,0,chime_wav,true)[arctap(11)];\ntiminggroup(noinput){(30,1);};").unwrap().chart;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/skins/Arcade-Go/Sound/Tap.wav");
+        .join("../../assets/skins/Arco/Sound/Tap.wav");
     let music = AudioFile::open(path).unwrap();
     PlaybackRequest {
         music: music.clone(),
@@ -100,7 +100,7 @@ fn analyzed_pcm_seeks_by_source_frame_with_no_music_file() {
     let pcm: Vec<_> = (0..500)
         .flat_map(|i| [i as f32 / 512., -i as f32 / 512.])
         .collect();
-    let spectrum = arcade_playback::spectrum::Spectrum::analyze(&pcm, 2, 44_100, || false).unwrap();
+    let spectrum = arco_playback::spectrum::Spectrum::analyze(&pcm, 2, 44_100, || false).unwrap();
     request.analyzed = Some(Arc::new(AnalyzedAudio {
         generation: 1,
         spectrum: Arc::new(spectrum),

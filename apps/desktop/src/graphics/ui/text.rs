@@ -1,11 +1,10 @@
 use ab_glyph::{Font, FontRef, ScaleFont};
-use arcade_presentation::ui::FontLocale;
+use arco_presentation::ui::FontLocale;
 use fontdue::Metrics;
 use std::io;
 
 const COLLECTION: &[u8] = include_bytes!("../../../../../assets/fonts/NotoSansCJK-Regular.ttc");
-const LATIN: &[u8] =
-    include_bytes!("../../../../../assets/skins/Arcade-Go/Fonts/NotoSans-Regular.ttf");
+const LATIN: &[u8] = include_bytes!("../../../../../assets/skins/Arco/Fonts/NotoSans-Regular.ttf");
 
 /// All CJK faces borrow the same immutable collection. Only visible glyphs are rasterized.
 pub(super) struct DesktopFonts {
@@ -196,8 +195,7 @@ mod tests {
         let fonts = DesktopFonts::load().unwrap();
         let skin = fontdue::Font::from_bytes(LATIN, fontdue::FontSettings::default()).unwrap();
         let score = fontdue::Font::from_bytes(
-            include_bytes!("../../../../../assets/skins/Arcade-Go/Fonts/Exo-Regular.ttf")
-                .as_slice(),
+            include_bytes!("../../../../../assets/skins/Arco/Fonts/Exo-Regular.ttf").as_slice(),
             fontdue::FontSettings::default(),
         )
         .unwrap();

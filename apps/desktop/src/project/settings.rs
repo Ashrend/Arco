@@ -4,8 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use arcade_aff::SortMode;
-use arcade_presentation::playfield::SpectrumStyle;
+use arco_aff::SortMode;
+use arco_presentation::playfield::SpectrumStyle;
 use serde::{Deserialize, Serialize};
 
 use super::{ProjectResult, write_atomic};
@@ -96,6 +96,7 @@ impl AudioOutputSettings {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
+    pub arcade_compat_mode: bool,
     pub appearance: Appearance,
     pub ui_locale: String,
     pub pin_properties: bool,
@@ -139,6 +140,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            arcade_compat_mode: false,
             appearance: Appearance::System,
             ui_locale: "zh_cn".into(),
             pin_properties: false,
@@ -174,7 +176,7 @@ impl Default for Preferences {
             grid_x: "-0.5>1.5/0.25".into(),
             grid_y: "0>1/0.2;0.5".into(),
             hotkeys: BTreeMap::new(),
-            agent_permission_mode: arcade_protocol::AgentPermissionMode::ProposeOnly
+            agent_permission_mode: arco_protocol::AgentPermissionMode::ProposeOnly
                 .as_str()
                 .into(),
             mcp_port: 31742,
@@ -185,7 +187,7 @@ impl Default for Preferences {
 
 impl Preferences {
     pub fn load(path: &Path) -> ProjectResult<Self> {
-        let mut settings: Self = match fs::read(path) {
+        let mut settings: Self = match fs::read(config_read_path(path)) {
             Ok(bytes) => {
                 serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?
             }
@@ -249,20 +251,37 @@ impl Preferences {
         }
     }
 
-    pub fn agent_permission(&self) -> arcade_protocol::AgentPermissionMode {
+    pub fn agent_permission(&self) -> arco_protocol::AgentPermissionMode {
         self.agent_permission_mode
             .parse()
-            .unwrap_or(arcade_protocol::AgentPermissionMode::ProposeOnly)
+            .unwrap_or(arco_protocol::AgentPermissionMode::ProposeOnly)
     }
 }
 
+/// Retain per-file fallback after the first save creates the new directory.
+pub(crate) fn config_read_path(path: &Path) -> PathBuf {
+    if matches!(path.try_exists(), Ok(false))
+        && let Some(dir) = path
+            .parent()
+            .filter(|dir| dir.file_name().is_some_and(|name| name == "Arco"))
+        && let Some(name) = path.file_name()
+    {
+        let legacy = dir.with_file_name("Arcade-Go").join(name);
+        if legacy.exists() {
+            return legacy;
+        }
+    }
+    path.to_path_buf()
+}
+
 pub fn config_directory() -> PathBuf {
-    std::env::var_os("ARCADE_GO_CONFIG_DIR")
+    std::env::var_os("ARCO_CONFIG_DIR")
+        .or_else(|| std::env::var_os("ARCADE_GO_CONFIG_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             dirs::config_dir()
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Arcade-Go")
+                .join("Arco")
         })
 }
 

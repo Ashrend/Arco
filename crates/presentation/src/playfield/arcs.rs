@@ -4,11 +4,11 @@ mod tap;
 pub(super) use geometry::ArcGeometry;
 pub use tap::{ArcTapInstance, ArcTapModelVertex, SfxMesh, arc_tap_box_model};
 
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, ArcNote, ArcSpec, ChartTimeMs, EventId, EventKind, TimingGroupAttributes,
 };
-pub(super) use arcade_playback::arc_world as world;
-use arcade_playback::{
+pub(super) use arco_playback::arc_world as world;
+use arco_playback::{
     ArcCandidatePath, ArcScroll, IndexedArc, RenderIndex, SceneFrame, ScrollMap, arc_base_order,
     arc_sort_key,
 };
@@ -230,7 +230,7 @@ pub(super) fn draw_notes(
 }
 
 struct TapDraw<'a> {
-    ground: &'a [arcade_playback::GroundTap],
+    ground: &'a [arco_playback::GroundTap],
     hit: NoteHit,
     time: ChartTimeMs,
     coordinates: [f32; 2],
@@ -622,10 +622,10 @@ impl ArcDraw<'_> {
         }
         let data = &self.preview.timeline.render_index().static_traces;
         let trace = &data.traces[index as usize];
-        let [now_high, now_low] = arcade_playback::split_offset(self.now_offset);
+        let [now_high, now_low] = arco_playback::split_offset(self.now_offset);
         let gpu_depths =
             [trace.start_offset, trace.start_offset + trace.native_travel].map(|offset| {
-                let [high, low] = arcade_playback::split_offset(offset);
+                let [high, low] = arco_playback::split_offset(offset);
                 (now_high - high) + (now_low - low)
             });
         // Segment clipping uses f64 scroll offsets. Keep the CPU tessellation
@@ -982,7 +982,7 @@ impl ArcDraw<'_> {
     fn draw_connections(
         &self,
         vertices: &mut ArcGeometry,
-        ground: &[arcade_playback::GroundTap],
+        ground: &[arco_playback::GroundTap],
         position: [f32; 2],
     ) {
         for tap in ground {
@@ -1330,10 +1330,10 @@ fn clip_depth_plane(
 #[cfg(test)]
 mod visual_tests {
     use super::*;
-    use arcade_playback::Timeline;
+    use arco_playback::Timeline;
     #[test]
     fn native_culling_keeps_visible_body_across_a_later_bpm_reversal() {
-        let chart = arcade_aff::decode(
+        let chart = arco_aff::decode(
             b"-\ntiming(0,100,4);timing(10000,-100,4);arc(0,20000,0,1,s,0,1,0,none,false);",
         )
         .unwrap()
@@ -1372,7 +1372,7 @@ mod visual_tests {
 
     #[test]
     fn arc_topology_uses_strict_trace_matching_and_the_last_equal_time_shadow_successor() {
-        let chart = arcade_aff::decode(
+        let chart = arco_aff::decode(
             b"-\ntiming(0,100,4);\
     arc(100,100,0,1,s,0,1,0,none,false);\
     arc(108,400,1,0,s,1,0,0,none,false);\
@@ -1388,7 +1388,7 @@ mod visual_tests {
             .events()
             .iter()
             .filter_map(|event| {
-                matches!(event.kind, arcade_chart::EventKind::Arc(_)).then_some(event.id)
+                matches!(event.kind, arco_chart::EventKind::Arc(_)).then_some(event.id)
             })
             .collect();
         let (location, _) = chart.entries().last().unwrap();

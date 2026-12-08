@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use arcade_chart::{Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId};
-use arcade_playback::Timeline;
+use arco_chart::{Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId};
+use arco_playback::Timeline;
 
 use super::{DraftNote, DraftPreview, Editor, Transaction, select_id};
 

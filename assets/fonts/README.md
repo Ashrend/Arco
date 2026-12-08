@@ -1,6 +1,6 @@
 # Noto Sans CJK Regular
 
-Arcade-Go embeds the upstream Noto Sans CJK Regular 2.004 OpenType Collection. The desktop renderer reads its Chinese, Hong Kong and Japanese faces from the same font file. English uses the bundled Noto Sans Regular. The application rasterizes glyphs on demand.
+Arco embeds the upstream Noto Sans CJK Regular 2.004 OpenType Collection. The desktop renderer reads its Chinese, Hong Kong and Japanese faces from the same font file. English uses the bundled Noto Sans Regular. The application rasterizes glyphs on demand.
 
 Copyright © 2014–2021 Adobe. Noto Sans CJK is distributed under the SIL Open Font License 1.1. The unmodified license accompanies the font in `OFL-NotoSansCJK.txt`. The copyright and license are also accessible in the application's About settings.
 

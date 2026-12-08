@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_presentation::ui::{Action, Frame, Layout, Paint, SettingsPage};
+use arco_presentation::ui::{Action, Frame, Layout, Paint, SettingsPage};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ArcNote, ChartTimeMs, EventId, EventKind, GroundLane, LocatedNote,
     TimingGroupId,
 };

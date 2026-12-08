@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_presentation::ui::{Align, Elevation, Frame, Layout, Rect};
+use arco_presentation::ui::{Align, Elevation, Frame, Layout, Rect};
 
 use self::system::{ResourceSample, ResourceSampler};
 

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use arcade_chart::{Chart, EventKind};
+use arco_chart::{Chart, EventKind};
 use rodio::{Decoder, Source};
 
 use super::{Difficulty, ProjectResult};

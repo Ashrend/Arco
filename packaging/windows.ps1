@@ -11,13 +11,13 @@ try {
     }
     $arch = @{ x86_64 = 'x64'; aarch64 = 'arm64'; i686 = 'x86' }[$Matches[1]]
     # An explicit target keeps the static CRT flags off build scripts and procedural macros.
-    cargo build --locked --release --package arcade-go --target $target --config "target.$target.rustflags=['-C','target-feature=+crt-static']"
+    cargo build --locked --release --package arco --target $target --config "target.$target.rustflags=['-C','target-feature=+crt-static']"
     if ($LASTEXITCODE) { throw 'Cargo release build failed.' }
 
     $metadataJson = cargo metadata --locked --format-version 1 --filter-platform $target
     if ($LASTEXITCODE) { throw 'Could not read Cargo metadata.' }
     $metadata = $metadataJson | ConvertFrom-Json
-    $deps = cargo tree --locked --package arcade-go --target $target --edges normal --prefix none --format '{p}'
+    $deps = cargo tree --locked --package arco --target $target --edges normal --prefix none --format '{p}'
     if ($LASTEXITCODE) { throw 'Could not read runtime dependency information.' }
     $used = @{}
     foreach ($line in $deps) {
@@ -25,8 +25,8 @@ try {
     }
 
     $dist = Join-Path $root 'dist'
-    $app = Join-Path $dist 'Arcade-Go'
-    $data = Join-Path $app 'Arcade-Go_Data'
+    $app = Join-Path $dist 'Arco'
+    $data = Join-Path $app 'Arco_Data'
     $defaultFolders = @('Background', 'Skin', 'Tool')
     [IO.Directory]::CreateDirectory($data) | Out-Null
     foreach ($folder in $defaultFolders) {
@@ -58,7 +58,7 @@ try {
             Copy-Item -LiteralPath $source -Destination $destination -Force
         }
     }
-    Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arcade-go.exe") -Destination (Join-Path $app 'Arcade-Go.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arco.exe") -Destination (Join-Path $app 'Arco.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $data 'LICENSE.txt') -Force
 
     $notices = [Text.StringBuilder]::new()
@@ -67,7 +67,7 @@ try {
         [void]$notices.AppendLine([IO.File]::ReadAllText($file))
     }
     Add-Notice 'Noto Sans CJK · Copyright 2014–2021 Adobe' (Join-Path $root 'assets/fonts/OFL-NotoSansCJK.txt')
-    $skin = Join-Path $root 'assets/skins/Arcade-Go'
+    $skin = Join-Path $root 'assets/skins/Arco'
     foreach ($file in 'README.md', 'LICENSE', 'LICENSE.texture', 'Fonts/OFL-Exo.txt', 'Fonts/OFL-NotoSans.txt', 'Icon/LICENSE-MDI.txt', 'Icon/LICENSE-Apache-2.0.txt') {
         Add-Notice "Skin/$file" (Join-Path $skin $file)
     }
@@ -83,24 +83,24 @@ try {
     [IO.File]::WriteAllText((Join-Path $data 'ThirdPartyNotices.txt'), $notices.ToString())
 
     # Archive only shipped files, even if this unpacked copy has user skins or backgrounds.
-    $zipPath = Join-Path $dist "Arcade-Go-windows-$arch.zip"
+    $zipPath = Join-Path $dist "Arco-windows-$arch.zip"
     $tempZip = Join-Path $dist ([IO.Path]::GetRandomFileName())
     try {
         $archive = [IO.Compression.ZipFile]::Open($tempZip, [IO.Compression.ZipArchiveMode]::Create)
         try {
             foreach ($folder in $defaultFolders) {
-                [void]$archive.CreateEntry("Arcade-Go/$folder/")
+                [void]$archive.CreateEntry("Arco/$folder/")
             }
             foreach ($name in $skinFiles) {
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app "Skin/$name"), "Arcade-Go/Skin/$name")
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app "Skin/$name"), "Arco/Skin/$name")
             }
-            foreach ($name in 'Arcade-Go.exe', 'Arcade-Go_Data/LICENSE.txt', 'Arcade-Go_Data/ThirdPartyNotices.txt') {
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app $name), "Arcade-Go/$name")
+            foreach ($name in 'Arco.exe', 'Arco_Data/LICENSE.txt', 'Arco_Data/ThirdPartyNotices.txt') {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app $name), "Arco/$name")
             }
         } finally { $archive.Dispose() }
         [IO.File]::Move($tempZip, $zipPath, $true)
     } finally {
         if ([IO.File]::Exists($tempZip)) { [IO.File]::Delete($tempZip) }
     }
-    Write-Output (Join-Path $app 'Arcade-Go.exe'), $zipPath
+    Write-Output (Join-Path $app 'Arco.exe'), $zipPath
 } finally { Pop-Location }

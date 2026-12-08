@@ -2,7 +2,7 @@ use super::{
     super::{AudioOutputSettings, ProjectResult},
     pcm::{ClipCache, Mix, PcmMixer, PlaybackRequest},
 };
-use arcade_playback::OutputTiming;
+use arco_playback::OutputTiming;
 use concurrent_queue::ConcurrentQueue;
 use cpal::{
     BufferSize, Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, StreamInstant,
@@ -600,7 +600,7 @@ impl MusicStream {
             playing: false,
         };
         thread::Builder::new()
-            .name("arcade-pcm".into())
+            .name("arco-pcm".into())
             .spawn(move || buffers.get().unwrap().produce(hz, channels as u16))?;
         session.start(request, clips);
         session.stream.play()?;
@@ -718,11 +718,11 @@ mod tests {
     #[ignore = "requires an active WASAPI output device"]
     fn reuses_the_wasapi_stream_and_pcm_producer_across_seeks() {
         use crate::project::{AudioFile, PreviewAudio};
-        use arcade_playback::PlaybackRate;
+        use arco_playback::PlaybackRate;
         use std::{path::Path, time::Instant};
 
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/skins/Arcade-Go/Sound/Tap.wav");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/skins/Arco/Sound/Tap.wav");
         let request = PlaybackRequest {
             music: AudioFile::open(path.clone()).unwrap(),
             analyzed: Some(Arc::new(super::super::AnalyzedAudio::open(&path).unwrap())),

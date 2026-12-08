@@ -3,9 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::ChartTimeMs;
-use arcade_editor::Tool;
-use arcade_presentation::{
+use arco_chart::ChartTimeMs;
+use arco_editor::Tool;
+use arco_presentation::{
     playfield::CameraMode,
     ui::{Action, Layout, Paint, Panel, Rect, Sprite},
 };

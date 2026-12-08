@@ -3,9 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::{ArcLineType, EventKind};
-use arcade_editor::{Editor, Tool};
-use arcade_presentation::{
+use arco_chart::{ArcLineType, EventKind};
+use arco_editor::{Editor, Tool};
+use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
         Action, Align, EditMark, EditorHud, Frame, Layout, Panel, Rect, Sprite, TextField,
@@ -43,7 +43,7 @@ pub(super) struct UiState {
     panel_opened: Option<Instant>,
     startup: Option<Instant>,
     button_motion: Option<motion::ButtonMotion>,
-    settings_page: arcade_presentation::ui::SettingsPage,
+    settings_page: arco_presentation::ui::SettingsPage,
     audio_apis: Vec<crate::project::AudioApiChoice>,
     focus: Option<input::TextInput>,
     clipboard: Option<arboard::Clipboard>,
@@ -67,7 +67,7 @@ pub(super) struct UiState {
     menu_hover: Option<(Action, Instant)>,
     dynamic_menu_pages: Vec<String>,
     shutter: Option<Shutter>,
-    confirm_group: Option<arcade_chart::TimingGroupId>,
+    confirm_group: Option<arco_chart::TimingGroupId>,
     exit: bool,
     fault_count: Option<usize>,
     songlist: Option<songlist::SonglistDraft>,
@@ -160,7 +160,7 @@ enum MarkingPage {
 
 impl MarkingPage {
     pub(super) fn page_id(self, dynamic: &[String]) -> &str {
-        use arcade_editor::RadialMenuModel;
+        use arco_editor::RadialMenuModel;
         match self {
             Self::Root => RadialMenuModel::PAGE_ROOT,
             Self::Creation => RadialMenuModel::PAGE_CREATION,
@@ -174,7 +174,7 @@ impl MarkingPage {
     }
 
     fn from_page_id(id: &str, dynamic: &mut Vec<String>) -> Self {
-        use arcade_editor::RadialMenuModel;
+        use arco_editor::RadialMenuModel;
         match id {
             RadialMenuModel::PAGE_ROOT => Self::Root,
             RadialMenuModel::PAGE_CREATION => Self::Creation,
@@ -330,15 +330,15 @@ impl ViewportWindow {
                     .map(|motion| motion.sample(Instant::now()));
             }
             frame.font_locale =
-                arcade_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
+                arco_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
             let dark = self
                 .preferences
                 .appearance
                 .dark(self.window.theme() == Some(winit::window::Theme::Dark));
             frame.colors = if dark {
-                arcade_presentation::ui::Palette::DARK
+                arco_presentation::ui::Palette::DARK
             } else {
-                arcade_presentation::ui::Palette::LIGHT
+                arco_presentation::ui::Palette::LIGHT
             };
             if self.preferences.mica {
                 frame.material = Some(if dark {
@@ -444,7 +444,7 @@ impl ViewportWindow {
                 !self.ui.playback.player && layout.player < 0.01,
                 |frame| {
                     frame.entrance_layer(layout.bounds, startup, |frame| {
-                        arcade_presentation::ui::welcome_card(frame, layout)
+                        arco_presentation::ui::welcome_card(frame, layout)
                     });
                 },
             );
@@ -733,7 +733,7 @@ impl ViewportWindow {
         }
     }
 
-    fn group_label(&self, group: Option<arcade_chart::TimingGroupId>) -> String {
+    fn group_label(&self, group: Option<arco_chart::TimingGroupId>) -> String {
         group
             .and_then(|id| self.chart.editor.chart().timing_group_number(id))
             .map_or_else(|| "默认".into(), |number| number.to_string())
@@ -750,7 +750,7 @@ impl ViewportWindow {
         {
             self.ui.settings_transition = Some(Instant::now());
         }
-        use arcade_presentation::ui::SettingsPage;
+        use arco_presentation::ui::SettingsPage;
         self.ui.settings_page = match panel {
             Panel::Skin => SettingsPage::Skin,
             Panel::Hotkeys => SettingsPage::Hotkeys,

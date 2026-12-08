@@ -119,7 +119,7 @@ pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
     frame.block(card);
     frame.strong_text(
         Rect::new(card.x + 36., card.y + 32., card.width - 72., 54.),
-        "欢迎使用 Arcade-Go",
+        "欢迎使用 Arco",
         38.,
         frame.colors.text,
         Align::Left,

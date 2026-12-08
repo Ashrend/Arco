@@ -1,4 +1,4 @@
-use arcade_chart::{ArcLineType, Chart, ChartTimeMs, EventKind};
+use arco_chart::{ArcLineType, Chart, ChartTimeMs, EventKind};
 
 use crate::{Timeline, arc_relationships::JudgeLinks};
 

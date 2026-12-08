@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use arcade_presentation::playfield::{SkinSide, StaticTraceFrame};
+use arco_presentation::playfield::{SkinSide, StaticTraceFrame};
 use rustc_hash::FxHasher;
 use wgpu as gpu;
 
@@ -263,9 +263,9 @@ impl TraceGpu {
             let buffers = self.allocate(device, generation, count, frame.groups.len(), buckets);
             let mut records = Vec::with_capacity(count * TRACE_BYTES / 4);
             for trace in &frame.data.traces {
-                let start_offset = arcade_playback::split_offset(trace.start_offset);
+                let start_offset = arco_playback::split_offset(trace.start_offset);
                 let end_offset =
-                    arcade_playback::split_offset(trace.start_offset + trace.native_travel);
+                    arco_playback::split_offset(trace.start_offset + trace.native_travel);
                 records.extend(
                     trace
                         .world_start

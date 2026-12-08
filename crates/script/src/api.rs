@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, ArcSpec, Camera, CameraEase, ChartTimeMs, EventKind, GroundLane, Hold,
     SceneAction, SceneControl, SceneParameter, Tap, Timing, TimingGroupAttributes,
 };
-use arcade_editor::{ChartOp, ParamSpec, ParamType, ParamValue, PromptStep};
+use arco_editor::{ChartOp, ParamSpec, ParamType, ParamValue, PromptStep};
 use mlua::{
     Function, Lua, MultiValue, RegistryKey, Result as LuaResult, Table, UserData, UserDataMethods,
     Value,
@@ -522,7 +522,7 @@ pub fn register_editor_api(lua: &Lua, collector: RegistrationCollector) -> LuaRe
                 end_timing: ChartTimeMs(timing.saturating_add(1)),
                 start_position: [x, y],
                 end_position: [x, y],
-                curve: arcade_chart::ArcCurve::S,
+                curve: arco_chart::ArcCurve::S,
                 color: 0,
                 effect: "none".into(),
                 line_type: ArcLineType::Void,
@@ -1210,7 +1210,7 @@ fn select_events_by_type(
     type_name: &str,
     start: ChartTimeMs,
     end: ChartTimeMs,
-    group: Option<Option<arcade_chart::TimingGroupId>>,
+    group: Option<Option<arco_chart::TimingGroupId>>,
 ) -> LuaList {
     let mut out = Vec::new();
     let range = start.min(end)..=start.max(end);
@@ -1256,7 +1256,7 @@ fn select_timings(
     session: &crate::session::ScriptSession,
     start: ChartTimeMs,
     end: ChartTimeMs,
-    group: Option<arcade_chart::TimingGroupId>,
+    group: Option<arco_chart::TimingGroupId>,
 ) -> LuaList {
     let range = start.min(end)..=start.max(end);
     let items = session
@@ -1279,7 +1279,7 @@ fn select_timings(
 fn bpm_at(
     session: &crate::session::ScriptSession,
     time: ChartTimeMs,
-    group: Option<arcade_chart::TimingGroupId>,
+    group: Option<arco_chart::TimingGroupId>,
 ) -> f32 {
     session
         .engine
@@ -1304,7 +1304,7 @@ fn beatline_interval_ms(
     session: &crate::session::ScriptSession,
     time: ChartTimeMs,
     density: f32,
-    group: Option<arcade_chart::TimingGroupId>,
+    group: Option<arco_chart::TimingGroupId>,
 ) -> f64 {
     let bpm = f64::from(bpm_at(session, time, group)).abs();
     let d = f64::from(density).max(0.001);

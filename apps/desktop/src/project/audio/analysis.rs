@@ -1,4 +1,4 @@
-use arcade_playback::spectrum::Spectrum;
+use arco_playback::spectrum::Spectrum;
 use rodio::{Decoder, Source};
 use std::{
     fs::File,

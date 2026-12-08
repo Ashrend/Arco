@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use arcade_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
-use arcade_editor::{ChangeSet, ChartOp, DocumentEngine, EditOrigin, Transaction};
-use arcade_playback::Timeline;
+use arco_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
+use arco_editor::{ChangeSet, ChartOp, DocumentEngine, EditOrigin, Transaction};
+use arco_playback::Timeline;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScriptMessageKind {

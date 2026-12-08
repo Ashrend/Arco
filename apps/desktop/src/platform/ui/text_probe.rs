@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_presentation::ui::{
+use arco_presentation::ui::{
     Align, Font, FontLocale, Frame, Layout, Paint, Panel, Rect, SettingsPage,
 };
 use winit::{
@@ -47,7 +47,7 @@ fn checks_text_at_desktop_resolutions_on_vulkan() {
     fs::create_dir_all(project.join("Arcade")).unwrap();
     fs::create_dir_all(&config).unwrap();
     fs::write(project.join("2.aff"), b"AudioOffset:0\n-\ntiming(0,100,4);\n(100,1);\n(200,2);\n(450,3);\nhold(850,1600,2);\narc(1100,2200,0.05,0.95,s,0.50,0.76,0,none,false);\n").unwrap();
-    fs::write(project.join("Arcade/Project.arcade"), r#"{"Title":"临时星图 · 星の譜面","Artist":"Arcade-Go 123","BaseBpm":100,"Difficulties":[null,null,{"Rating":"9+"}],"LastWorkingDifficulty":2}"#).unwrap();
+    fs::write(project.join("Arcade/Project.arcade"), r#"{"Title":"临时星图 · 星の譜面","Artist":"Arco 123","BaseBpm":100,"Difficulties":[null,null,{"Rating":"9+"}],"LastWorkingDifficulty":2}"#).unwrap();
     fs::write(project.join("base.wav"), silent_wave()).unwrap();
     Preferences {
         appearance: Appearance::Light,
@@ -178,7 +178,7 @@ impl ApplicationHandler for Probe {
 
         if matches!(case, Case::Editor) && !app.chart.is_project() {
             // Open the project in the same window, through the normal install path.
-            let chart = super::ChartView::open(Some(self.project.clone())).unwrap();
+            let chart = super::ChartView::open(Some(self.project.clone()), false).unwrap();
             app.install_chart(chart);
             assert!(app.chart.is_project());
             app.messages.clear();
@@ -210,7 +210,7 @@ impl ApplicationHandler for Probe {
                     .chart()
                     .events()
                     .iter()
-                    .find(|event| matches!(event.kind, arcade_chart::EventKind::Tap(_)))
+                    .find(|event| matches!(event.kind, arco_chart::EventKind::Tap(_)))
                     .unwrap()
                     .id;
                 app.chart.editor.set_selection([note]);

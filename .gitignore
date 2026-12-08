@@ -14,9 +14,9 @@
 !/apps/desktop/Cargo.toml
 !/apps/desktop/build.rs
 !/apps/desktop/icons/
-!/apps/desktop/icons/arcade-go.png
-!/apps/desktop/icons/arcade-go.ico
-!/apps/desktop/icons/arcade-go.icns
+!/apps/desktop/icons/arco.png
+!/apps/desktop/icons/arco.ico
+!/apps/desktop/icons/arco.icns
 !/apps/desktop/src/
 !/apps/desktop/src/**/
 !/apps/desktop/src/**/*.rs
@@ -32,18 +32,18 @@
 !/assets/
 !/assets/user-agreement.txt
 !/assets/skins/
-!/assets/skins/Arcade-Go/
-!/assets/skins/Arcade-Go/**/
-!/assets/skins/Arcade-Go/**/*.png
-!/assets/skins/Arcade-Go/**/*.jpg
-!/assets/skins/Arcade-Go/**/*.obj
-!/assets/skins/Arcade-Go/**/*.mtl
-!/assets/skins/Arcade-Go/**/*.ttf
-!/assets/skins/Arcade-Go/**/*.wav
-!/assets/skins/Arcade-Go/.gitattributes
-!/assets/skins/Arcade-Go/README.md
-!/assets/skins/Arcade-Go/**/LICENSE*
-!/assets/skins/Arcade-Go/Fonts/OFL-*.txt
+!/assets/skins/Arco/
+!/assets/skins/Arco/**/
+!/assets/skins/Arco/**/*.png
+!/assets/skins/Arco/**/*.jpg
+!/assets/skins/Arco/**/*.obj
+!/assets/skins/Arco/**/*.mtl
+!/assets/skins/Arco/**/*.ttf
+!/assets/skins/Arco/**/*.wav
+!/assets/skins/Arco/.gitattributes
+!/assets/skins/Arco/README.md
+!/assets/skins/Arco/**/LICENSE*
+!/assets/skins/Arco/Fonts/OFL-*.txt
 
 # Private test modules may live beside runtime code.
 tests/
@@ -61,4 +61,4 @@ tests.rs
 
 # Local project documentation and user-supplied Flick overrides are not distributed.
 /docs/
-/assets/skins/Arcade-Go/Playfield/Note/Flick.png
+/assets/skins/Arco/Playfield/Note/Flick.png

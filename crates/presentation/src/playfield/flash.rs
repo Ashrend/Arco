@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use arcade_chart::{ChartTimeMs, EventId};
+use arco_chart::{ChartTimeMs, EventId};
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]

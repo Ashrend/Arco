@@ -20,19 +20,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_editor::{
+use arco_editor::{
     CommandArgs, CommandId, CommandInvocation, CommandRegistry, EditOrigin, MenuCondition,
     MenuNode, Pointer, RadialMenuModel,
 };
-use arcade_playback::Step;
-use arcade_presentation::{
+use arco_playback::Step;
+use arco_presentation::{
     playfield::{CameraMode, Playfield, Preview, SpectrumLayer, Viewport},
     ui::Panel,
 };
-use arcade_protocol::{
-    AgentPermissionMode, McpRouter, McpVersion, PreviewRenderer, ProtocolContext,
-};
-use arcade_script::{ExecutionMode, ScriptHost};
+use arco_protocol::{AgentPermissionMode, McpRouter, McpVersion, PreviewRenderer, ProtocolContext};
+use arco_script::{ExecutionMode, ScriptHost};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -111,7 +109,7 @@ struct ViewportWindow {
     commands: CommandRegistry,
     radial_menu: RadialMenuModel,
     scripts: ScriptHost,
-    global_menu_tools: Vec<arcade_script::ScriptToolInfo>,
+    global_menu_tools: Vec<arco_script::ScriptToolInfo>,
     agent_mode: AgentPermissionMode,
     event_proxy: Option<EventLoopProxy<McpUserEvent>>,
     mcp_bridge: Option<LiveMcpBridge>,
@@ -187,7 +185,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                     viewport.announce("请保存当前谱面后再打开其他文件".into());
                     return;
                 }
-                match ChartView::open(Some(path)) {
+                match ChartView::open(Some(path), viewport.preferences.arcade_compat_mode) {
                     Ok(chart) => viewport.queue_ui_chart(chart),
                     Err(error) => {
                         viewport.show_load_error(error.as_ref());
@@ -444,11 +442,11 @@ impl ViewportWindow {
         });
         let [width, height] = preferences.resolution();
         let mut messages = ui::Message::startup(&preferences);
-        let mut chart = match ChartView::open(path) {
+        let mut chart = match ChartView::open(path, preferences.arcade_compat_mode) {
             Ok(chart) => chart,
             Err(error) => {
                 messages.push_back(ui::Message::load_error(error.as_ref()));
-                ChartView::open(None)?
+                ChartView::open(None, preferences.arcade_compat_mode)?
             }
         };
         chart.configure(&preferences);
@@ -529,15 +527,15 @@ impl ViewportWindow {
         }
         viewport.playfield.editor_view = true;
         viewport.playfield.grid_x =
-            arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
+            arco_presentation::playfield::parse_grid(&viewport.preferences.grid_x);
         viewport.playfield.grid_y =
-            arcade_presentation::playfield::parse_grid(&viewport.preferences.grid_y);
+            arco_presentation::playfield::parse_grid(&viewport.preferences.grid_y);
         viewport.collect_import_warnings();
         viewport.start_window_motion();
         viewport.window.set_visible(true);
         viewport.draw()?;
         viewport.window.request_redraw();
-        viewport.write_runtime_log("Arcade-Go 已启动");
+        viewport.write_runtime_log("Arco 已启动");
         Ok(viewport)
     }
 
@@ -574,7 +572,7 @@ impl ViewportWindow {
     }
 
     fn runtime_log_path(&self) -> PathBuf {
-        self.preferences_path.with_file_name("Arcade-Go.log")
+        self.preferences_path.with_file_name("Arco.log")
     }
 
     fn write_runtime_log(&self, message: &str) {
@@ -720,7 +718,10 @@ impl ViewportWindow {
         let mut global_tools = Vec::new();
         let mut dirs = Vec::new();
         if let Some(config_dir) = self.preferences_path.parent() {
-            dirs.push((config_dir.join("ExternalTools"), true));
+            dirs.push((
+                crate::project::config_read_path(&config_dir.join("ExternalTools")),
+                true,
+            ));
         }
         if let Some(project_root) = self
             .chart
@@ -777,7 +778,7 @@ impl ViewportWindow {
         Ok(())
     }
 
-    fn finish_script_prompt(&mut self, completed: arcade_editor::CompletedPrompt) {
+    fn finish_script_prompt(&mut self, completed: arco_editor::CompletedPrompt) {
         let current_time = self.chart.time();
         let grid_density = self.chart.grid_density;
         let base_bpm = self.chart.base_bpm();
@@ -801,7 +802,7 @@ impl ViewportWindow {
         }
     }
 
-    fn apply_script_outcome(&mut self, outcome: arcade_script::ScriptExecutionOutcome) {
+    fn apply_script_outcome(&mut self, outcome: arco_script::ScriptExecutionOutcome) {
         for line in outcome.logs {
             self.write_runtime_log(&format!("[Lua] {line}"));
         }
@@ -952,7 +953,7 @@ impl ViewportWindow {
                 renderer: Some(&mut gpu_renderer),
                 audio: audio
                     .as_ref()
-                    .map(|provider| provider as &dyn arcade_protocol::AudioProvider),
+                    .map(|provider| provider as &dyn arco_protocol::AudioProvider),
                 audio_loading,
                 version: &mut version,
                 document_label: doc_label.as_deref(),
@@ -1242,13 +1243,13 @@ struct DesktopGpuPreviewRenderer<'a> {
 impl PreviewRenderer for DesktopGpuPreviewRenderer<'_> {
     fn render_frame_png(
         &mut self,
-        chart: &arcade_chart::Chart,
-        timeline: &arcade_playback::Timeline,
-        time: arcade_chart::ChartTimeMs,
+        chart: &arco_chart::Chart,
+        timeline: &arco_playback::Timeline,
+        time: arco_chart::ChartTimeMs,
         camera_mode: CameraMode,
         width: u32,
         height: u32,
-        draft: Option<arcade_editor::DraftPreview<'_>>,
+        draft: Option<arco_editor::DraftPreview<'_>>,
     ) -> Result<Vec<u8>, String> {
         let w = width.clamp(160, 1920);
         let h = height.clamp(90, 1080);

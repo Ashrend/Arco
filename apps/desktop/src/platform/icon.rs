@@ -21,12 +21,12 @@ pub(super) fn window_attributes() -> Result<WindowAttributes, Box<dyn Error>> {
 pub(super) fn window_attributes() -> Result<WindowAttributes, Box<dyn Error>> {
     use winit::{platform::wayland::WindowAttributesExtWayland, window::Icon};
 
-    let rgba = image::load_from_memory(include_bytes!("../../icons/arcade-go.png"))?.into_rgba8();
+    let rgba = image::load_from_memory(include_bytes!("../../icons/arco.png"))?.into_rgba8();
     let (width, height) = rgba.dimensions();
     let icon = Icon::from_rgba(rgba.into_raw(), width, height)?;
     // The shared application name also identifies the bundled desktop entry on Wayland.
     Ok(WindowAttributes::default()
-        .with_name("arcade-go", "arcade-go")
+        .with_name("arco", "arco")
         .with_window_icon(Some(icon)))
 }
 
@@ -37,7 +37,7 @@ pub(super) fn window_attributes() -> Result<WindowAttributes, Box<dyn Error>> {
     use objc2_foundation::NSData;
 
     let main = MainThreadMarker::new().ok_or("application icon requires the main thread")?;
-    let data = NSData::with_bytes(include_bytes!("../../icons/arcade-go.icns"));
+    let data = NSData::with_bytes(include_bytes!("../../icons/arco.icns"));
     let image = NSImage::initWithData(NSImage::alloc(), &data).ok_or("invalid application icon")?;
     // SAFETY: a valid, non-nil NSImage is passed on the AppKit main thread.
     unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };

@@ -1,9 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
-use arcade_chart::Chart;
-use arcade_playback::{PlaybackRate, Timeline};
-use arcade_presentation::playfield::SpectrumStyle;
-use arcade_protocol::{AudioInfo, AudioProvider, ClipRequest, PcmClip};
+use arco_chart::Chart;
+use arco_playback::{PlaybackRate, Timeline};
+use arco_presentation::playfield::SpectrumStyle;
+use arco_protocol::{AudioInfo, AudioProvider, ClipRequest, PcmClip};
 use rodio::buffer::SamplesBuffer;
 
 use super::{
@@ -185,7 +185,7 @@ impl AudioProvider for CachedAudioProvider {
         })
     }
 
-    fn spectrum(&self) -> Option<&arcade_playback::spectrum::Spectrum> {
+    fn spectrum(&self) -> Option<&arco_playback::spectrum::Spectrum> {
         Some(&self.audio.spectrum)
     }
 
@@ -197,11 +197,11 @@ impl AudioProvider for CachedAudioProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcade_playback::spectrum::Spectrum;
+    use arco_playback::spectrum::Spectrum;
 
     #[test]
     fn cached_clip_uses_both_offsets_resamples_downmixes_and_zero_fills() {
-        let chart = arcade_aff::decode(b"AudioOffset:50\n-\ntiming(0,120,4);\n(200,1);\n")
+        let chart = arco_aff::decode(b"AudioOffset:50\n-\ntiming(0,120,4);\n(200,1);\n")
             .unwrap()
             .chart;
         let timeline = Timeline::for_aff(&chart);

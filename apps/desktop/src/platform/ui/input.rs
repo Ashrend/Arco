@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use arcade_chart::{ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes};
-use arcade_presentation::{
+use arco_chart::{ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes};
+use arco_presentation::{
     playfield::parse_grid,
     ui::{Action, EditMark, Hit, Panel, Rect, TextField},
 };
@@ -193,8 +193,8 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn playfield_pointer(
         &self,
-        layout: &arcade_presentation::ui::Layout,
-        frame: &arcade_presentation::ui::Frame,
+        layout: &arco_presentation::ui::Layout,
+        frame: &arco_presentation::ui::Frame,
     ) -> Option<[f64; 2]> {
         self.editor_background_pointer(layout, frame)
             .filter(|pointer| layout.permits_playfield(layout.logical_point(*pointer)))
@@ -202,8 +202,8 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn editor_background_pointer(
         &self,
-        layout: &arcade_presentation::ui::Layout,
-        frame: &arcade_presentation::ui::Frame,
+        layout: &arco_presentation::ui::Layout,
+        frame: &arco_presentation::ui::Frame,
     ) -> Option<[f64; 2]> {
         let pointer = self.pointer?;
         let point = layout.logical_point(pointer);
@@ -472,7 +472,7 @@ impl ViewportWindow {
                     layout.timing_docked
                         && (layout.bounds.width
                             - layout.right_rail
-                            - arcade_presentation::ui::Layout::TIMING
+                            - arco_presentation::ui::Layout::TIMING
                             ..layout.bounds.width - layout.right_rail)
                             .contains(&x)
                         && (super::panels::timing_top(&layout)
@@ -675,7 +675,7 @@ impl ViewportWindow {
                 self.ui.skin_search.clone_from(&input.text);
                 self.ui.skin_page = 0;
             }
-            TextField::Radial(arcade_presentation::ui::RadialField::Search) => {
+            TextField::Radial(arco_presentation::ui::RadialField::Search) => {
                 self.search_radial(&input.text.clone())
             }
             _ => {}
@@ -744,7 +744,7 @@ impl ViewportWindow {
                 .unwrap_or_default(),
             TextField::Density => self.chart.grid_density.to_string(),
             TextField::Property(field) => match self.chart.editor.property(field) {
-                arcade_editor::PropertyState::Uniform(value) => {
+                arco_editor::PropertyState::Uniform(value) => {
                     crate::platform::edit_panel::property_value(value, &self.chart)
                 }
                 _ => String::new(),

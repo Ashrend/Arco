@@ -1,4 +1,4 @@
-use arcade_presentation::ui::Action;
+use arco_presentation::ui::Action;
 use std::time::{Duration, Instant};
 
 pub(super) const ENTRANCE: Duration = Duration::from_millis(200);

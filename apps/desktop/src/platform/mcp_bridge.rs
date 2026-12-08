@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use arcade_protocol::{AgentPermissionMode, HeadlessSession, McpVersion};
+use arco_protocol::{AgentPermissionMode, HeadlessSession, McpVersion};
 use winit::event_loop::EventLoopProxy;
 
 use crate::project::{
@@ -50,7 +50,7 @@ impl LiveMcpBridge {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let worker = thread::Builder::new()
-            .name("arcade-mcp-bridge".into())
+            .name("arco-mcp-bridge".into())
             .spawn(move || {
                 while !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
@@ -148,7 +148,7 @@ fn handle_http_connection(
     }
 
     if method.eq_ignore_ascii_case("GET") && path == "/health" {
-        let body = r#"{"status":"ok","service":"arcade-go-mcp"}"#;
+        let body = r#"{"status":"ok","service":"arco-mcp"}"#;
         return write_http_response(&mut stream, "200 OK", "application/json", body.as_bytes());
     }
     if !method.eq_ignore_ascii_case("POST") {
@@ -264,25 +264,26 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         i += 1;
     }
 
+    let config = config_directory();
+    let settings = Preferences::load(&config.join("Preferences.json")).unwrap_or_default();
     let mut project_audio = None;
     let mut session = if let Some(path) = target_path {
-        let (doc, decoded) = Document::open(&path)?;
+        let (doc, decoded) = Document::open_mode(&path, settings.arcade_compat_mode)?;
         let mut s = HeadlessSession::new(decoded.chart, mode)?;
         if let Some(project) = &doc.project {
             s.base_bpm = project.base_bpm();
             s.timeline =
-                arcade_playback::Timeline::new(s.editor.chart(), s.base_bpm, s.speed_setting);
+                arco_playback::Timeline::new(s.editor.chart(), s.base_bpm, s.speed_setting);
             s.load_scripts_dir(&project.root().join("ExternalTools"));
             project_audio = Some(project.media.audio.path.clone());
         }
         s.document_path = Some(doc.path().to_path_buf());
         s
     } else {
-        let decoded = arcade_aff::decode(NEW_CHART)?;
+        let decoded = arco_aff::decode(NEW_CHART)?;
         HeadlessSession::new(decoded.chart, mode)?
     };
 
-    let config = config_directory();
     let effect_root = session
         .document_path
         .as_deref()
@@ -308,7 +309,6 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             })
         };
     if let Some(audio) = audio {
-        let settings = Preferences::load(&config.join("Preferences.json")).unwrap_or_default();
         let sounds = SkinAssets::load(&settings).sounds;
         let mut provider = CachedAudioProvider::new(
             Arc::new(audio),
@@ -320,7 +320,9 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
         session.audio = Some(Box::new(provider));
     }
 
-    session.load_scripts_dir(&config.join("ExternalTools"));
+    session.load_scripts_dir(&crate::project::config_read_path(
+        &config.join("ExternalTools"),
+    ));
     for dir in extra_scripts {
         session.load_scripts_dir(&dir);
     }

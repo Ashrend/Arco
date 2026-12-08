@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use arcade_chart::{ArcLineType, ArcSpec, Chart, ChartTimeMs, EventId, EventKind, EventLocation};
+use arco_chart::{ArcLineType, ArcSpec, Chart, ChartTimeMs, EventId, EventKind, EventLocation};
 
 pub(crate) struct ArcRelationships {
     members: HashMap<EventId, Member>,

@@ -1,5 +1,5 @@
-use arcade_chart::{EventId, TimingGroupId};
-use arcade_editor::{NoteAction, PropertyField, ReselectField, Tool};
+use arco_chart::{EventId, TimingGroupId};
+use arco_editor::{NoteAction, PropertyField, ReselectField, Tool};
 
 use super::{Palette, Rect, Sector};
 
@@ -504,6 +504,7 @@ pub enum Action {
     SpectrumGain,
     SpectrumOpacity,
     ToggleForceAudioSync,
+    ToggleArcadeCompat,
     ToggleAutoAudioLatency,
     AudioApi,
     SelectAudioApi(u8),
@@ -546,7 +547,7 @@ pub enum Action {
     Reload,
     CreateMenu,
     MoreArcCurves,
-    SetArcCurve(arcade_chart::ArcCurve),
+    SetArcCurve(arco_chart::ArcCurve),
     SetArcTapStandalone(bool),
     IdleCreation,
     ToggleCreation,

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use arcade_presentation::playfield::{NoteSkin, SfxMesh, SkinSide, Texture};
+use arco_presentation::playfield::{NoteSkin, SfxMesh, SkinSide, Texture};
 use serde_json::Value;
 
 use super::{Preferences, media::AudioFile};
@@ -641,7 +641,7 @@ fn has_native_assets(root: &Path) -> bool {
 fn is_default_skin(root: &Path) -> bool {
     !has_native_assets(root)
         && read_pack_manifest(root)
-            .is_some_and(|manifest| manifest["name"].as_str() == Some("Arcade-Go 默认皮肤"))
+            .is_some_and(|manifest| manifest["name"].as_str() == Some("Arco 默认皮肤"))
 }
 
 fn resolve_pack_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -693,7 +693,7 @@ fn resolve_pack_in_dir(dir: &Path) -> Option<PathBuf> {
 
 fn pack_label_for_root(root: &Path) -> String {
     if !is_skin_root(root) {
-        return "内置默认 (Arcade-Go)".into();
+        return "内置默认 (Arco)".into();
     }
     read_pack_manifest(root)
         .and_then(|value| value["name"].as_str().map(str::trim).map(str::to_owned))
@@ -971,7 +971,7 @@ mod tests {
     #[test]
     fn skin_default_root_selects_ranked_third_party_but_explicit_pack_stays_selected() {
         let dir = SkinTestDir::new("default");
-        dir.write("skin.json", "{\"name\":\"Arcade-Go 默认皮肤\"}".as_bytes());
+        dir.write("skin.json", "{\"name\":\"Arco 默认皮肤\"}".as_bytes());
         dir.write("Playfield/Particle/NoteParticles.png", b"default");
         assert_eq!(resolve_skin_root(&dir.preferences()), dir.0);
         dir.write("AFonts/Fonts/font.ttf", b"font");
@@ -1010,7 +1010,7 @@ mod tests {
             resolve_skin_candidates(&candidates[..3], &fallback),
             fallback
         );
-        assert_eq!(pack_label_for_root(&fallback), "内置默认 (Arcade-Go)");
+        assert_eq!(pack_label_for_root(&fallback), "内置默认 (Arco)");
         dir.write("cwd/skin/ThirdParty/models/sfx_l.obj", b"model");
         assert_eq!(
             resolve_skin_candidates(&[dir.0.join("cwd/skin")], &fallback),
@@ -1034,7 +1034,7 @@ mod tests {
         let native = dir.write("img/default_jacket_256.jpg", b"native");
         let legacy_bg = dir.write("Playfield/Background/BaseLight.png", b"legacy");
         let native_bg = dir.write("img/bg/base_light.png", b"native");
-        let wav = include_bytes!("../../../../assets/skins/Arcade-Go/Sound/Tap.wav");
+        let wav = include_bytes!("../../../../assets/skins/Arco/Sound/Tap.wav");
         let legacy_sound = dir.write("Sound/Tap.wav", wav);
         let native_sound = dir.write("audio/tap.wav", wav);
         let assets = SkinAssets::load(&dir.preferences());
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn join_rel_and_verbatim_skin_folder_resolve_native_and_playfield_overrides() {
-        let root = std::env::temp_dir().join(format!("arcade-go-skin-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("arco-skin-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(join_rel(&root, "img/1080")).unwrap();
         fs::create_dir_all(join_rel(&root, "Playfield/Note/TapNote")).unwrap();

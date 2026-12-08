@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use arcade_chart::{
+use arco_chart::{
     Camera, CameraEase, Chart, ChartTimeMs, EventKind, SceneAction, SceneControl, TimingGroupId,
 };
 
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn sparse_group_ids_share_the_bitmap_and_hide_order_survives_seeks() {
         use crate::Timeline;
-        use arcade_chart::TimingGroupAttributes;
+        use arco_chart::TimingGroupAttributes;
         let mut chart = Chart::default();
         let first = chart.push_timing_group(TimingGroupAttributes::default());
         chart.restore_id_watermarks(0, usize::MAX - 1);

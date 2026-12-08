@@ -1,6 +1,6 @@
 use std::fmt;
 
-use arcade_chart::{
+use arco_chart::{
     ArcSpec, ChartFault, ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes,
     TimingGroupId,
 };

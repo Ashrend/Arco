@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use arcade_chart::ChartTimeMs;
+use arco_chart::ChartTimeMs;
 
 /// Paused positions use chart milliseconds. Each continuous run has its own effect boundary.
 #[derive(Default)]

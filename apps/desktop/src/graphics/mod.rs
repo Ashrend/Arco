@@ -14,7 +14,7 @@ mod ui;
 
 use std::{error::Error, io, path::PathBuf, sync::Arc};
 
-use arcade_presentation::{
+use arco_presentation::{
     playfield::{PlayfieldFrame, Viewport},
     ui::{Color, EditMark, Frame, Layout, Paint, Rect, Thumbnail},
 };
@@ -106,7 +106,7 @@ struct SceneState {
     size: [u32; 2],
     filter: (bool, bool),
     generation: u64,
-    spectrum: Option<(u64, arcade_presentation::playfield::SpectrumStyle)>,
+    spectrum: Option<(u64, arco_presentation::playfield::SpectrumStyle)>,
 }
 
 /// What a frame has to redraw once its scene is staged.
@@ -517,7 +517,7 @@ impl Graphics {
         readback.unmap();
         self.scene_state = None;
         self.force = true;
-        arcade_protocol::encode_rgba_png(width, height, &rgba)
+        arco_protocol::encode_rgba_png(width, height, &rgba)
     }
 
     pub fn draw(
@@ -758,19 +758,19 @@ fn paint_fingerprint(mut hash: Fingerprint, paint: &[Paint]) -> u64 {
                 hash.float(*spacing);
                 hash.color(*color);
                 match effect {
-                    arcade_presentation::ui::TextEffect::None => hash.word(0),
-                    arcade_presentation::ui::TextEffect::Shadow { color, offset } => {
+                    arco_presentation::ui::TextEffect::None => hash.word(0),
+                    arco_presentation::ui::TextEffect::Shadow { color, offset } => {
                         hash.word(1);
                         hash.color(*color);
                         hash.float(offset[0]);
                         hash.float(offset[1]);
                     }
-                    arcade_presentation::ui::TextEffect::Outline { color, radius } => {
+                    arco_presentation::ui::TextEffect::Outline { color, radius } => {
                         hash.word(2);
                         hash.color(*color);
                         hash.float(*radius);
                     }
-                    arcade_presentation::ui::TextEffect::OutlineShadow {
+                    arco_presentation::ui::TextEffect::OutlineShadow {
                         outline,
                         outline_radius,
                         shadow,

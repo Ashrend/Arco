@@ -10,8 +10,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use arcade_chart::ChartTimeMs;
-use arcade_editor::{
+use arco_chart::ChartTimeMs;
+use arco_editor::{
     ChangeSet, CommandArgs, CommandId, CommandInvocation, CompletedPrompt, EditOrigin, Editor,
     EngineError, MenuCondition, MenuNode, ParamSpec, ParamType, ParamValue, PromptStep,
     PromptValue, ProposalSummary, RadialMenuModel, StagingSource, Transaction,
@@ -107,7 +107,7 @@ struct RegisteredTool {
     callback: RegistryKey,
 }
 
-/// Sandboxed Lua 5.4 runtime hosting Arcade-Alpha ExternalTools & native Arcade-Go scripts.
+/// Sandboxed Lua 5.4 runtime hosting Arcade-Alpha ExternalTools & native Arco scripts.
 pub struct ScriptHost {
     lua: Lua,
     collector: RegistrationCollector,

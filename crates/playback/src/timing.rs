@@ -1,4 +1,4 @@
-use arcade_chart::{ChartTimeMs, Event, EventKind};
+use arco_chart::{ChartTimeMs, Event, EventKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeatLine {

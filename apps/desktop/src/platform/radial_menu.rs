@@ -1,11 +1,11 @@
 use std::{fs, io, path::PathBuf};
 
-use arcade_editor::{
+use arco_editor::{
     Availability, CommandArgs, CommandId, CommandInvocation, CommandReadContext, EditOrigin,
     MenuNode, MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel, RadialMenuProfile,
     ResolvedMenuItem, TargetSelector,
 };
-use arcade_script::{ScriptToolInfo, ScriptToolKind};
+use arco_script::{ScriptToolInfo, ScriptToolKind};
 
 use super::ViewportWindow;
 use crate::project::{ProjectResult, write_atomic};
@@ -47,7 +47,7 @@ impl ViewportWindow {
     }
 
     pub(super) fn load_radial_menu(&mut self) {
-        let result = match fs::read(self.radial_menu_path()) {
+        let result = match fs::read(crate::project::config_read_path(&self.radial_menu_path())) {
             Ok(bytes) => self.decode_radial_menu(&bytes).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),

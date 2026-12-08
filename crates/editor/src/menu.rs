@@ -764,7 +764,7 @@ fn slot_page(id: &str, page: usize, items: Vec<ResolvedMenuItem>) -> Vec<Resolve
 mod tests {
     use super::*;
     use crate::Editor;
-    use arcade_chart::Chart;
+    use arco_chart::Chart;
 
     #[test]
     fn profile_rejects_cycles_duplicate_ids_and_missing_operation_cancel() {

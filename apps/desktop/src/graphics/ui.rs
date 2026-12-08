@@ -4,7 +4,7 @@ mod text;
 
 use std::{io, path::Path, sync::Arc};
 
-use arcade_presentation::ui::{
+use arco_presentation::ui::{
     Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sector,
     Sprite, TextEffect,
 };
@@ -126,7 +126,7 @@ impl UiPass {
     pub(super) fn thumbnail_ready(
         &self,
         slot: u8,
-        source: &arcade_presentation::ui::Thumbnail,
+        source: &arco_presentation::ui::Thumbnail,
     ) -> bool {
         self.atlas.thumbnail(slot, source).is_some()
     }

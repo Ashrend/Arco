@@ -96,7 +96,7 @@ impl SelectionPass {
         &self,
         encoder: &mut gpu::CommandEncoder,
         target: &gpu::TextureView,
-        viewport: arcade_presentation::playfield::Viewport,
+        viewport: arco_presentation::playfield::Viewport,
     ) {
         let mask = self
             .mask

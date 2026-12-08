@@ -6,26 +6,27 @@
 # executable, or point Settings -> Skin at the extracted folder.
 #
 # The pack carries its own licences and attribution. Nothing here is extracted from
-# Arcaea; see assets/skins/Arcade-Go/README.md for the upstream provenance.
+# Arcaea; see assets/skins/Arco/README.md for the upstream provenance.
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-skin="assets/skins/Arcade-Go"
+skin="assets/skins/Arco"
 [ -d "$skin" ] || { echo "missing $skin" >&2; exit 1; }
 
 version="$(git describe --tags --always --dirty 2>/dev/null || echo 0.1.0)"
 dist="dist"
 stage="$dist/.skin-stage"
-archive="$dist/Arcade-Go-skin-${version//\//-}.zip"
+archive="$dist/Arco-skin-${version//\//-}.zip"
 
 rm -rf "$stage"
 mkdir -p "$stage/Skin" "$dist"
 # Only package tracked skin files, not local overrides or developer artifacts.
 # The excluded Flick is generated at runtime; it can still be supplied externally.
-git ls-files -z -- "$skin" ":(exclude)$skin/Playfield/Note/Flick.png" |
+git ls-files -z -- "$skin" "assets/skins/Arcade-Go" ":(exclude)$skin/Playfield/Note/Flick.png" ":(exclude)assets/skins/Arcade-Go/Playfield/Note/Flick.png" |
   while IFS= read -r -d '' file; do
+    file="$skin/${file#assets/skins/*/}"
     destination="$stage/Skin/${file#"$skin/"}"
     mkdir -p -- "$(dirname -- "$destination")"
     cp -- "$file" "$destination"
@@ -34,7 +35,7 @@ git ls-files -z -- "$skin" ":(exclude)$skin/Playfield/Note/Flick.png" |
 # `SkinAssets::pack_label` reads this to show a name in Settings -> Skin.
 cat > "$stage/Skin/skin.json" <<EOF
 {
-  "name": "Arcade-Go 默认皮肤",
+  "name": "Arco 默认皮肤",
   "version": "$version",
   "upstream": "Arcade-Plus v0.6.11 d157e35cbc3af869094775333a89cf0918aac166",
   "license": "MIT (models) / CC BY 4.0 (textures) / SIL OFL 1.1 (fonts) / Apache-2.0 (icons)",

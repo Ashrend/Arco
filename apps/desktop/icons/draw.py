@@ -1,4 +1,4 @@
-"""Redraw Arcade-Go's desktop assets. Run with Python and Pillow from any directory."""
+"""Redraw Arco's desktop assets. Run with Python and Pillow from any directory."""
 from pathlib import Path
 from math import cos, sin, pi
 from PIL import Image, ImageDraw
@@ -104,7 +104,7 @@ def application_icon():
 
 
 icon = application_icon()
-icon.resize((256, 256), Image.Resampling.LANCZOS).save(OUT / 'arcade-go.png')
+icon.resize((256, 256), Image.Resampling.LANCZOS).save(OUT / 'arco.png')
 ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-icon.save(OUT / 'arcade-go.ico', sizes=[(size, size) for size in ico_sizes])
-icon.save(OUT / 'arcade-go.icns')
+icon.save(OUT / 'arco.ico', sizes=[(size, size) for size in ico_sizes])
+icon.save(OUT / 'arco.icns')

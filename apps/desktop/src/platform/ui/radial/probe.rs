@@ -4,9 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::{ArcCurve, ChartTimeMs, EventKind, GroundLane};
-use arcade_editor::{GroundPoint, Pointer, SelectionModifiers};
-use arcade_presentation::ui::{Action, Frame, Layout, Paint, Panel, Rect, SettingsPage, TextField};
+use arco_chart::{ArcCurve, ChartTimeMs, EventKind, GroundLane};
+use arco_editor::{GroundPoint, Pointer, SelectionModifiers};
+use arco_presentation::ui::{Action, Frame, Layout, Paint, Panel, Rect, SettingsPage, TextField};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -94,7 +94,7 @@ impl ApplicationHandler for Probe {
         press(&mut app, R::Apply);
         assert_eq!(
             *app.radial_menu.profile(),
-            arcade_editor::RadialMenuModel::arcade_plus_default()
+            arco_editor::RadialMenuModel::arcade_plus_default()
                 .profile()
                 .clone()
         );
@@ -139,7 +139,7 @@ fn check_default_menu(app: &mut ViewportWindow) {
     app.chart.editor.toggle_creation();
     open_menu(app);
     dwell(app, "Arc ·");
-    assert_eq!(app.chart.editor.active_tool(), arcade_editor::Tool::Arc);
+    assert_eq!(app.chart.editor.active_tool(), arco_editor::Tool::Arc);
     dwell(app, "更多类型 ·");
     select_menu(app, "SiSo");
     assert_eq!(app.chart.editor.creation_arc_options().2, ArcCurve::SiSo);
@@ -230,12 +230,12 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     let draft = app.ui.radial.as_ref().unwrap();
     let preview = app.radial_preview(draft);
     assert_eq!(draft.preview_state, 2);
-    assert_eq!(draft.page().layout, arcade_editor::MenuLayout::Automatic);
+    assert_eq!(draft.page().layout, arco_editor::MenuLayout::Automatic);
     assert_eq!(draft.item().map(super::entry_label), Some("镜像"));
     assert_eq!(*app.radial_menu.profile(), initial);
     assert_eq!(preview[2].item.label, "镜像");
     assert!(
-        matches!(&preview[2].availability, arcade_editor::Availability::Disabled(reason) if reason.contains("先完成当前操作"))
+        matches!(&preview[2].availability, arco_editor::Availability::Disabled(reason) if reason.contains("先完成当前操作"))
     );
     let before = aim(app, Action::Radial(R::Preview(2))).center();
 
@@ -244,7 +244,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     }
     press(app, R::Direction(4));
     let draft = app.ui.radial.as_ref().unwrap();
-    assert_eq!(draft.page().layout, arcade_editor::MenuLayout::Fixed);
+    assert_eq!(draft.page().layout, arco_editor::MenuLayout::Fixed);
     assert_eq!(draft.item().and_then(|item| item.direction), Some(4));
     let after = aim(app, Action::Radial(R::Preview(2))).center();
     assert_ne!(before, after);
@@ -385,7 +385,7 @@ fn fitted_label_copies(frame: &Frame, label: &str) -> usize {
         .count()
 }
 
-fn configure_menu(app: &mut ViewportWindow, root: &Path) -> arcade_editor::RadialMenuProfile {
+fn configure_menu(app: &mut ViewportWindow, root: &Path) -> arco_editor::RadialMenuProfile {
     show_settings(app);
     press(app, R::NewPage);
     field(app, F::Title, "常用工具");
@@ -432,10 +432,10 @@ fn run_custom_menu(app: &mut ViewportWindow) {
             .menu_items
             .iter()
             .any(|item| item.item.label == "曲线 Si"
-                && matches!(item.availability, arcade_editor::Availability::Disabled(_)))
+                && matches!(item.availability, arco_editor::Availability::Disabled(_)))
     );
     app.close_marking_menu();
-    app.chart.editor.activate(arcade_editor::Tool::Arc);
+    app.chart.editor.activate(arco_editor::Tool::Arc);
     open_custom(app);
     select_menu(app, "曲线 Si");
     assert_eq!(app.chart.editor.creation_arc_options().2, ArcCurve::Si);
@@ -504,7 +504,7 @@ fn run_custom_menu(app: &mut ViewportWindow) {
             .menu_items
             .iter()
             .any(|item| item.item.label == "自定义采点"
-                && matches!(item.availability, arcade_editor::Availability::Disabled(_)))
+                && matches!(item.availability, arco_editor::Availability::Disabled(_)))
     );
     app.close_marking_menu();
     app.global_menu_tools.pop();
@@ -521,7 +521,7 @@ fn run_custom_menu(app: &mut ViewportWindow) {
             .menu_items
             .iter()
             .any(|item| item.item.label == "自定义采点"
-                && matches!(item.availability, arcade_editor::Availability::Disabled(_)))
+                && matches!(item.availability, arco_editor::Availability::Disabled(_)))
     );
     fs::rename(relocated, script).unwrap();
     app.reload_scripts().unwrap();

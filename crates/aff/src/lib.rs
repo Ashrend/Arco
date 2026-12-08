@@ -10,7 +10,7 @@ mod vocabulary;
 
 use std::fmt;
 
-use arcade_chart::Chart;
+use arco_chart::Chart;
 
 pub use decode::decode;
 pub use encode::encode;

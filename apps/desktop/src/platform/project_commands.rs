@@ -19,7 +19,10 @@ impl ViewportWindow {
                 if value.is_empty() {
                     return Err(invalid("请输入工程目录或 AFF 路径"));
                 }
-                let chart = super::ChartView::open(Some(PathBuf::from(value)))?;
+                let chart = super::ChartView::open(
+                    Some(PathBuf::from(value)),
+                    self.preferences.arcade_compat_mode,
+                )?;
                 self.install_chart(chart);
                 Ok("已打开".into())
             }
@@ -47,7 +50,7 @@ impl ViewportWindow {
                 if value == "open" {
                     open_path(&path)?;
                 }
-                Ok(format!("检查完成 · {count} 个问题 · Arcade/ChartFault.txt"))
+                Ok(format!("检查完成 · {count} 个问题 · {}", path.display()))
             }
             "title" | "artist" | "rating" | "bpm" | "offset" => self.edit_project(name, value),
             "recover" => {
@@ -77,9 +80,9 @@ impl ViewportWindow {
             }
             "lua" | "lua-preview" => {
                 let mode = if name == "lua-preview" {
-                    arcade_script::ExecutionMode::Preview
+                    arco_script::ExecutionMode::Preview
                 } else {
-                    arcade_script::ExecutionMode::Commit
+                    arco_script::ExecutionMode::Commit
                 };
                 let (target, tail) = split(value);
                 if target.is_empty() {
@@ -91,13 +94,10 @@ impl ViewportWindow {
                     .into_iter()
                     .find(|t| t.id.as_str() == target || t.name == target)
                     .ok_or_else(|| invalid("未找到指定的 Lua 脚本工具"))?;
-                let mut args = arcade_editor::CommandArgs::new();
+                let mut args = arco_editor::CommandArgs::new();
                 for token in tail.split_whitespace() {
                     if let Some((k, v)) = token.split_once('=') {
-                        args.insert(
-                            k.to_owned(),
-                            arcade_editor::ParamValue::String(v.to_owned()),
-                        );
+                        args.insert(k.to_owned(), arco_editor::ParamValue::String(v.to_owned()));
                     }
                 }
                 self.run_lua_tool(&tool.id, &args, mode)?;
@@ -112,7 +112,7 @@ impl ViewportWindow {
                         self.agent_mode.as_str()
                     ));
                 }
-                let next: arcade_protocol::AgentPermissionMode =
+                let next: arco_protocol::AgentPermissionMode =
                     value.parse().map_err(|err: String| invalid(&err))?;
                 self.agent_mode = next;
                 self.preferences.agent_permission_mode = next.as_str().into();
@@ -172,6 +172,7 @@ impl ViewportWindow {
             | "fps"
             | "velocity"
             | "undo"
+            | "arcade-compat"
             | "sync"
             | "auto"
             | "audio-api"
@@ -280,6 +281,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         }
         "velocity" => settings.velocity = parse::<u32>(value)?.clamp(30, 195),
         "undo" => settings.undo_buffer_size = parse(value)?,
+        "arcade-compat" => settings.arcade_compat_mode = toggle(value)?,
         "sync" => settings.playback_sync = toggle(value)?,
         "force-audio-sync" => settings.force_audio_sync = toggle(value)?,
         "auto-audio-latency" => settings.auto_audio_latency = toggle(value)?,

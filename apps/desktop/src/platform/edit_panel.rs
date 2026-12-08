@@ -1,5 +1,5 @@
-use arcade_chart::{ArcCurve, ChartTimeMs, GroundLane};
-use arcade_editor::{EditError, Property, PropertyField};
+use arco_chart::{ArcCurve, ChartTimeMs, GroundLane};
+use arco_editor::{EditError, Property, PropertyField};
 
 use super::chart_view::ChartView;
 

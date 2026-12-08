@@ -15,23 +15,23 @@ case "$target" in
   *) echo "Run the Linux packager with a Linux Rust toolchain (got $target)." >&2; exit 1 ;;
 esac
 
-cargo build --locked --release --package arcade-go
+cargo build --locked --release --package arco
 
 version="$(git describe --tags --always --dirty 2>/dev/null || echo 0.1.0)"
 dist="dist"
-app="$dist/Arcade-Go"
-data="$app/Arcade-Go_Data"
+app="$dist/Arco"
+data="$app/Arco_Data"
 
 rm -rf "$app"
 mkdir -p "$data" "$app/Background" "$app/Skin" "$app/Tool"
 
 # Without an explicit --target the host build lands in target/release, so check both.
 binary=""
-for candidate in "target/$target/release/arcade-go" "target/release/arcade-go"; do
+for candidate in "target/$target/release/arco" "target/release/arco"; do
   if [ -f "$candidate" ]; then binary="$candidate"; break; fi
 done
 [ -n "$binary" ] || { echo "release binary not found under target/" >&2; exit 1; }
-cp "$binary" "$app/Arcade-Go"
+cp "$binary" "$app/Arco"
 cp LICENSE "$data/LICENSE.txt"
 
 # Same notice set as the Windows packager, so both archives carry identical attribution.
@@ -44,12 +44,12 @@ add_notice() {
 add_notice 'Noto Sans CJK · Copyright 2014–2021 Adobe' assets/fonts/OFL-NotoSansCJK.txt
 for file in README.md LICENSE LICENSE.texture Fonts/OFL-Exo.txt Fonts/OFL-NotoSans.txt \
             Icon/LICENSE-MDI.txt Icon/LICENSE-Apache-2.0.txt; do
-  add_notice "Skin/$file" "assets/skins/Arcade-Go/$file"
+  add_notice "Skin/$file" "assets/skins/Arco/$file"
 done
 
 # Runtime dependency licences, resolved the same way windows.ps1 does.
 metadata="$(cargo metadata --locked --format-version 1 --filter-platform "$target")"
-deps="$(cargo tree --locked --package arcade-go --target "$target" --edges normal --prefix none --format '{p}')"
+deps="$(cargo tree --locked --package arco --target "$target" --edges normal --prefix none --format '{p}')"
 printf '%s' "$metadata" | python3 -c '
 import json, sys
 meta = json.load(sys.stdin)
@@ -68,10 +68,10 @@ print("\n\n".join(out))
 ' "$deps" >> "$notices"
 
 # Archive only the shipped files, so an unpacked copy with user skins stays out of the zip.
-archive="$dist/Arcade-Go-linux-$arch.zip"
+archive="$dist/Arco-linux-$arch.zip"
 rm -f "$archive"
-(cd "$dist" && zip -q -r -X "Arcade-Go-linux-$arch.zip" Arcade-Go)
+(cd "$dist" && zip -q -X "Arco-linux-$arch.zip" Arco/Arco Arco/Arco_Data/LICENSE.txt Arco/Arco_Data/ThirdPartyNotices.txt Arco/Background/ Arco/Skin/ Arco/Tool/)
 
-echo "$app/Arcade-Go"
+echo "$app/Arco"
 echo "$archive"
 unzip -l "$archive" | tail -3

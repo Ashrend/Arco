@@ -1,5 +1,5 @@
 [package]
-name = "arcade-protocol"
+name = "arco-protocol"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -7,12 +7,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-arcade-aff = { path = "../aff" }
-arcade-chart = { path = "../chart", features = ["serde"] }
-arcade-editor = { path = "../editor", features = ["serde"] }
-arcade-playback = { path = "../playback" }
-arcade-presentation = { path = "../presentation" }
-arcade-script = { path = "../script" }
+arco-aff = { path = "../aff" }
+arco-chart = { path = "../chart", features = ["serde"] }
+arco-editor = { path = "../editor", features = ["serde"] }
+arco-playback = { path = "../playback" }
+arco-presentation = { path = "../presentation" }
+arco-script = { path = "../script" }
 base64 = "0.22"
 png = "0.18.1"
 serde = { version = "1", features = ["derive"] }

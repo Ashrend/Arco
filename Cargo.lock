@@ -128,43 +128,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "arcade-aff"
-version = "0.1.0"
-dependencies = [
- "arcade-chart",
-]
-
-[[package]]
-name = "arcade-chart"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "arcade-editor"
-version = "0.1.0"
-dependencies = [
- "arcade-chart",
- "arcade-playback",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "arcade-go"
+name = "arco"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "arboard",
- "arcade-aff",
- "arcade-chart",
- "arcade-editor",
- "arcade-playback",
- "arcade-presentation",
- "arcade-protocol",
- "arcade-script",
+ "arco-aff",
+ "arco-chart",
+ "arco-editor",
+ "arco-playback",
+ "arco-presentation",
+ "arco-protocol",
+ "arco-script",
  "base64",
  "bytemuck",
  "chrono",
@@ -197,33 +172,58 @@ dependencies = [
 ]
 
 [[package]]
-name = "arcade-playback"
+name = "arco-aff"
 version = "0.1.0"
 dependencies = [
- "arcade-chart",
+ "arco-chart",
 ]
 
 [[package]]
-name = "arcade-presentation"
+name = "arco-chart"
 version = "0.1.0"
 dependencies = [
- "arcade-aff",
- "arcade-chart",
- "arcade-editor",
- "arcade-playback",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "arco-editor"
+version = "0.1.0"
+dependencies = [
+ "arco-chart",
+ "arco-playback",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "arco-playback"
+version = "0.1.0"
+dependencies = [
+ "arco-chart",
+]
+
+[[package]]
+name = "arco-presentation"
+version = "0.1.0"
+dependencies = [
+ "arco-aff",
+ "arco-chart",
+ "arco-editor",
+ "arco-playback",
  "rustc-hash 2.1.3",
 ]
 
 [[package]]
-name = "arcade-protocol"
+name = "arco-protocol"
 version = "0.1.0"
 dependencies = [
- "arcade-aff",
- "arcade-chart",
- "arcade-editor",
- "arcade-playback",
- "arcade-presentation",
- "arcade-script",
+ "arco-aff",
+ "arco-chart",
+ "arco-editor",
+ "arco-playback",
+ "arco-presentation",
+ "arco-script",
  "base64",
  "png",
  "serde",
@@ -231,13 +231,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "arcade-script"
+name = "arco-script"
 version = "0.1.0"
 dependencies = [
- "arcade-aff",
- "arcade-chart",
- "arcade-editor",
- "arcade-playback",
+ "arco-aff",
+ "arco-chart",
+ "arco-editor",
+ "arco-playback",
  "mlua",
 ]
 

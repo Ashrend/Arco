@@ -1,5 +1,5 @@
-use arcade_editor::NoteAction;
-use arcade_presentation::ui::{Action, Panel};
+use arco_editor::NoteAction;
+use arco_presentation::ui::{Action, Panel};
 use winit::keyboard::KeyCode;
 
 use super::ViewportWindow;
@@ -50,8 +50,8 @@ impl ViewportWindow {
                 KeyCode::F6 => self.invoke_ui_action(Action::Camera),
                 KeyCode::F7 => {
                     let next = match self.playfield.side {
-                        arcade_presentation::playfield::SkinSide::Light => 1,
-                        arcade_presentation::playfield::SkinSide::Conflict => 0,
+                        arco_presentation::playfield::SkinSide::Light => 1,
+                        arco_presentation::playfield::SkinSide::Conflict => 0,
                     };
                     self.invoke_ui_action(Action::SkinSide(next));
                 }

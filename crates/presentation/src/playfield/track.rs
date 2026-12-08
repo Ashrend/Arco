@@ -1,5 +1,5 @@
-use arcade_chart::GroundLane;
-use arcade_playback::RedlineCue;
+use arco_chart::GroundLane;
+use arco_playback::RedlineCue;
 
 use super::{
     CameraRig, GuideAxis, SkinSide, Texture, Vertex, Viewport,
@@ -95,7 +95,7 @@ pub(super) fn lane_at(x: f64) -> u8 {
 }
 
 pub(super) fn lane_center(lane: GroundLane) -> f32 {
-    arcade_playback::ground_anchor(lane)[0]
+    arco_playback::ground_anchor(lane)[0]
 }
 
 pub(super) fn draw(

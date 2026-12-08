@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io, path::Path, sync::Arc};
 
-use arcade_presentation::ui::{Font, Frame, Paint, Sprite, Thumbnail};
+use arco_presentation::ui::{Font, Frame, Paint, Sprite, Thumbnail};
 use fontdue::{FontSettings, Metrics};
 use image::{RgbaImage, imageops::FilterType};
 use wgpu as gpu;
@@ -127,7 +127,7 @@ pub struct Atlas {
     fonts: Vec<Option<fontdue::Font>>,
     combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
-    locale: arcade_presentation::ui::FontLocale,
+    locale: arco_presentation::ui::FontLocale,
     small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; THUMBNAIL_SLOTS],
     thumbnail_job: Option<ImageJob<PreparedThumbnail>>,
@@ -346,7 +346,7 @@ impl Atlas {
         let available = COMMAND_SIZES.into_iter().position(|s| s as f32 >= size);
         Some(available.map_or(self.images[sprite as usize], |i| tiles[i]))
     }
-    pub fn begin_frame(&mut self, locale: arcade_presentation::ui::FontLocale) {
+    pub fn begin_frame(&mut self, locale: arco_presentation::ui::FontLocale) {
         if self.locale != locale || self.glyphs.full {
             self.locale = locale;
             self.glyphs.reset();
@@ -1086,7 +1086,7 @@ fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
 
 macro_rules! assets {
     ($file:literal) => {
-        include_bytes!(concat!("../../../../../assets/skins/Arcade-Go/", $file))
+        include_bytes!(concat!("../../../../../assets/skins/Arco/", $file))
     };
 }
 use assets;

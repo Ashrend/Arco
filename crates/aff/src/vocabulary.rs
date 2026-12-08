@@ -1,4 +1,4 @@
-use arcade_chart::{ArcCurve, ArcLineType, CameraEase};
+use arco_chart::{ArcCurve, ArcLineType, CameraEase};
 
 pub(crate) const ARC_CURVES: &[(&str, ArcCurve)] = &[
     ("b", ArcCurve::B),

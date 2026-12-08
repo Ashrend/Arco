@@ -1,4 +1,4 @@
-use arcade_chart::{EventId, EventKind, Timing, TimingGroupAttributes, TimingGroupId};
+use arco_chart::{EventId, EventKind, Timing, TimingGroupAttributes, TimingGroupId};
 
 use super::{EditError, Editor, Transaction, batch::valid_time};
 

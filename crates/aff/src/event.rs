@@ -1,4 +1,4 @@
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ArcSpec, Camera, CameraEase, ChartTimeMs, EventKind, Flick, GroundLane,
     Hold, SceneAction, SceneControl, SceneParameter, Tap, Timing, TimingGroupAttributes,
 };

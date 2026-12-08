@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, Chart, ChartTimeMs, EventId, EventKind, GroundLane, Timing, TimingGroupAttributes,
     TimingGroupId,
 };
-use arcade_editor::DraftPreview;
-use arcade_playback::Timeline;
-use arcade_presentation::playfield::{CameraMode, Playfield, Preview, Viewport};
+use arco_editor::DraftPreview;
+use arco_playback::Timeline;
+use arco_presentation::playfield::{CameraMode, Playfield, Preview, Viewport};
 use serde::{Deserialize, Serialize};
 
 /// Concise Arcaea spatial reference served as MCP resource `arcade://guide/spatial`.
-pub const ARCAEA_SPATIAL_GUIDE: &str = r#"# Arcaea Spatial & AFF Reference (Arcade-Go)
+pub const ARCAEA_SPATIAL_GUIDE: &str = r#"# Arcaea Spatial & AFF Reference (Arco)
 
 ## 1. Unified Coordinate System (Arc Coordinates)
 - **Horizontal X (`arc_x`)**:
@@ -118,7 +118,7 @@ pub struct SpatialTrajectoryReport {
 /// Representative Arcaea player note-speed presets used by default for multi-speed occlusion sweeps.
 pub const DEFAULT_OCCLUSION_SPEEDS: [f32; 3] = [3.5, 4.5, 5.5];
 
-/// Playfield aspect ratio profile matching Arcade-Go's wide (16:9) vs tablet (4:3) camera switch.
+/// Playfield aspect ratio profile matching Arco's wide (16:9) vs tablet (4:3) camera switch.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub enum OcclusionAspect {
     #[default]
@@ -343,7 +343,7 @@ pub fn spatial_slice(
     let mut objects = Vec::new();
 
     let mut visit_events = |group: Option<TimingGroupId>,
-                            events: &[arcade_chart::Event],
+                            events: &[arco_chart::Event],
                             attrs: Option<&TimingGroupAttributes>| {
         let no_input = attrs.is_some_and(TimingGroupAttributes::no_input);
         let scroll = timeline.scroll(group);
@@ -505,7 +505,7 @@ pub fn spatial_trajectory(
     let mut trajectories = Vec::new();
 
     let mut visit = |group: Option<TimingGroupId>,
-                     events: &[arcade_chart::Event],
+                     events: &[arco_chart::Event],
                      attrs: Option<&TimingGroupAttributes>| {
         let no_input = attrs.is_some_and(TimingGroupAttributes::no_input);
         let scroll = timeline.scroll(group);
@@ -578,7 +578,7 @@ struct NoteMeta {
 
 fn collect_note_meta(chart: &Chart) -> HashMap<EventId, NoteMeta> {
     let mut map = HashMap::new();
-    let mut visit = |events: &[arcade_chart::Event], attrs: Option<&TimingGroupAttributes>| {
+    let mut visit = |events: &[arco_chart::Event], attrs: Option<&TimingGroupAttributes>| {
         let no_input = attrs.is_some_and(TimingGroupAttributes::no_input);
         for event in events {
             match &event.kind {

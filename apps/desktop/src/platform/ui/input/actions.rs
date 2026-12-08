@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use arcade_chart::Timing;
-use arcade_editor::{
+use arco_chart::Timing;
+use arco_editor::{
     Availability, CommandExecContext, CommandInvocation, NoteAction, Property, PropertyField,
 };
-use arcade_presentation::ui::{Action, Panel};
+use arco_presentation::ui::{Action, Panel};
 
 use super::{ViewportWindow, is_dropdown};
 use crate::{
@@ -46,7 +46,7 @@ impl ViewportWindow {
         };
         match result {
             Ok(()) => self.chart.refresh_timeline(),
-            Err(error) if error.is::<arcade_aff::DecodeError>() => {
+            Err(error) if error.is::<arco_aff::DecodeError>() => {
                 self.show_load_error(error.as_ref())
             }
             Err(error)
@@ -75,7 +75,7 @@ impl ViewportWindow {
                 self.show_ui_panel(page.panel());
                 self.ui.panel_opened = None;
                 self.ui.settings_page = page;
-                if page == arcade_presentation::ui::SettingsPage::RadialMenu {
+                if page == arco_presentation::ui::SettingsPage::RadialMenu {
                     self.open_radial_settings();
                 }
             }
@@ -212,7 +212,7 @@ impl ViewportWindow {
             Action::IdleCreation => {
                 self.chart
                     .editor
-                    .select_creation_tool(arcade_editor::Tool::Select);
+                    .select_creation_tool(arco_editor::Tool::Select);
             }
             Action::ToggleCreation => self.chart.editor.toggle_creation(),
             Action::ToggleArcLine => self.chart.editor.toggle_arc_line(),
@@ -308,6 +308,13 @@ impl ViewportWindow {
             } else {
                 "sync on"
             })?,
+            Action::ToggleArcadeCompat => {
+                self.run_ui_command(if self.preferences.arcade_compat_mode {
+                    "arcade-compat off"
+                } else {
+                    "arcade-compat on"
+                })?
+            }
             Action::ToggleForceAudioSync => {
                 self.run_ui_command(if self.preferences.force_audio_sync {
                     "force-audio-sync off"
@@ -570,7 +577,7 @@ impl ViewportWindow {
             .file_dialog("选择 Arcaea 自制谱工程文件夹")
             .pick_folder()
         {
-            let chart = ChartView::open(Some(path))?;
+            let chart = ChartView::open(Some(path), self.preferences.arcade_compat_mode)?;
             self.queue_ui_chart(chart);
             self.announce("已打开工程目录".into());
         }
@@ -627,7 +634,7 @@ impl ViewportWindow {
             self.run_lua_tool(
                 &invocation.id,
                 &invocation.args,
-                arcade_script::ExecutionMode::Commit,
+                arco_script::ExecutionMode::Commit,
             )?;
             return Ok(());
         }

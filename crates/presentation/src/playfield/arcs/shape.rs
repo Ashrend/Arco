@@ -1,5 +1,5 @@
-use arcade_chart::{ArcSpec, ChartTimeMs};
-use arcade_playback::{ArcScroll, NativeArcSampling, ScrollMap};
+use arco_chart::{ArcSpec, ChartTimeMs};
+use arco_playback::{ArcScroll, NativeArcSampling, ScrollMap};
 
 use super::world;
 
@@ -278,8 +278,8 @@ fn elapsed(later: ChartTimeMs, earlier: ChartTimeMs) -> i128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcade_chart::{ArcCurve, ArcLineType, Chart};
-    use arcade_playback::Timeline;
+    use arco_chart::{ArcCurve, ArcLineType, Chart};
+    use arco_playback::Timeline;
 
     fn native<'a>(spec: &'a ArcSpec, scroll: &'a ScrollMap) -> Shape<'a> {
         let now = ChartTimeMs(0);

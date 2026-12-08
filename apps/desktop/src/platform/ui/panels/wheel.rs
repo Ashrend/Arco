@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use arcade_presentation::ui::{Action, Color, Font, Frame, Rect, Sector};
+use arco_presentation::ui::{Action, Color, Font, Frame, Rect, Sector};
 
 use crate::platform::radial_menu::MenuItem;
 

@@ -37,7 +37,7 @@ impl Default for ObsSettings {
 
 impl ObsSettings {
     pub fn load(path: &Path) -> ProjectResult<Self> {
-        match fs::read(path) {
+        match fs::read(super::settings::config_read_path(path)) {
             Ok(bytes) => Ok(serde_json::from_slice(
                 bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
             )?),

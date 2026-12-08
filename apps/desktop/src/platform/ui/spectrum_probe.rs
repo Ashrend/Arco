@@ -4,9 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::ChartTimeMs;
-use arcade_playback::{Timeline, spectrum::Spectrum};
-use arcade_presentation::{
+use arco_chart::ChartTimeMs;
+use arco_playback::{Timeline, spectrum::Spectrum};
+use arco_presentation::{
     playfield::{PlayfieldFrame, SkinSide, Texture},
     ui::{Action, Frame, Paint, SettingsPage},
 };
@@ -95,7 +95,7 @@ impl ApplicationHandler for Probe {
             .chart()
             .events()
             .iter()
-            .find(|event| matches!(event.kind, arcade_chart::EventKind::Tap(_)))
+            .find(|event| matches!(event.kind, arco_chart::EventKind::Tap(_)))
             .unwrap()
             .id;
         app.chart.editor.set_selection([note]);

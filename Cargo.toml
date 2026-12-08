@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/Ashrend/Arcade-Go"
+repository = "https://github.com/Ashrend/Arco"
 
 [profile.release]
 lto = "thin"

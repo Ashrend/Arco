@@ -3,11 +3,11 @@ use crate::{
     platform::ui::input::volume_text,
     project::{Appearance, SpectrumFrequency, SpectrumPreferences},
 };
-use arcade_presentation::ui::{
+use arco_presentation::ui::{
     Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
     dialog_rect, tokens,
 };
-use arcade_protocol::AgentPermissionMode;
+use arco_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
 const FPS_LABELS: [&str; 6] = ["自动确定", "30", "60", "90", "120", "144"];
 
@@ -232,6 +232,19 @@ impl ViewportWindow {
                     TextField::GlobalOffset,
                     self.preferences.global_audio_offset.to_string(),
                 );
+                let card = setting_card(
+                    frame,
+                    body,
+                    3,
+                    "Arcade 兼容模式",
+                    "开启：新建与保存使用 Arcade；关闭：使用 project.arco",
+                );
+                toggle(
+                    frame,
+                    card,
+                    Action::ToggleArcadeCompat,
+                    self.preferences.arcade_compat_mode,
+                );
             }
             SettingsPage::Volume => self.audio_settings(frame, layout, body),
             SettingsPage::Spectrum => self.spectrum_settings(frame, body),
@@ -378,7 +391,7 @@ impl ViewportWindow {
                     frame,
                     body,
                     0,
-                    "Arcade-Go",
+                    "Arco",
                     concat!(
                         "版本 ",
                         env!("CARGO_PKG_VERSION"),

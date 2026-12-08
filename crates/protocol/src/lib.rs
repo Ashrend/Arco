@@ -8,11 +8,11 @@ pub mod spatial;
 
 use std::path::{Path, PathBuf};
 
-use arcade_chart::{Chart, ChartTimeMs};
-use arcade_editor::{CommandRegistry, Editor};
-use arcade_playback::Timeline;
-use arcade_presentation::playfield::CameraMode;
-use arcade_script::ScriptHost;
+use arco_chart::{Chart, ChartTimeMs};
+use arco_editor::{CommandRegistry, Editor};
+use arco_playback::Timeline;
+use arco_presentation::playfield::CameraMode;
+use arco_script::ScriptHost;
 
 pub use audio::{AudioInfo, AudioProvider, ClipRequest, PcmClip, encode_wav};
 pub use mcp::{MCP_PROTOCOL_VERSION, McpRouter, McpVersion, ProtocolContext, run_stdio_loop};
@@ -32,7 +32,7 @@ pub use spatial::{
     spatial_trajectory, speed_to_setting,
 };
 
-/// Standalone headless session backing `arcade-go --mcp` stdio mode and automated tests.
+/// Standalone headless session backing `arco --mcp` stdio mode and automated tests.
 pub struct HeadlessSession {
     pub editor: Editor,
     pub timeline: Timeline,
@@ -72,7 +72,7 @@ impl HeadlessSession {
 
     pub fn open_aff(path: &Path, permission: AgentPermissionMode) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("读取谱面失败: {e}"))?;
-        let decoded = arcade_aff::decode(&bytes).map_err(|e| format!("解析 AFF 失败: {e}"))?;
+        let decoded = arco_aff::decode(&bytes).map_err(|e| format!("解析 AFF 失败: {e}"))?;
         let mut session = Self::new(decoded.chart, permission)?;
         session.document_path = Some(path.to_path_buf());
         Ok(session)

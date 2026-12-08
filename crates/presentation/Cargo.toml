@@ -1,5 +1,5 @@
 [package]
-name = "arcade-presentation"
+name = "arco-presentation"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -7,10 +7,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-arcade-chart = { path = "../chart" }
-arcade-editor = { path = "../editor" }
-arcade-playback = { path = "../playback" }
+arco-chart = { path = "../chart" }
+arco-editor = { path = "../editor" }
+arco-playback = { path = "../playback" }
 rustc-hash = "2.1"
 
 [dev-dependencies]
-arcade-aff = { path = "../aff" }
+arco-aff = { path = "../aff" }

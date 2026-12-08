@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, error::Error, time::Instant};
 
-use arcade_aff::{DecodeError, Diagnostic, DiagnosticKind};
-use arcade_presentation::ui::{Action, Align, Font, Frame, Layout, Rect};
+use arco_aff::{DecodeError, Diagnostic, DiagnosticKind};
+use arco_presentation::ui::{Action, Align, Font, Frame, Layout, Rect};
 
 use super::{
     ViewportWindow,
@@ -73,7 +73,7 @@ impl Message {
                 "Noto Sans CJK Regular 2.004\n© 2014–2021 Adobe.\n",
                 include_str!("../../../../../assets/fonts/OFL-NotoSansCJK.txt"),
                 "\n",
-                include_str!("../../../../../assets/skins/Arcade-Go/Fonts/OFL-NotoSans.txt")
+                include_str!("../../../../../assets/skins/Arco/Fonts/OFL-NotoSans.txt")
             ),
         )
     }
@@ -138,7 +138,7 @@ impl ViewportWindow {
         if !warnings.is_empty() {
             self.messages.push_back(Message::diagnostics(
                 "谱面解析出现问题",
-                "Arcade-Go 导入谱面时发现以下问题：",
+                "Arco 导入谱面时发现以下问题：",
                 &warnings,
             ));
             self.window.request_redraw();

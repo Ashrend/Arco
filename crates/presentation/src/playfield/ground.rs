@@ -1,6 +1,6 @@
-use arcade_chart::{ChartTimeMs, Event, EventKind, TimingGroupAttributes};
-use arcade_playback::flick_world as flick_center;
-use arcade_playback::{BeatLine, IndexedGround, SceneFrame, ScrollMap};
+use arco_chart::{ChartTimeMs, Event, EventKind, TimingGroupAttributes};
+use arco_playback::flick_world as flick_center;
+use arco_playback::{BeatLine, IndexedGround, SceneFrame, ScrollMap};
 
 use super::{
     CameraMode, CameraRig, GuideAxis, NoteHit, NoteQuad, Preview, SkinSide, Texture, Vertex,
@@ -384,11 +384,10 @@ mod tests {
     #[test]
     fn hold_clipped_to_judgment_is_visible_with_both_endpoints_outside_the_offset_window() {
         use crate::playfield::{Playfield, Viewport};
-        use arcade_playback::Timeline;
-        let chart =
-            arcade_aff::decode(b"-\ntiming(0,10000,4);timing(1000,-10000,4);hold(0,2000,1);")
-                .unwrap()
-                .chart;
+        use arco_playback::Timeline;
+        let chart = arco_aff::decode(b"-\ntiming(0,10000,4);timing(1000,-10000,4);hold(0,2000,1);")
+            .unwrap()
+            .chart;
         let timeline = Timeline::for_aff(&chart);
         let mut playfield = Playfield::default();
         let viewport = Viewport::new([0, 0], [1280, 720]).unwrap();

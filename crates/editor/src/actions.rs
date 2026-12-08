@@ -1,5 +1,5 @@
 use super::{EditError, Editor, TransferMode};
-use arcade_playback::Timeline;
+use arco_playback::Timeline;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoteAction {

@@ -1,4 +1,4 @@
-use arcade_chart::{ArcLineType, Chart, ChartTimeMs, EventKind};
+use arco_chart::{ArcLineType, Chart, ChartTimeMs, EventKind};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -1,6 +1,6 @@
 use super::super::{AudioFile, ProjectResult, SkinSounds};
 use super::{AnalyzedAudio, resample, stretch::Stretch};
-use arcade_playback::{HitSound, OutputTiming, PlaybackRate, SoundCue};
+use arco_playback::{HitSound, OutputTiming, PlaybackRate, SoundCue};
 use rodio::{Decoder, Source};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -30,8 +30,8 @@ pub(super) struct Mix {
     pub effect: f32,
 }
 
-const TAP: &[u8] = include_bytes!("../../../../../assets/skins/Arcade-Go/Sound/Tap.wav");
-const ARC: &[u8] = include_bytes!("../../../../../assets/skins/Arcade-Go/Sound/Arc.wav");
+const TAP: &[u8] = include_bytes!("../../../../../assets/skins/Arco/Sound/Tap.wav");
+const ARC: &[u8] = include_bytes!("../../../../../assets/skins/Arco/Sound/Arc.wav");
 
 type Clip = Arc<[f32]>;
 type ClipKey = (u32, u16, HitSound);

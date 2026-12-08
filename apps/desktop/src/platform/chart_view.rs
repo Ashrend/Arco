@@ -11,20 +11,20 @@ use crate::project::{
     Document, ExternalWatch, PlaybackRequest, Preferences, PreviewAudio, SkinSounds, SnapshotKind,
     WatchUpdate,
 };
-use arcade_aff::{DecodedChart, SortMode};
-use arcade_chart::{Chart, ChartTimeMs};
-use arcade_editor::{EditError, Editor, NoteAction, Pointer, SelectionModifiers};
-use arcade_playback::{Step, Timeline, Transport};
-use arcade_presentation::playfield::Preview;
+use arco_aff::{DecodedChart, SortMode};
+use arco_chart::{Chart, ChartTimeMs};
+use arco_editor::{EditError, Editor, NoteAction, Pointer, SelectionModifiers};
+use arco_playback::{Step, Timeline, Transport};
+use arco_presentation::playfield::Preview;
 
 const SCRUB_AUDIO_INTERVAL: Duration = Duration::from_millis(40);
 
 pub(super) struct ChartView {
     pub editor: Editor,
-    pub(super) import_warnings: Vec<arcade_aff::Diagnostic>,
+    pub(super) import_warnings: Vec<arco_aff::Diagnostic>,
     timeline: Timeline,
     staging_timeline: Option<(u64, u32, Timeline)>,
-    score_cache: Cell<Option<(ChartTimeMs, arcade_playback::Score)>>,
+    score_cache: Cell<Option<(ChartTimeMs, arco_playback::Score)>>,
     transport: Transport,
     pub(super) document: Option<Document>,
     pub show_grid: bool,
@@ -51,14 +51,14 @@ pub(super) struct ChartView {
 }
 
 impl ChartView {
-    pub fn open(path: Option<PathBuf>) -> Result<Self, Box<dyn Error>> {
+    pub fn open(path: Option<PathBuf>, compat: bool) -> Result<Self, Box<dyn Error>> {
         match path {
             Some(path) => {
-                let (document, decoded) = Document::open(&path)?;
+                let (document, decoded) = Document::open_mode(&path, compat)?;
                 Ok(Self::from_open(Some(document), decoded))
             }
             None => {
-                let decoded = arcade_aff::decode(b"AudioOffset:0\n-\ntiming(0,100.00,4.00);\n")?;
+                let decoded = arco_aff::decode(b"AudioOffset:0\n-\ntiming(0,100.00,4.00);\n")?;
                 Ok(Self::from_open(None, decoded))
             }
         }
@@ -277,6 +277,9 @@ impl ChartView {
             self.advance(Instant::now());
         }
         self.preferences = preferences.clone();
+        if let Some(project) = self.document.as_mut().and_then(|doc| doc.project.as_mut()) {
+            project.arcade_compat_mode = preferences.arcade_compat_mode;
+        }
         self.audio
             .configure(&preferences.audio_output, preferences.auto_audio_latency);
         self.audio.set_volumes(
@@ -318,12 +321,12 @@ impl ChartView {
         let (sound, fallback): (_, &'static [u8]) = if opens {
             (
                 self.sounds.shutter_open.as_ref(),
-                include_bytes!("../../../../assets/skins/Arcade-Go/Sound/ShutterOpen.wav"),
+                include_bytes!("../../../../assets/skins/Arco/Sound/ShutterOpen.wav"),
             )
         } else {
             (
                 self.sounds.shutter_close.as_ref(),
-                include_bytes!("../../../../assets/skins/Arcade-Go/Sound/ShutterClose.wav"),
+                include_bytes!("../../../../assets/skins/Arco/Sound/ShutterClose.wav"),
             )
         };
         if let Err(error) = self.audio.interface_sound(sound, fallback) {
@@ -375,7 +378,7 @@ impl ChartView {
         (start, end)
     }
 
-    pub fn score(&self) -> arcade_playback::Score {
+    pub fn score(&self) -> arco_playback::Score {
         if let Some((time, score)) = self.score_cache.get()
             && time == self.time()
         {
@@ -551,7 +554,7 @@ impl ChartView {
         if !self.is_dirty() && !self.is_project() {
             return Ok(());
         }
-        let bytes = arcade_aff::encode(self.editor.chart(), self.sort_mode)?;
+        let bytes = arco_aff::encode(self.editor.chart(), self.sort_mode)?;
         let audio_time = (self.time().0 + self.editor.chart().audio_offset.0)
             .clamp(0, i64::from(i32::MAX)) as i32;
         self.document.as_mut().unwrap().save_bytes(bytes)?;
@@ -796,7 +799,7 @@ impl ChartView {
     }
 
     pub(super) fn source_offset(&self) -> i64 {
-        arcade_playback::spectrum::source_offset(
+        arco_playback::spectrum::source_offset(
             self.editor.chart().audio_offset,
             self.preferences.global_audio_offset,
         )
@@ -870,7 +873,7 @@ impl ChartView {
             self.editor.status()
         };
         format!(
-            "Arcade-Go · {name}{dirty} · {} ms · 组 {group} · {status}",
+            "Arco · {name}{dirty} · {} ms · 组 {group} · {status}",
             self.time().0
         )
     }
@@ -893,15 +896,15 @@ mod tests {
     fn autosave_writes_only_changed_revisions_in_the_background() {
         use std::fs;
 
-        let root = std::env::temp_dir().join(format!("arcade-go-autosave-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("arco-autosave-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         // PCM16 mono WAV with a single silent sample.
         fs::write(root.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
-        let mut view = ChartView::open(Some(root.clone())).unwrap();
+        let mut view = ChartView::open(Some(root.clone()), false).unwrap();
         let first_check = view.last_autosave + Duration::from_secs(30);
         assert_eq!(view.maintain_autosave(first_check), None);
         assert!(view.autosave_job.is_none());
-        let dir = root.join("Arcade/Autosave");
+        let dir = root.join("project.arco/Autosave");
         assert!(!dir.exists());
 
         view.editor.set_audio_offset(12).unwrap();
@@ -940,7 +943,7 @@ mod tests {
     fn grid_notches_reach_the_same_target_with_one_seek() {
         let chart = b"-\ntiming(0,120,4);timing(1000,-240,4);timing(2000,0,4);(3000,2);";
         for notches in [0_i32, 1, 15, -19, 40, -40] {
-            let open = || ChartView::from_open(None, arcade_aff::decode(chart).unwrap());
+            let open = || ChartView::from_open(None, arco_aff::decode(chart).unwrap());
             let mut batch = open();
             let mut repeated = open();
             for view in [&mut batch, &mut repeated] {
@@ -960,7 +963,7 @@ mod tests {
 
     #[test]
     fn scrub_updates_the_transport_then_coalesces_audio_until_due_or_released() {
-        let decoded = arcade_aff::decode(b"-\ntiming(0,120,4);(3000,2);").unwrap();
+        let decoded = arco_aff::decode(b"-\ntiming(0,120,4);(3000,2);").unwrap();
         let mut view = ChartView::from_open(None, decoded);
         view.play(Instant::now());
         view.seek_scrub(1000);
@@ -987,7 +990,7 @@ mod tests {
 
     #[test]
     fn rapid_pause_and_resume_start_a_fresh_judgment_run_at_the_paused_time() {
-        let decoded = arcade_aff::decode(b"-\ntiming(0,120,4);(1000,2);").unwrap();
+        let decoded = arco_aff::decode(b"-\ntiming(0,120,4);(1000,2);").unwrap();
         let mut view = ChartView::from_open(None, decoded);
         view.preferences.auto = true;
         let start = Instant::now();

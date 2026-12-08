@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use arcade_chart::{Chart, ChartTimeMs};
+use arco_chart::{Chart, ChartTimeMs};
 
 use crate::event::{self, ParsedEvent, ParsedEvents};
 use crate::syntax::{self, Document, Visit};

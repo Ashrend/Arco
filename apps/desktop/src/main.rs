@@ -14,7 +14,7 @@ fn main() -> std::process::ExitCode {
         return match platform::run_headless_mcp(&args) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Arcade-Go MCP 启动失败。{error}");
+                eprintln!("Arco MCP 启动失败。{error}");
                 std::process::ExitCode::FAILURE
             }
         };
@@ -22,10 +22,10 @@ fn main() -> std::process::ExitCode {
     match platform::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            let message = format!("Arcade-Go 无法运行。{error}");
+            let message = format!("Arco 无法运行。{error}");
             #[cfg(all(windows, not(debug_assertions)))]
             rfd::MessageDialog::new()
-                .set_title("Arcade-Go 启动或运行出错")
+                .set_title("Arco 启动或运行出错")
                 .set_level(rfd::MessageLevel::Error)
                 .set_description(&message)
                 .show();
@@ -38,6 +38,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn main() -> std::process::ExitCode {
-    eprintln!("Arcade-Go 视口支持 Windows、Linux 和 macOS。");
+    eprintln!("Arco 视口支持 Windows、Linux 和 macOS。");
     std::process::ExitCode::FAILURE
 }

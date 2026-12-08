@@ -1,4 +1,4 @@
-use arcade_chart::ChartTimeMs;
+use arco_chart::ChartTimeMs;
 use std::f32::consts::TAU;
 
 mod magma;

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, ArcNote, Camera, Chart, ChartTimeMs, Event, EventKind, GroundLane, SceneAction,
     SceneParameter,
 };

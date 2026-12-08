@@ -3,7 +3,7 @@ use std::{
     ops::Range,
 };
 
-use arcade_presentation::playfield::{NoteQuadBatch, PlayfieldFrame};
+use arco_presentation::playfield::{NoteQuadBatch, PlayfieldFrame};
 use rustc_hash::FxHasher;
 use wgpu as gpu;
 

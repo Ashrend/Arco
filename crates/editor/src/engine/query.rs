@@ -1,4 +1,4 @@
-use arcade_chart::{
+use arco_chart::{
     ArcLineType, Chart, ChartFault, ChartTimeMs, Event, EventId, EventKind, Timing, TimingGroupId,
     scan_faults,
 };

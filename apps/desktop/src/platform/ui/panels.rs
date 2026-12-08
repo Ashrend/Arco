@@ -1,10 +1,10 @@
-use arcade_chart::TimingGroupId;
-use arcade_editor::{Property, PropertyField, PropertyState, ReselectField};
-use arcade_presentation::ui::{
+use arco_chart::TimingGroupId;
+use arco_editor::{Property, PropertyField, PropertyState, ReselectField};
+use arco_presentation::ui::{
     Action, Align, FluentColumn, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage, Sprite,
     TextField, tokens,
 };
-use arcade_protocol::AgentPermissionMode;
+use arco_protocol::AgentPermissionMode;
 
 use super::ViewportWindow;
 use super::input::timing_text;
@@ -108,10 +108,10 @@ impl ViewportWindow {
                 let value = match editor.property(field) {
                     PropertyState::Unavailable => return None,
                     PropertyState::Mixed => "—".into(),
-                    PropertyState::Uniform(arcade_editor::Property::Group(group)) => {
+                    PropertyState::Uniform(arco_editor::Property::Group(group)) => {
                         self.group_label(group)
                     }
-                    PropertyState::Uniform(arcade_editor::Property::Void(value)) => {
+                    PropertyState::Uniform(arco_editor::Property::Void(value)) => {
                         if value { "虚" } else { "实" }.into()
                     }
                     PropertyState::Uniform(value) => property_value(value, &self.chart),

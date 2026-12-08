@@ -1,6 +1,6 @@
 use std::{cmp::Reverse, ops::Range};
 
-use arcade_playback::{ArcSortKey, StaticTraceData};
+use arco_playback::{ArcSortKey, StaticTraceData};
 
 use super::tap::{self, Appearance, ArcTapInstance, SfxMesh};
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use arcade_chart::ChartTimeMs;
-use arcade_playback::{
+use arco_chart::ChartTimeMs;
+use arco_playback::{
     ScrollMap,
     spectrum::{BINS, Spectrum},
 };
@@ -22,7 +22,7 @@ impl Default for SpectrumStyle {
     fn default() -> Self {
         Self {
             centered: false,
-            floor_db: arcade_playback::spectrum::DEFAULT_FLOOR_DB,
+            floor_db: arco_playback::spectrum::DEFAULT_FLOOR_DB,
             gain_db: 0.,
             opacity: 0.65,
         }
@@ -124,11 +124,11 @@ pub fn spectrum_block(levels: &[[u8; BINS]], block: usize, out: &mut Vec<u8>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcade_playback::{Timeline, spectrum::source_offset};
+    use arco_playback::{Timeline, spectrum::source_offset};
 
     #[test]
     fn texture_rows_align_to_the_scroll_integral_including_stops_reversals_and_seams() {
-        let chart = arcade_aff::decode(b"AudioOffset:100\n-\ntiming(0,100,4);\ntiming(1000,200,4);\ntiming(2000,0,4);\ntiming(10000,-50,4);\n").unwrap().chart;
+        let chart = arco_aff::decode(b"AudioOffset:100\n-\ntiming(0,100,4);\ntiming(1000,200,4);\ntiming(2000,0,4);\ntiming(10000,-50,4);\n").unwrap().chart;
         let scroll_map = Timeline::for_aff(&chart);
         let scroll = scroll_map.scroll(None);
         let mut pcm = vec![0.; 12 * 48_000];

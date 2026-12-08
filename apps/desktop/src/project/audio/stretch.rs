@@ -1,4 +1,4 @@
-use arcade_playback::PlaybackRate;
+use arco_playback::PlaybackRate;
 use std::collections::VecDeque;
 
 /// Streaming waveform-similarity overlap-add. Both channels use the same analysis window

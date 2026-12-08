@@ -3,8 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_chart::{ChartTimeMs, EventId, EventKind};
-use arcade_playback::{IndexedInputHold, IndexedInstantHit, IndexedNormalArc, SceneFrame};
+use arco_chart::{ChartTimeMs, EventId, EventKind};
+use arco_playback::{IndexedInputHold, IndexedInstantHit, IndexedNormalArc, SceneFrame};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
@@ -44,7 +44,7 @@ impl EffectCandidate {
         }
     }
 
-    fn group(&self) -> Option<arcade_chart::TimingGroupId> {
+    fn group(&self) -> Option<arco_chart::TimingGroupId> {
         match self {
             Self::Instant(hit) => hit.group,
             Self::Hold(hold) => hold.group,
@@ -530,11 +530,11 @@ fn sample(index: u32, stream: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcade_playback::Timeline;
+    use arco_playback::Timeline;
 
     #[test]
     fn native_long_effects_share_arc_color_keep_overlapping_holds_and_clear_after_grace() {
-        let chart = arcade_aff::decode(b"-\ntiming(0,120,4);hold(0,1000,1);hold(100,1000,1);arc(0,1000,0,0,s,1,1,0,none,false);arc(100,900,1,1,s,1,1,0,none,false);")
+        let chart = arco_aff::decode(b"-\ntiming(0,120,4);hold(0,1000,1);hold(100,1000,1);arc(0,1000,0,0,s,1,1,0,none,false);arc(100,900,1,1,s,1,1,0,none,false);")
             .unwrap().chart;
         let timeline = Timeline::for_aff(&chart);
         let scene = SceneFrame::default();
@@ -586,7 +586,7 @@ mod tests {
                 assert!(particles.iter().all(|v| v.color[3] == 1.0));
                 assert_eq!(
                     effects.emitters[&Emitter::Arc(0)].anchor[0],
-                    arcade_playback::arc_world([1.0, 1.0], 0.0)[0]
+                    arco_playback::arc_world([1.0, 1.0], 0.0)[0]
                 );
             }
         }
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn arctap_connections_use_the_ground_window_and_auto_snap_uses_the_time_window() {
         use crate::playfield::{Playfield, Viewport};
-        let chart = arcade_aff::decode(
+        let chart = arco_aff::decode(
             b"-\ntiming(0,100,4);(400,2);\
     timinggroup(){timing(0,100000,4);\
     arc(100,600,0.5,0.5,s,0.7,0.7,0,none,true)[arctap(400)];};",

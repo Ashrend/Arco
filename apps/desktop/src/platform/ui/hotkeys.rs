@@ -1,6 +1,6 @@
-use arcade_editor::{NoteAction, ReselectField, SelectionModifiers, Tool};
-use arcade_playback::Step;
-use arcade_presentation::ui::{Action, Align, Frame, Panel, Rect};
+use arco_editor::{NoteAction, ReselectField, SelectionModifiers, Tool};
+use arco_playback::Step;
+use arco_presentation::ui::{Action, Align, Frame, Panel, Rect};
 use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, ModifiersState};
 

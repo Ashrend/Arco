@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ChartTimeMs, EntityLocator, EventId, EventKind, GroundLane, Timing,
     TimingGroupAttributes, TimingGroupId,
 };
-use arcade_playback::Timeline;
+use arco_playback::Timeline;
 
 use crate::{
     ChangeSet, EditOrigin, Editor, EngineError, EngineErrorKind, EventPatch, NoteFilter,

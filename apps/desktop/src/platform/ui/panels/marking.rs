@@ -1,5 +1,5 @@
-use arcade_editor::CommandReadContext;
-use arcade_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
+use arco_editor::CommandReadContext;
+use arco_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
 
 use super::wheel::Wheel;
 use crate::platform::{

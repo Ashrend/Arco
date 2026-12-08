@@ -1,8 +1,8 @@
 use super::{DEPTH_FORMAT, PlayfieldPass, gpu};
 use crate::project::{Preferences, SkinAssets};
-use arcade_chart::ChartTimeMs;
-use arcade_playback::Timeline;
-use arcade_presentation::playfield::{Playfield, Preview, Texture, Viewport};
+use arco_chart::ChartTimeMs;
+use arco_playback::Timeline;
+use arco_presentation::playfield::{Playfield, Preview, Texture, Viewport};
 
 #[test]
 #[ignore = "requires Vulkan and ARCADE_GAMEPLAY_SKIN_TEST pointing at a populated Skin"]
@@ -40,10 +40,10 @@ fn renders_external_gameplay_skin() {
         .create_view(&Default::default());
     let mut pass = PlayfieldPass::new(&device, &queue, format).unwrap();
     let source = "-\ntiming(0,100,4);(650,1);hold(800,1500,3);flick(580,0.9,0.55,1,0);arc(800,1750,0.05,0.8,siso,0.3,0.8,0,none,false);arc(630,1200,0.15,0.4,s,0.3,0.7,0,none,true)[arctap(760)];arc(900,900,0.7,0.7,s,0.8,0.8,0,probe_wav,true)[arctap(900)];";
-    let chart = arcade_aff::decode(source.as_bytes()).unwrap().chart;
+    let chart = arco_aff::decode(source.as_bytes()).unwrap().chart;
     let timeline = Timeline::for_aff(&chart);
     let no_flick = source.replace("flick(580,0.9,0.55,1,0);", "");
-    let no_flick = arcade_aff::decode(no_flick.as_bytes()).unwrap().chart;
+    let no_flick = arco_aff::decode(no_flick.as_bytes()).unwrap().chart;
     let no_flick_timeline = Timeline::for_aff(&no_flick);
     let mut previous = None;
     for (name, side, folder) in [
@@ -246,9 +246,9 @@ fn read_pixels(
 impl super::Graphics {
     pub(crate) fn capture_chrome(
         &mut self,
-        scene: &arcade_presentation::playfield::PlayfieldFrame<'_>,
-        layout: &arcade_presentation::ui::Layout,
-        frame: &arcade_presentation::ui::Frame,
+        scene: &arco_presentation::playfield::PlayfieldFrame<'_>,
+        layout: &arco_presentation::ui::Layout,
+        frame: &arco_presentation::ui::Frame,
     ) -> image::RgbaImage {
         let [width, height] = layout.size;
         let extent = gpu::Extent3d {
@@ -295,7 +295,7 @@ impl super::Graphics {
 #[test]
 #[ignore = "requires a Vulkan adapter"]
 fn editor_chrome_meets_playfield_pixels() {
-    use arcade_presentation::ui::{EditorHud, Frame, Layout, editor_hud, welcome_card};
+    use arco_presentation::ui::{EditorHud, Frame, Layout, editor_hud, welcome_card};
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::VULKAN,
         ..gpu::InstanceDescriptor::new_without_display_handle()
@@ -378,7 +378,7 @@ fn editor_chrome_meets_playfield_pixels() {
         notice: None,
     };
     for size in [[800, 450], [1280, 720], [1600, 900]] {
-        use arcade_presentation::ui::{Action, Panel, TextField};
+        use arco_presentation::ui::{Action, Panel, TextField};
         let layout = Layout::new(size, 0.).unwrap();
         let mut controls = Frame::new(None, None);
         editor_hud(&mut controls, &layout, &state);
@@ -447,7 +447,7 @@ fn editor_chrome_meets_playfield_pixels() {
 #[test]
 #[ignore = "requires Vulkan; optionally set ARCADE_GAMEPLAY_SKIN_TEST and ARCADE_UI_CAPTURE_DIR"]
 fn preview_hud_official_alignment_default_and_external_skin() {
-    use arcade_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
+    use arco_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::VULKAN,
         ..gpu::InstanceDescriptor::new_without_display_handle()
@@ -481,7 +481,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
     let target = color.create_view(&Default::default());
     let mut playfield_pass = PlayfieldPass::new(&device, &queue, format).unwrap();
     let mut ui_pass = super::ui::UiPass::new(&device, &queue, format).unwrap();
-    let chart = arcade_aff::decode(
+    let chart = arco_aff::decode(
         b"-\ntiming(0,175,4);(450,2);(650,1);hold(800,1500,3);arc(800,1750,0.05,0.8,siso,0.3,0.8,0,none,false);arc(630,1200,0.15,0.4,s,0.3,0.7,0,none,true)[arctap(760)];",
     )
     .unwrap()
@@ -661,8 +661,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
     }
 
     // Verify 1487×720 Light mode with a synthetic external skin pack.
-    let synth_dir =
-        std::env::temp_dir().join(format!("arcade-go-synth-skin-{}", std::process::id()));
+    let synth_dir = std::env::temp_dir().join(format!("arco-synth-skin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&synth_dir);
     std::fs::create_dir_all(synth_dir.join("img/1080")).unwrap();
     let write_solid = |rel: &str, w: u32, h: u32, rgba: [u8; 4]| {
@@ -905,7 +904,7 @@ fn performance_adapter(instance: &gpu::Instance) -> Option<gpu::Adapter> {
 #[test]
 #[ignore = "requires Vulkan and ARCADE_PERF_CHART or ARCADE_PERF_MIXED_NOTES"]
 fn chart_perf_and_golden_regression() {
-    use arcade_presentation::playfield::SkinSide;
+    use arco_presentation::playfield::SkinSide;
     use std::env;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1023,11 +1022,11 @@ fn chart_perf_and_golden_regression() {
     );
 
     let start = Instant::now();
-    let decoded = arcade_aff::decode(&bytes);
+    let decoded = arco_aff::decode(&bytes);
     let decode_ms = ms(start.elapsed());
     let chart = decoded.expect("decode performance fixture").chart;
     println!(
-        "arcade_aff::decode={decode_ms:.3} ms events={} timing_groups={}",
+        "arco_aff::decode={decode_ms:.3} ms events={} timing_groups={}",
         chart.event_count(),
         chart.timing_groups().len(),
     );
@@ -1437,7 +1436,7 @@ fn measure_chart_frames(
     (label, _, preview, landmarks): (&str, bool, Preview<'_>, &[i64]),
     step: usize,
 ) {
-    use arcade_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
+    use arco_presentation::ui::{EditorHud, Frame, Layout, editor_hud};
     use std::time::{Duration, Instant};
 
     let size = target.texture().size();
@@ -1732,7 +1731,7 @@ fn measure_chart_frames(
 #[test]
 #[ignore = "requires Vulkan and measures release frame preparation"]
 fn synthetic_300k_trace_gpu_stress() {
-    use arcade_chart::{
+    use arco_chart::{
         ArcCurve, ArcLineType, ArcSpec, Chart, EventKind, Timing, TimingGroupAttributes,
     };
     use std::time::Instant;

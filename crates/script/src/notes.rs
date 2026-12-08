@@ -1,9 +1,9 @@
-use arcade_aff::SortMode;
-use arcade_chart::{
+use arco_aff::SortMode;
+use arco_chart::{
     ArcCurve, ArcLineType, Chart, ChartTimeMs, EventId, EventKind, GroundLane,
     TimingGroupAttributes, TimingGroupId,
 };
-use arcade_editor::{ChartOp, EventPatch, parse_curve};
+use arco_editor::{ChartOp, EventPatch, parse_curve};
 use mlua::{
     IntoLua, Lua, MetaMethod, Result as LuaResult, UserData, UserDataFields, UserDataMethods, Value,
 };
@@ -969,7 +969,7 @@ impl UserData for LuaEventRef {
                     .ok_or_else(|| mlua::Error::RuntimeError("事件已被删除".into()))?;
                 let mut temp = Chart::default();
                 temp.push_event(located.event.kind.clone());
-                let bytes = arcade_aff::encode(&temp, SortMode::Timing)
+                let bytes = arco_aff::encode(&temp, SortMode::Timing)
                     .map_err(|err| mlua::Error::RuntimeError(err.to_string()))?;
                 let text = String::from_utf8_lossy(&bytes);
                 let line = text

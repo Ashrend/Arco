@@ -1,9 +1,9 @@
-use arcade_chart::{Chart, ChartTimeMs, EventKind};
-use arcade_playback::{
+use arco_chart::{Chart, ChartTimeMs, EventKind};
+use arco_playback::{
     PlaybackRate, Step, Timeline,
     spectrum::{BINS, MAX_HZ, MIN_HZ, Spectrum, source_offset, spectrogram_color},
 };
-use arcade_presentation::playfield::SpectrumStyle;
+use arco_presentation::playfield::SpectrumStyle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

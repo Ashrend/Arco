@@ -1,4 +1,4 @@
-use arcade_chart::{ChartTimeMs, EventId};
+use arco_chart::{ChartTimeMs, EventId};
 
 use crate::{CommandId, Pointer};
 

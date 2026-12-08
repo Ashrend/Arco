@@ -1,5 +1,5 @@
 use super::atlas::Glyph;
-use arcade_presentation::ui::Align;
+use arco_presentation::ui::Align;
 
 pub(super) struct FittedText<'a> {
     pub scale: f32,
@@ -259,7 +259,7 @@ pub(super) fn fit_text<'a>(
 #[cfg(test)]
 mod tests {
     use super::{super::text::DesktopFonts, *};
-    use arcade_presentation::ui::FontLocale;
+    use arco_presentation::ui::FontLocale;
     use fontdue::Metrics;
 
     fn raster(fonts: &DesktopFonts, locale: FontLocale, c: char, semibold: bool) -> (char, Glyph) {

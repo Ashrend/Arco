@@ -1,4 +1,4 @@
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ArcSpec, ChartTimeMs, EventId, EventKind, GroundLane, Timing,
     TimingGroupAttributes, TimingGroupId,
 };

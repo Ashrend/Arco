@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use arcade_aff::DecodedChart;
+use arco_aff::DecodedChart;
 pub(crate) use audio::PlaybackRequest;
 pub use audio::{
     AudioApiChoice, AudioStatus, PreviewAudio, audio_api_choices, available_audio_apis,
@@ -27,6 +27,7 @@ pub use metadata::{Difficulty, ProjectMetadata};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
 pub(crate) use recovery::AutosaveJob;
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
+pub(crate) use settings::config_read_path;
 pub use settings::{
     Appearance, AudioOutputSettings, Preferences, SpectrumFrequency, SpectrumPreferences,
     config_directory, parse_resolution,
@@ -48,6 +49,7 @@ pub struct Document {
 
 pub struct Project {
     root: PathBuf,
+    pub arcade_compat_mode: bool,
     pub metadata: ProjectMetadata,
     pub difficulty: Difficulty,
     pub media: ProjectMedia,
@@ -55,15 +57,19 @@ pub struct Project {
 
 impl Document {
     pub fn open(path: &Path) -> ProjectResult<(Self, DecodedChart)> {
+        Self::open_mode(path, false)
+    }
+
+    pub fn open_mode(path: &Path, compat: bool) -> ProjectResult<(Self, DecodedChart)> {
         if path.is_dir() {
             let root = dunce::canonicalize(path)?;
-            let metadata = ProjectMetadata::load(&root)?;
-            Project::open_chart(root, metadata.clone(), metadata.last_difficulty())
+            let metadata = ProjectMetadata::load_mode(&root, compat)?;
+            Project::open_chart(root, metadata.clone(), metadata.last_difficulty(), compat)
         } else {
             let path = dunce::canonicalize(path)?;
             let original_stamp = recovery::DiskStamp::read(&path).ok();
             let original = read_chart(&path)?;
-            let decoded = arcade_aff::decode(&original)?;
+            let decoded = arco_aff::decode(&original)?;
             Ok((
                 Self {
                     path,
@@ -85,13 +91,35 @@ impl Document {
             .project
             .as_ref()
             .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
-        Project::open_chart(project.root.clone(), project.metadata.clone(), difficulty)
+        Project::open_chart(
+            project.root.clone(),
+            project.metadata.clone(),
+            difficulty,
+            project.arcade_compat_mode,
+        )
     }
 }
 
 impl Project {
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.root.join(if self.arcade_compat_mode {
+            "Arcade"
+        } else {
+            "project.arco"
+        })
+    }
+
+    pub fn read_data_path(&self, name: &str) -> PathBuf {
+        let native = self.root.join("project.arco").join(name);
+        if native.exists() {
+            native
+        } else {
+            self.root.join("Arcade").join(name)
+        }
     }
 
     pub fn base_bpm(&self) -> f32 {
@@ -113,16 +141,18 @@ impl Project {
         root: PathBuf,
         metadata: ProjectMetadata,
         difficulty: Difficulty,
+        arcade_compat_mode: bool,
     ) -> ProjectResult<(Document, DecodedChart)> {
         let mut media = ProjectMedia::load(&root, difficulty)?;
         let path = root.join(format!("{}.aff", difficulty.index()));
         write_if_missing(&path, NEW_CHART)?;
         let original_stamp = recovery::DiskStamp::read(&path).ok();
         let original = read_chart(&path)?;
-        let decoded = arcade_aff::decode(&original)?;
+        let decoded = arco_aff::decode(&original)?;
         media.find_effects(&root, &decoded.chart);
         let project = Self {
             root,
+            arcade_compat_mode,
             metadata,
             difficulty,
             media,
@@ -172,7 +202,7 @@ fn write_checked(
         .file_name()
         .ok_or(io::ErrorKind::InvalidInput)?
         .to_os_string();
-    name.push(format!(".arcade-go.{}.{serial}.tmp", std::process::id()));
+    name.push(format!(".arco.{}.{serial}.tmp", std::process::id()));
     let staging = path.with_file_name(name);
     let mut file = fs::OpenOptions::new()
         .write(true)

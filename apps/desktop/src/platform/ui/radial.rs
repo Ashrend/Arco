@@ -4,13 +4,13 @@ mod view;
 
 use std::{collections::BTreeMap, fs};
 
-use arcade_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
-use arcade_editor::{
+use arco_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
+use arco_editor::{
     Availability, CommandArgs, CommandExecContext, CommandInvocation, CommandReadContext, Editor,
     MenuCondition, MenuEntry, MenuLayout, MenuNode, MenuPage, MenuScript, ParamSpec, ParamType,
     ParamValue, RadialMenuModel, RadialMenuProfile, ResolvedMenuItem, Tool, TransferMode,
 };
-use arcade_presentation::ui::{RadialAction, RadialField};
+use arco_presentation::ui::{RadialAction, RadialField};
 
 use super::ViewportWindow;
 use crate::{

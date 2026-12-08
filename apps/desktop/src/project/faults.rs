@@ -1,6 +1,6 @@
 use std::{fmt::Write, path::PathBuf};
 
-use arcade_chart::{Chart, ChartFault, ChartTimeMs, FaultKind, scan_faults};
+use arco_chart::{Chart, ChartFault, ChartTimeMs, FaultKind, scan_faults};
 
 use super::{Project, ProjectResult, write_atomic};
 
@@ -20,7 +20,8 @@ impl Project {
     pub fn write_fault_report(&self, chart: &Chart) -> ProjectResult<(PathBuf, usize)> {
         let faults = scan_faults(chart);
         let (contents, count) = format_report(&faults, chart.audio_offset);
-        let path = self.root.join("Arcade/ChartFault.txt");
+        let path = self.data_dir().join("ChartFault.txt");
+        std::fs::create_dir_all(self.data_dir())?;
         write_atomic(&path, contents.as_bytes())?;
         Ok((path, count))
     }

@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcade_presentation::{
+use arco_presentation::{
     playfield::{PlayfieldFrame, Texture, Viewport},
     ui::{Action, Panel, Thumbnail},
 };

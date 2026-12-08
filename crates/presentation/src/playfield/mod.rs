@@ -20,9 +20,9 @@ pub use track::{TrackHit, TrackStyle};
 pub use wall::WallHit;
 pub use wall::parse_grid;
 
-use arcade_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
-use arcade_editor::{DraftPreview, GroundPoint, Pointer};
-use arcade_playback::{BeatLine, RedlineCue, SceneFrame, Timeline};
+use arco_chart::{Chart, ChartTimeMs, EventId, TimingGroupId};
+use arco_editor::{DraftPreview, GroundPoint, Pointer};
+use arco_playback::{BeatLine, RedlineCue, SceneFrame, Timeline};
 use camera::{Camera, CameraTilt};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -162,7 +162,7 @@ pub struct StaticTraceGroupState {
 
 #[derive(Clone, Copy)]
 pub struct StaticTraceFrame<'a> {
-    pub data: &'a arcade_playback::StaticTraceData,
+    pub data: &'a arco_playback::StaticTraceData,
     pub groups: &'a [StaticTraceGroupState],
     pub now_ms: i32,
     pub side: SkinSide,
@@ -329,9 +329,9 @@ impl SkyInputPulse {
 #[derive(Default)]
 struct NoteScratch {
     offsets: Vec<f64>,
-    ground: Vec<arcade_playback::IndexedGround>,
-    arcs: Vec<arcade_playback::ArcCandidate>,
-    connections: Vec<arcade_playback::ConnectionCandidate>,
+    ground: Vec<arco_playback::IndexedGround>,
+    arcs: Vec<arco_playback::ArcCandidate>,
+    connections: Vec<arco_playback::ConnectionCandidate>,
     connection_ranges: Vec<std::ops::Range<usize>>,
 }
 
@@ -761,7 +761,7 @@ impl Playfield {
                 self.trace_groups.clear();
                 self.trace_groups
                     .extend(render.groups.iter().map(|group| StaticTraceGroupState {
-                        now_offset: arcade_playback::split_offset(
+                        now_offset: arco_playback::split_offset(
                             self.note_scratch.offsets[group.scroll_slot],
                         ),
                         hidden: u32::from(

@@ -1,5 +1,5 @@
-use arcade_playback::spectrum::{BINS, MAGMA};
-use arcade_presentation::playfield::{
+use arco_playback::spectrum::{BINS, MAGMA};
+use arco_presentation::playfield::{
     SPECTRUM_BLOCK_ROWS, SpectrumSpan, SpectrumStyle, TrackSpectrum, spectrum_block,
 };
 use wgpu as gpu;

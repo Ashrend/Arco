@@ -608,7 +608,7 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
 fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
     left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
 }
-use arcade_playback::CameraFrame;
+use arco_playback::CameraFrame;
 use std::time::Instant;
 
 #[cfg(test)]

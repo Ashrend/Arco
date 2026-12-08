@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use arcade_chart::TimingGroupAttributes;
+use arco_chart::TimingGroupAttributes;
 
 use super::super::{
     NoteHit, SkinSide, Texture, Vertex,
@@ -14,7 +14,7 @@ use super::ArcGeometry;
 
 const SFX_OBJ: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/skins/Arcade-Go/Playfield/Note/SfxArcTap/SfxArcTap.obj"
+    "/../../assets/skins/Arco/Playfield/Note/SfxArcTap/SfxArcTap.obj"
 ));
 
 #[derive(Clone, Copy)]

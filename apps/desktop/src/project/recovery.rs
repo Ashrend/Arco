@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use arcade_aff::{DecodedChart, SortMode};
+use arco_aff::{DecodedChart, SortMode};
 use chrono::Local;
 
 use super::{Document, Project, ProjectResult, read_chart, write_atomic, write_checked};
@@ -77,10 +77,16 @@ impl Project {
         &mut self,
         edit: impl FnOnce(&mut super::ProjectMetadata),
     ) -> ProjectResult<()> {
-        let mut data = super::ProjectMetadata::load(&self.root)?;
+        let mut data = super::ProjectMetadata::load_mode(&self.root, self.arcade_compat_mode)?;
         edit(&mut data);
-        let path = self.root.join("Arcade/Project.arcade");
+        let dir = self.data_dir();
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("Project.arcade");
         write_atomic(&path, &serde_json::to_vec(&data)?)?;
+        let native = self.root.join("project.arco/Project.arcade");
+        if self.arcade_compat_mode && native.exists() {
+            write_atomic(&native, &serde_json::to_vec(&data)?)?;
+        }
         self.metadata = data;
         Ok(())
     }
@@ -95,36 +101,38 @@ impl Project {
             .into_iter()
             .nth(index)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "没有对应的恢复快照"))?;
-        let chart = arcade_aff::decode(&read_chart(&path)?)?;
+        let chart = arco_aff::decode(&read_chart(&path)?)?;
         Ok((path, chart))
     }
 
     fn snapshots(&self, kind: SnapshotKind) -> io::Result<Vec<PathBuf>> {
         let prefix = format!("{}_", self.difficulty.index());
         let mut paths = Vec::new();
-        let entries = match fs::read_dir(self.snapshot_dir(kind)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(paths),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_file()
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".aff"))
-            {
-                paths.push(entry.path());
+        for dir in [self.root.join("project.arco"), self.root.join("Arcade")] {
+            let entries = match fs::read_dir(dir.join(kind.directory())) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".aff"))
+                {
+                    paths.push(entry.path());
+                }
             }
         }
-        paths.sort_unstable_by(|left, right| right.cmp(left));
+        paths.sort_unstable_by(|left, right| right.file_name().cmp(&left.file_name()));
         Ok(paths)
     }
 
     pub(crate) fn start_autosave(
         &self,
-        chart: &arcade_chart::Chart,
+        chart: &arco_chart::Chart,
         sort: SortMode,
         revision: u64,
     ) -> io::Result<AutosaveJob> {
@@ -134,7 +142,7 @@ impl Project {
         let worker = thread::Builder::new()
             .name("AFF autosave".into())
             .spawn(move || {
-                let bytes = arcade_aff::encode(&chart, sort).map_err(|error| error.to_string())?;
+                let bytes = arco_aff::encode(&chart, sort).map_err(|error| error.to_string())?;
                 publish_autosave(&dir, difficulty, &bytes).map_err(|error| error.to_string())?;
                 Ok(())
             })?;
@@ -149,7 +157,7 @@ impl Project {
     }
 
     fn snapshot_dir(&self, kind: SnapshotKind) -> PathBuf {
-        self.root.join("Arcade").join(kind.directory())
+        self.data_dir().join(kind.directory())
     }
 }
 
@@ -305,7 +313,7 @@ mod tests {
 
     #[test]
     fn watch_reads_only_when_metadata_changes_and_debounces_the_result() {
-        let path = std::env::temp_dir().join(format!("arcade-go-watch-{}.aff", std::process::id()));
+        let path = std::env::temp_dir().join(format!("arco-watch-{}.aff", std::process::id()));
         let original = super::super::NEW_CHART;
         fs::write(&path, original).unwrap();
         let (mut document, _) = Document::open(&path).unwrap();

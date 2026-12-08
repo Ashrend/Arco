@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use arcade_presentation::playfield::{GuideAxis, PlayfieldFrame, SkinSide, Texture, Vertex};
+use arco_presentation::playfield::{GuideAxis, PlayfieldFrame, SkinSide, Texture, Vertex};
 use rustc_hash::FxHasher;
 use wgpu as gpu;
 
@@ -781,10 +781,7 @@ pub(super) fn upload_mesh(
     }
 }
 
-fn set_viewport(
-    pass: &mut gpu::RenderPass<'_>,
-    viewport: arcade_presentation::playfield::Viewport,
-) {
+fn set_viewport(pass: &mut gpu::RenderPass<'_>, viewport: arco_presentation::playfield::Viewport) {
     let [x, y] = viewport.origin();
     let [width, height] = viewport.size();
     pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0., 1.);

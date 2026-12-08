@@ -11,7 +11,7 @@ mod timing;
 use std::collections::HashSet;
 
 pub use actions::NoteAction;
-use arcade_chart::{
+use arco_chart::{
     ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, EntityLocator, Event, EventId, EventKind,
     GroundLane, Tap, TimingGroupId,
 };
@@ -90,7 +90,7 @@ impl<'a> DraftPreview<'a> {
         &self,
         fallback: &'a Chart,
         group: TimingGroupId,
-    ) -> Option<&'a arcade_chart::TimingGroupAttributes> {
+    ) -> Option<&'a arco_chart::TimingGroupAttributes> {
         self.chart
             .and_then(|chart| chart.timing_group(group))
             .or_else(|| fallback.timing_group(group))

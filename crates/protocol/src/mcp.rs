@@ -1,14 +1,14 @@
 use std::io::{BufRead, Write};
 
-use arcade_chart::{ChartTimeMs, EventId, TimingGroupId, scan_faults};
-use arcade_editor::{
+use arco_chart::{ChartTimeMs, EventId, TimingGroupId, scan_faults};
+use arco_editor::{
     ChangeSet, ChartOp, CommandArgs, CommandExecContext, CommandId, CommandInvocation,
     CommandRegistry, EditOrigin, Editor, NoteFilter, ParamValue, StagingSource, TargetSelector,
     Transaction,
 };
-use arcade_playback::Timeline;
-use arcade_presentation::playfield::CameraMode;
-use arcade_script::{ExecutionMode, ScriptHost};
+use arco_playback::Timeline;
+use arco_presentation::playfield::CameraMode;
+use arco_script::{ExecutionMode, ScriptHost};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
@@ -181,7 +181,7 @@ impl McpRouter {
                     "resources": { "subscribe": false, "listChanged": false }
                 },
                 "serverInfo": {
-                    "name": "arcade-go-mcp",
+                    "name": "arco-mcp",
                     "version": env!("CARGO_PKG_VERSION")
                 }
                 }))
@@ -988,12 +988,12 @@ fn tool_lua_tools_list(ctx: &ProtocolContext<'_>) -> Result<Value, String> {
         .into_iter()
         .map(|t| {
             let (kind, params) = match &t.kind {
-                arcade_script::ScriptToolKind::Quick => ("quick", json!([])),
-                arcade_script::ScriptToolKind::Parameterized(specs) => (
+                arco_script::ScriptToolKind::Quick => ("quick", json!([])),
+                arco_script::ScriptToolKind::Parameterized(specs) => (
                     "parameterized",
                     serde_json::to_value(specs).unwrap_or(json!([])),
                 ),
-                arcade_script::ScriptToolKind::AsyncEditing(steps) => {
+                arco_script::ScriptToolKind::AsyncEditing(steps) => {
                     ("async_editing", json!({ "step_count": steps.len() }))
                 }
             };

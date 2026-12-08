@@ -10,7 +10,7 @@ pub use sounds::{HitSound, SoundCue};
 pub use transport::{OutputTiming, PlaybackRate, Transport};
 
 use arc_relationships::ArcSuccessors;
-use arcade_chart::{
+use arco_chart::{
     ArcSpec, Chart, ChartTimeMs, EventId, EventKind, EventLocation, GroundLane, TimingGroupId,
 };
 
