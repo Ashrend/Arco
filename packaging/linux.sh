@@ -41,7 +41,10 @@ add_notice() {
   printf '\n===== %s =====\n\n' "$1" >> "$notices"
   cat "$2" >> "$notices"
 }
-add_notice 'Noto Sans CJK · Copyright 2014–2021 Adobe' assets/fonts/OFL-NotoSansCJK.txt
+add_notice 'Desktop font sources and checksums' assets/fonts/README.md
+add_notice 'Inter' assets/fonts/OFL-Inter.txt
+add_notice 'IBM Plex Sans SC / TC / JP' assets/fonts/OFL-IBMPlex.txt
+add_notice 'Song info HUD fallback' assets/hud/NOTICE.txt
 for file in README.md LICENSE LICENSE.texture Fonts/OFL-Exo.txt Fonts/OFL-NotoSans.txt \
             Icon/LICENSE-MDI.txt Icon/LICENSE-Apache-2.0.txt; do
   add_notice "Skin/$file" "assets/skins/Arco/$file"

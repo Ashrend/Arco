@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{io, path::PathBuf, str::FromStr};
 
 use crate::project::{
@@ -9,48 +10,49 @@ use super::{ViewportWindow, system::open_path};
 
 impl ViewportWindow {
     pub(super) fn execute_project_command(&mut self, input: &str) -> ProjectResult<String> {
+        let locale = self.preferences.ui_locale;
         let (name, value) = split(input.trim());
         let value = value.trim_matches('"');
         match name {
             "open" => {
                 if self.chart.has_unsaved_file() {
-                    return Err(invalid("请先保存当前谱面"));
+                    return Err(invalid(Text::SaveTheCurrentChartFirst.get(locale)));
                 }
                 if value.is_empty() {
-                    return Err(invalid("请输入工程目录或 AFF 路径"));
+                    return Err(invalid(Text::EnterAProjectFolderOrAffPath.get(locale)));
                 }
                 let chart = super::ChartView::open(
                     Some(PathBuf::from(value)),
                     self.preferences.arcade_compat_mode,
                 )?;
                 self.install_chart(chart);
-                Ok("已打开".into())
+                Ok(Text::Opened.get(locale).into())
             }
             "folder" => {
                 let document = self
                     .chart
                     .document
                     .as_ref()
-                    .ok_or_else(|| invalid("请先打开谱面"))?;
+                    .ok_or_else(|| invalid(Text::OpenAChartFirst.get(locale)))?;
                 let root = document
                     .project
                     .as_ref()
                     .map(|project| project.root())
                     .or_else(|| document.path().parent())
-                    .ok_or_else(|| invalid("目录不存在"))?;
+                    .ok_or_else(|| invalid(Text::DirectoryNotFound.get(locale)))?;
                 open_path(root)?;
-                Ok("已打开目录".into())
+                Ok(Text::DirectoryOpened.get(locale).into())
             }
             "info" => self
                 .chart
                 .resource_status()
-                .ok_or_else(|| invalid("请先打开工程目录")),
+                .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale))),
             "faults" => {
                 let (path, count) = self.check_project_faults()?;
                 if value == "open" {
                     open_path(&path)?;
                 }
-                Ok(format!("检查完成 · {count} 个问题 · {}", path.display()))
+                Ok(i18n::check_complete_issues(locale, path.display(), count))
             }
             "title" | "artist" | "rating" | "bpm" | "offset" => self.edit_project(name, value),
             "recover" => {
@@ -58,13 +60,13 @@ impl ViewportWindow {
                 let kind = match kind {
                     "autosave" => SnapshotKind::Autosave,
                     "backup" => SnapshotKind::Backup,
-                    _ => return Err(invalid("recover autosave 或 recover backup")),
+                    _ => return Err(invalid(Text::UseRecoverAutosaveOrRecoverBackup.get(locale))),
                 };
                 let (index, force) = index
                     .strip_suffix('!')
                     .map_or((index, false), |index| (index.trim(), true));
                 if self.chart.has_unsaved_file() && !force {
-                    return Err(invalid("请先保存当前编辑，或在命令末尾加 !"));
+                    return Err(invalid(Text::SaveYourEditsOrAppendToThe.get(locale)));
                 }
                 self.obs.cancel(&mut self.chart, std::time::Instant::now());
                 self.chart
@@ -72,11 +74,11 @@ impl ViewportWindow {
             }
             "skin-reload" => {
                 self.reload_skin()?;
-                Ok("皮肤已重载".into())
+                Ok(Text::SkinReloaded.get(locale).into())
             }
             "scripts-reload" => {
                 let count = self.reload_scripts()?;
-                Ok(format!("已重载 {count} 个 Lua 脚本工具"))
+                Ok(i18n::reloaded_lua_tools(locale, count))
             }
             "lua" | "lua-preview" => {
                 let mode = if name == "lua-preview" {
@@ -86,14 +88,14 @@ impl ViewportWindow {
                 };
                 let (target, tail) = split(value);
                 if target.is_empty() {
-                    return Err(invalid("用法: lua <工具ID或名称> [参数=值 ...]"));
+                    return Err(invalid(Text::UsageLuaToolIdOrNameParam.get(locale)));
                 }
                 let tool = self
                     .scripts
                     .tools()
                     .into_iter()
                     .find(|t| t.id.as_str() == target || t.name == target)
-                    .ok_or_else(|| invalid("未找到指定的 Lua 脚本工具"))?;
+                    .ok_or_else(|| invalid(Text::LuaToolNotFound.get(locale)))?;
                 let mut args = arco_editor::CommandArgs::new();
                 for token in tail.split_whitespace() {
                     if let Some((k, v)) = token.split_once('=') {
@@ -102,14 +104,14 @@ impl ViewportWindow {
                 }
                 self.run_lua_tool(&tool.id, &args, mode)?;
                 self.chart.refresh_timeline();
-                Ok(format!("已执行脚本 · {}", tool.name))
+                Ok(i18n::script_executed(locale, tool.name))
             }
             "agent-mode" => {
                 if value.is_empty() {
-                    return Ok(format!(
-                        "当前 AI 权限 · {} ({})（可选: readonly / propose / full）",
-                        self.agent_mode.label_zh(),
-                        self.agent_mode.as_str()
+                    return Ok(i18n::permission_options(
+                        locale,
+                        i18n::builtin(self.agent_mode.label_zh(), locale),
+                        self.agent_mode.as_str(),
                     ));
                 }
                 let next: arco_protocol::AgentPermissionMode =
@@ -117,10 +119,10 @@ impl ViewportWindow {
                 self.agent_mode = next;
                 self.preferences.agent_permission_mode = next.as_str().into();
                 self.preferences.save(&self.preferences_path)?;
-                Ok(format!(
-                    "AI 权限已切换为 · {} ({})",
-                    next.label_zh(),
-                    next.as_str()
+                Ok(i18n::ai_permissions_set_to(
+                    locale,
+                    i18n::builtin(next.label_zh(), locale),
+                    next.as_str(),
                 ))
             }
             "mcp-start" => {
@@ -134,7 +136,7 @@ impl ViewportWindow {
             "mcp-port" => {
                 let port = parse::<u16>(value)?;
                 if port < 1024 {
-                    return Err(invalid("MCP 端口范围应为 1024–65535"));
+                    return Err(invalid(Text::McpPortMustBe102465535.get(locale)));
                 }
                 self.preferences.mcp_port = port;
                 self.preferences.save(&self.preferences_path)?;
@@ -142,26 +144,27 @@ impl ViewportWindow {
                     self.stop_mcp_bridge();
                     self.start_mcp_bridge(Some(port))
                 } else {
-                    Ok(format!("MCP 端口已设为 {port}"))
+                    Ok(i18n::mcp_port_set_to(locale, port))
                 }
             }
             "mcp-stop" => Ok(self.stop_mcp_bridge()),
             "mcp-status" => {
                 let status = match &self.mcp_bridge {
-                    Some(bridge) => format!("运行中 · {}", bridge.endpoint()),
-                    None => "未运行（输入 mcp-start 启动）".into(),
+                    Some(bridge) => i18n::running(locale, bridge.endpoint()),
+                    None => Text::StoppedEnterMcpStartToStart.get(locale).into(),
                 };
-                Ok(format!(
-                    "MCP {status} · AI 权限 {}",
-                    self.agent_mode.label_zh()
+                Ok(i18n::mcp_ai_permissions(
+                    locale,
+                    i18n::builtin(self.agent_mode.label_zh(), locale),
+                    status,
                 ))
             }
             "proposal-accept" => self.accept_active_proposal(),
             "proposal-reject" => {
                 if self.reject_active_proposal() {
-                    Ok("已拒绝并清除待审提案".into())
+                    Ok(Text::PendingProposalRejectedAndCleared.get(locale).into())
                 } else {
-                    Ok("当前没有待审提案".into())
+                    Ok(Text::NoPendingProposal.get(locale).into())
                 }
             }
             command if command.starts_with("obs-") => {
@@ -188,39 +191,41 @@ impl ViewportWindow {
             | "theme"
             | "background"
             | "skin-background" => self.edit_preference(name, value),
-            _ => Err(invalid("工程命令见 README 的 PROJECT 操作表")),
+            _ => Err(invalid(Text::ProjectCommandHelp.get(locale))),
         }
     }
 
     pub(super) fn check_project_faults(&self) -> ProjectResult<(PathBuf, usize)> {
+        let locale = self.preferences.ui_locale;
         let project = self
             .chart
             .document
             .as_ref()
             .and_then(|document| document.project.as_ref())
-            .ok_or_else(|| invalid("请先打开工程目录"))?;
+            .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))?;
         project.write_fault_report(self.chart.editor.chart())
     }
 
     fn edit_project(&mut self, name: &str, value: &str) -> ProjectResult<String> {
+        let locale = self.preferences.ui_locale;
         if name == "offset" {
             self.chart.editor.set_audio_offset(parse(value)?)?;
             self.chart.refresh_timeline();
             self.chart.seek(self.chart.time().0);
-            return Ok("AFF AudioOffset 已更新".into());
+            return Ok(Text::AffAudiooffsetUpdated.get(locale).into());
         }
         let project = self
             .chart
             .document
             .as_mut()
             .and_then(|document| document.project.as_mut())
-            .ok_or_else(|| invalid("请先打开工程目录"))?;
+            .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))?;
         let difficulty = project.difficulty.index();
         let scoped = project.media.difficulty_audio;
         let bpm = if name == "bpm" {
             let bpm: f32 = parse(value)?;
             if !bpm.is_finite() {
-                return Err(invalid("BPM 必须是有限数"));
+                return Err(invalid(Text::BpmMustBeFinite.get(locale)));
             }
             if bpm <= 0.0 { 100.0 } else { bpm }
         } else {
@@ -245,10 +250,13 @@ impl ViewportWindow {
         if name == "bpm" {
             self.chart.rebuild_timeline();
         }
-        Ok("工程属性已写入 Project.arcade".into())
+        Ok(Text::ProjectAttributesWrittenToProjectArcade
+            .get(locale)
+            .into())
     }
 
     fn edit_preference(&mut self, name: &str, value: &str) -> ProjectResult<String> {
+        let locale = self.preferences.ui_locale;
         let mut settings = self.preferences.clone();
         let changed_skin = patch_preference(&mut settings, name, value)?;
         settings.save(&self.preferences_path)?;
@@ -262,11 +270,12 @@ impl ViewportWindow {
         if matches!(name, "resolution" | "fullscreen") {
             self.configure_window();
         }
-        Ok(format!("设置已保存 · {name}"))
+        Ok(i18n::settings_saved(locale, name))
     }
 }
 
 fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> ProjectResult<bool> {
+    let locale = settings.ui_locale;
     match name {
         "resolution" if parse_resolution(value).is_some() => {
             settings.screen_resolution = value.into()
@@ -275,7 +284,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         "fps" => {
             let fps: i32 = parse(value)?;
             if fps != -1 && !(1..=1000).contains(&fps) {
-                return Err(invalid("FPS 须为 -1 或 1–1000"));
+                return Err(invalid(Text::FpsMustBe1Or11000.get(locale)));
             }
             settings.target_frame_rate = fps;
         }
@@ -295,7 +304,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
                         .into_iter()
                         .find(|api| api.eq_ignore_ascii_case(name))
                         .map(str::to_owned)
-                        .ok_or_else(|| invalid("该音频 API 当前不可用"))
+                        .ok_or_else(|| invalid(Text::AudioApiUnavailable.get(locale)))
                 })
                 .transpose()?;
             if let Some(driver) = driver
@@ -304,7 +313,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
                         .iter()
                         .any(|choice| choice.driver.as_deref() == Some(driver)))
             {
-                return Err(invalid("该 ASIO 驱动当前不可用"));
+                return Err(invalid(Text::AsioDriverUnavailable.get(locale)));
             }
             settings.audio_output.driver = driver.map(str::to_owned);
         }
@@ -316,7 +325,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             settings.chart_sort_mode = match value {
                 "timing" => 0,
                 "type" => 1,
-                _ => return Err(invalid("sort timing 或 sort type")),
+                _ => return Err(invalid(Text::UseSortTimingOrSortType.get(locale))),
             }
         }
         "skin" => {
@@ -324,7 +333,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             if let Some(path) = &settings.skin_folder
                 && !path.is_dir()
             {
-                return Err(invalid("皮肤文件夹不存在"));
+                return Err(invalid(Text::SkinFolderNotFound.get(locale)));
             }
         }
         "side" => {
@@ -332,7 +341,9 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
                 .iter()
                 .any(|name| value.eq_ignore_ascii_case(name))
             {
-                return Err(invalid("side light、conflict、colorless 或 lephon"));
+                return Err(invalid(
+                    Text::UseSideLightConflictColorlessOrLephon.get(locale),
+                ));
             }
             settings.selected_side = value.into();
         }
@@ -350,7 +361,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
                 crate::project::load_image(path)?;
             }
         }
-        _ => return Err(invalid("设置的值无效")),
+        _ => return Err(invalid(Text::InvalidSettingValue.get(locale))),
     }
     Ok(matches!(
         name,

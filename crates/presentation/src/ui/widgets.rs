@@ -451,6 +451,8 @@ pub enum Action {
     Camera,
     Exit,
     SettingsPage(SettingsPage),
+    Language,
+    SelectLanguage(super::FontLocale),
     SystemAppearance,
     LightAppearance,
     DarkAppearance,
@@ -1180,13 +1182,12 @@ impl Frame {
                     self.colors.stroke
                 },
             });
-            self.text(
-                rect.inset(3.),
-                text,
-                size,
-                self.control_text(enabled, active),
-                Align::Center,
-            );
+            let color = self.control_text(enabled, active);
+            if active {
+                self.strong_text(rect.inset(5.), text, size, color, Align::Center);
+            } else {
+                self.text(rect.inset(5.), text, size, color, Align::Center);
+            }
         }
         self.control(rect, action, enabled);
     }

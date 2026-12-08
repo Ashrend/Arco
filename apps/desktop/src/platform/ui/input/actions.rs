@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::time::Instant;
 
 use arco_chart::Timing;
@@ -17,6 +18,7 @@ use crate::{
 
 impl ViewportWindow {
     pub(super) fn apply_ui_action(&mut self, action: Action) {
+        let locale = self.preferences.ui_locale;
         if self.ui.menu.is_some_and(|menu| menu.pinned)
             && self.enter_marking_submenu(action, Instant::now())
         {
@@ -57,10 +59,15 @@ impl ViewportWindow {
                         | Action::ExportSonglist
                 ) =>
             {
-                self.messages
-                    .push_back(super::super::Message::error("曲目表", &error.to_string()))
+                self.messages.push_back(super::super::Message::error(
+                    Text::Songlist.get(locale),
+                    &crate::project::Issue::from_error(error.as_ref()).localized(locale),
+                ))
             }
-            Err(error) => self.announce(error.to_string()),
+            Err(error) => self.announce(
+                crate::project::Issue::from_error(error.as_ref())
+                    .localized(self.preferences.ui_locale),
+            ),
         }
         self.update_pointer_draft();
         self.update_status();
@@ -70,6 +77,7 @@ impl ViewportWindow {
         &mut self,
         action: Action,
     ) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         match action {
             Action::SettingsPage(page) => {
                 self.show_ui_panel(page.panel());
@@ -137,7 +145,7 @@ impl ViewportWindow {
             Action::Redo => self.chart.editor.redo(),
             Action::Save => {
                 self.chart.save()?;
-                self.announce("已保存谱面".into());
+                self.announce(Text::ChartSaved.get(locale).into());
             }
             Action::Sort => self.run_ui_command(if self.preferences.chart_sort_mode == 0 {
                 "sort type"
@@ -148,9 +156,9 @@ impl ViewportWindow {
                 let enabled = self.chart.toggle_watch();
                 self.announce(
                     if enabled {
-                        "已开启文件监听"
+                        Text::FileWatchingEnabled.get(locale)
                     } else {
-                        "已关闭文件监听"
+                        Text::FileWatchingDisabled.get(locale)
                     }
                     .into(),
                 );
@@ -294,9 +302,12 @@ impl ViewportWindow {
                 self.chart.editor.clone_timing(id)?;
             }
             Action::RemoveTiming(id) => self.chart.editor.remove_timing(id)?,
-            Action::FontLicense => self
-                .messages
-                .push_back(crate::platform::ui::Message::font_license()),
+            Action::FontLicense => {
+                self.messages
+                    .push_back(crate::platform::ui::Message::font_license(
+                        self.preferences.ui_locale,
+                    ))
+            }
             Action::OpenLog => open_path(&self.runtime_log_path())?,
             Action::ToggleFullscreen => self.run_ui_command(if self.preferences.fullscreen {
                 "fullscreen off"
@@ -331,6 +342,7 @@ impl ViewportWindow {
             }
             Action::TimingGroupOptions
             | Action::PropertyOptions(_)
+            | Action::Language
             | Action::Resolution
             | Action::Fps
             | Action::AudioApi
@@ -343,6 +355,18 @@ impl ViewportWindow {
                 if action == Action::AudioApi && self.ui.dropdown.is_some() {
                     self.ui.audio_apis = crate::project::audio_api_choices();
                 }
+            }
+            Action::SelectLanguage(language) => {
+                let mut prefs = self.preferences.clone();
+                prefs.ui_locale = language;
+                prefs.save(&self.preferences_path)?;
+                self.chart.set_locale(language);
+                self.preferences = prefs;
+                self.sync_agent_menu();
+                self.notice = None;
+                self.notice_until = None;
+                self.ui.dropdown = None;
+                self.update_status();
             }
             Action::SelectAudioApi(index) => {
                 self.ui.dropdown = None;
@@ -396,7 +420,9 @@ impl ViewportWindow {
                 self.reload_background_catalog();
             }
             Action::SkinFolderPick => {
-                if let Some(path) = self.file_dialog("选择第三方皮肤包文件夹").pick_folder()
+                if let Some(path) = self
+                    .file_dialog(Text::ChooseASkinPackFolder.get(locale))
+                    .pick_folder()
                 {
                     let mut prefs = self.preferences.clone();
                     let normalized = dunce::canonicalize(&path)
@@ -410,9 +436,9 @@ impl ViewportWindow {
                     self.preferences = prefs;
                     self.reload_skin()?;
                     self.reload_background_catalog();
-                    self.announce(format!(
-                        "已加载皮肤包 · {}",
-                        SkinAssets::pack_label(&self.preferences)
+                    self.announce(i18n::skin_loaded(
+                        locale,
+                        SkinAssets::pack_label(&self.preferences),
                     ));
                 }
             }
@@ -427,9 +453,9 @@ impl ViewportWindow {
                 self.preferences = prefs;
                 self.reload_skin()?;
                 self.reload_background_catalog();
-                self.announce(format!(
-                    "已恢复默认皮肤目录 · {}",
-                    SkinAssets::pack_label(&self.preferences)
+                self.announce(i18n::default_skin_folder_restored(
+                    locale,
+                    SkinAssets::pack_label(&self.preferences),
                 ));
             }
             Action::SkinSide(index) => {
@@ -499,9 +525,9 @@ impl ViewportWindow {
                 self.preferences = prefs;
                 self.announce(
                     if enabled {
-                        "已开启启动时自动运行 MCP"
+                        Text::McpWillStartOnLaunch.get(locale)
                     } else {
-                        "已关闭启动时自动运行 MCP"
+                        Text::McpWillNotStartOnLaunch.get(locale)
                     }
                     .into(),
                 );
@@ -515,15 +541,15 @@ impl ViewportWindow {
                 if self.ui.clipboard.is_none() {
                     self.ui.clipboard = Some(
                         arboard::Clipboard::new()
-                            .map_err(|e| invalid(&format!("无法访问剪贴板: {e}")))?,
+                            .map_err(|e| invalid(&i18n::clipboard_unavailable(locale, e)))?,
                     );
                 }
                 if let Some(clipboard) = self.ui.clipboard.as_mut() {
                     clipboard
                         .set_text(endpoint.clone())
-                        .map_err(|e| invalid(&format!("复制失败: {e}")))?;
+                        .map_err(|e| invalid(&i18n::copy_failed(locale, e)))?;
                 }
-                self.announce(format!("已复制 MCP 地址 · {endpoint}"));
+                self.announce(i18n::copied_mcp_address(locale, endpoint));
             }
             Action::AgentMode(idx) => {
                 let cmd = match idx {
@@ -539,7 +565,7 @@ impl ViewportWindow {
             }
             Action::AgentRejectProposal => {
                 if self.reject_active_proposal() {
-                    self.announce("已拒绝并清除待审提案".into());
+                    self.announce(Text::PendingProposalRejectedAndCleared.get(locale).into());
                 }
             }
             Action::AgentReloadScripts => {
@@ -560,33 +586,37 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn reload_ui_chart(&mut self, force: bool) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         if !force && self.chart.has_unsaved_file() {
-            return Err(invalid("请保存当前编辑，或用 Ctrl+Shift+R 强制重载"));
+            return Err(invalid(Text::SaveYourEditsOrPressCtrlShift.get(locale)));
         }
         self.obs.cancel(&mut self.chart, Instant::now());
         self.chart.reload(false)?;
         self.playfield.reset_judgment_animation();
         self.reload_skin()?;
-        self.announce("已重载谱面".into());
+        self.announce(Text::ChartReloaded.get(locale).into());
         Ok(())
     }
 
     fn pick_project(&mut self) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         self.can_replace_document()?;
         if let Some(path) = self
-            .file_dialog("选择 Arcaea 自制谱工程文件夹")
+            .file_dialog(Text::ChooseProjectFolder.get(locale))
             .pick_folder()
         {
             let chart = ChartView::open(Some(path), self.preferences.arcade_compat_mode)?;
             self.queue_ui_chart(chart);
-            self.announce("已打开工程目录".into());
+            self.announce(Text::ProjectFolderOpened.get(locale).into());
         }
         Ok(())
     }
 
     fn switch_difficulty(&mut self, number: u8) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         self.can_replace_document()?;
-        let difficulty = Difficulty::new(number as usize).ok_or_else(|| invalid("难度不存在"))?;
+        let difficulty = Difficulty::new(number as usize)
+            .ok_or_else(|| invalid(Text::DifficultyNotFound.get(locale)))?;
         if self
             .chart
             .document
@@ -602,11 +632,14 @@ impl ViewportWindow {
     }
 
     fn can_replace_document(&self) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         if self.chart.has_unsaved_file() {
-            return Err(invalid("请保存当前谱面后继续"));
+            return Err(invalid(
+                Text::SaveTheCurrentChartBeforeContinuing.get(locale),
+            ));
         }
         if self.obs.is_recording() {
-            return Err(invalid("请先停止 OBS 快速录制"));
+            return Err(invalid(Text::StopObsFirst.get(locale)));
         }
         Ok(())
     }
@@ -615,6 +648,7 @@ impl ViewportWindow {
         &mut self,
         invocation: &CommandInvocation,
     ) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         if invocation.id.as_str() == "view.toggle_grid" {
             self.chart.show_grid = !self.chart.show_grid;
             return Ok(());
@@ -626,7 +660,7 @@ impl ViewportWindow {
         }
         if invocation.id.as_str() == "agent.proposal.reject" {
             if self.reject_active_proposal() {
-                self.announce("已拒绝待审提案".into());
+                self.announce(Text::PendingProposalRejected.get(locale).into());
             }
             return Ok(());
         }

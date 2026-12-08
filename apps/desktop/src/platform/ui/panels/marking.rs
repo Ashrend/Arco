@@ -1,4 +1,5 @@
 use arco_editor::CommandReadContext;
+use arco_presentation::ui::i18n::Text;
 use arco_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
 
 use super::wheel::Wheel;
@@ -10,6 +11,7 @@ use crate::platform::{
 
 impl ViewportWindow {
     pub(super) fn draw_marking_menu(&self, frame: &mut Frame, layout: &Layout, menu: MarkingMenu) {
+        let locale = frame.font_locale;
         let pointer = self.marking_pointer(menu, layout);
         let joints = self.ui.menu_joints.iter().copied().chain([menu.origin]);
         let trace = frame.colors.accent;
@@ -35,33 +37,33 @@ impl ViewportWindow {
         let (title, detail) = if let Some(index) = hovered {
             let item = &items[index];
             let hint = if !item.availability.is_enabled() {
-                "当前不可用"
+                Text::Unavailable.get(locale)
             } else if menu.pinned && item.item.submenu.is_some() {
-                "点击展开"
+                Text::ClickToExpand.get(locale)
             } else if menu.pinned {
-                "点击确认"
+                Text::ClickToSelect.get(locale)
             } else if item.item.submenu.is_some() {
-                "停留展开"
+                Text::HoverToExpand.get(locale)
             } else {
-                "松开确认"
+                Text::ReleaseToSelect.get(locale)
             };
             (item.item.label.as_str(), hint)
         } else if items.is_empty() {
             (
-                "无可用命令",
+                Text::NoCommandsAvailable.get(locale),
                 if menu.pinned {
-                    "点击收起"
+                    Text::ClickToClose.get(locale)
                 } else {
-                    "松开收起"
+                    Text::ReleaseToClose.get(locale)
                 },
             )
         } else {
             (
-                "右键轮盘",
+                Text::RadialMenu.get(locale),
                 if menu.pinned {
-                    "点击中央收起"
+                    Text::ClickTheCenterToClose.get(locale)
                 } else {
-                    "松开取消"
+                    Text::ReleaseToCancel.get(locale)
                 },
             )
         };

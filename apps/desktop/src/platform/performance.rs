@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::Text;
 mod system;
 
 use std::{
@@ -141,6 +142,7 @@ struct Snapshot {
 
 impl Snapshot {
     fn draw(&self, frame: &mut Frame, layout: &Layout, api: &str) {
+        let locale = frame.font_locale;
         let bounds = layout.bounds;
         let scale = (bounds.width / 344.).min(bounds.height / 294.).min(1.);
         let width = 320. * scale;
@@ -166,14 +168,14 @@ impl Snapshot {
             ("CPU", percent(self.resources.cpu)),
             ("GPU", percent(self.resources.gpu)),
             (
-                "应用 RAM",
+                Text::AppRam.get(locale),
                 self.resources.ram.map_or_else(
                     || "—".into(),
                     |bytes| format!("{:.0} MiB", bytes as f64 / 1_048_576.),
                 ),
             ),
-            ("渲染 API", api.into()),
-            ("渲染帧率", format!("{} FPS", self.fps)),
+            (Text::RenderApi.get(locale), api.into()),
+            (Text::FrameRate.get(locale), format!("{} FPS", self.fps)),
             (
                 "0.1% Low",
                 self.low
@@ -202,7 +204,7 @@ impl Snapshot {
         let max_ms = (self.graph.iter().copied().fold(16.7, f32::max) / 10.).ceil() * 10.;
         frame.text(
             row(14., 153., 156., 26.),
-            "帧时间",
+            Text::FrameTime.get(locale),
             19. * scale,
             frame.colors.secondary,
             Align::Left,

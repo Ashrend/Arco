@@ -1,4 +1,5 @@
 use arco_editor::{Availability, MenuCondition, MenuLayout, MenuNode};
+use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
     Action, Align, Font, Frame, RadialAction as R, RadialField, Rect, SegmentedItem, TextField,
 };
@@ -9,10 +10,11 @@ use super::{
 };
 use crate::platform::ui::panels::wheel::Wheel;
 
-const ENTRY_LABELS: [&str; 3] = ["普通", "点立得", "操作中"];
+const ENTRY_LABELS: [Text; 3] = [Text::Normal, Text::CreationTools, Text::Busy];
 
 impl ViewportWindow {
     pub(in crate::platform::ui) fn radial_settings(&self, frame: &mut Frame, body: Rect) {
+        let locale = frame.font_locale;
         let Some(draft) = &self.ui.radial else { return };
         if let Some(picker) = draft.picker {
             self.draw_radial_picker(frame, body, draft, picker);
@@ -27,7 +29,7 @@ impl ViewportWindow {
             &[0, 1, 2].map(|index| {
                 SegmentedItem::new(
                     Action::Radial(R::Entry(index as u8)),
-                    ENTRY_LABELS[index],
+                    ENTRY_LABELS[index].get(locale),
                     draft.profile.entries[index] == draft.page,
                 )
             }),
@@ -40,7 +42,10 @@ impl ViewportWindow {
             if trail_w > 40. {
                 frame.fitted_text(
                     Rect::new(trail_x, body.y, trail_w, top_h),
-                    format!("当前子层 · {}", draft.page().title),
+                    i18n::submenu(
+                        locale,
+                        super::page_title(&draft.page, &draft.page().title, locale),
+                    ),
                     19.,
                     frame.colors.secondary,
                     Font::Regular,
@@ -51,7 +56,7 @@ impl ViewportWindow {
             frame,
             Rect::new(body.right() - pages_w, body.y, pages_w, top_h),
             R::OpenPages,
-            "所有页面",
+            Text::AllPages.get(locale),
             true,
             false,
         );
@@ -76,9 +81,9 @@ impl ViewportWindow {
         let secondary_w = 132.;
         let secondary_gap = 10.;
         for (index, (action, title)) in [
-            (R::Import, "导入 JSON"),
-            (R::Export, "导出 JSON"),
-            (R::Reset, "恢复默认"),
+            (R::Import, Text::ImportJson.get(locale)),
+            (R::Export, Text::ExportJson.get(locale)),
+            (R::Reset, Text::ResetToDefault.get(locale)),
         ]
         .into_iter()
         .enumerate()
@@ -103,25 +108,26 @@ impl ViewportWindow {
             frame,
             Rect::new(body.right() - apply_w, footer_y, apply_w, footer_h),
             R::Apply,
-            "应用更改",
+            Text::ApplyChanges.get(locale),
             dirty,
             dirty,
         );
     }
 
     fn draw_radial_preview(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        let locale = frame.font_locale;
         // Two spacious rows for preview mode & editor context so labels never truncate even at 800x450.
         frame.segmented_control(
             Rect::new(area.x, area.y, area.width, 34.),
             &[
                 SegmentedItem::new(
                     Action::Radial(R::PreviewActual(false)),
-                    "编辑布局",
+                    Text::EditLayout.get(locale),
                     !draft.preview_actual,
                 ),
                 SegmentedItem::new(
                     Action::Radial(R::PreviewActual(true)),
-                    "实际效果",
+                    Text::LivePreview.get(locale),
                     draft.preview_actual,
                 ),
             ],
@@ -132,17 +138,17 @@ impl ViewportWindow {
             &[
                 SegmentedItem::new(
                     Action::Radial(R::PreviewState(0)),
-                    "无选区",
+                    Text::NoSelection.get(locale),
                     draft.preview_state == 0,
                 ),
                 SegmentedItem::new(
                     Action::Radial(R::PreviewState(1)),
-                    "有选区",
+                    Text::WithSelection.get(locale),
                     draft.preview_state == 1,
                 ),
                 SegmentedItem::new(
                     Action::Radial(R::PreviewState(2)),
-                    "操作中",
+                    Text::Busy.get(locale),
                     draft.preview_state == 2,
                 ),
             ],
@@ -170,9 +176,9 @@ impl ViewportWindow {
         let active = hovered.or(selection).map(|index| &items[index]);
         let title = active.map_or(
             if items.is_empty() {
-                "无可见项目"
+                Text::NoVisibleItems.get(locale)
             } else {
-                "环型预览"
+                Text::RadialPreview.get(locale)
             },
             |item| item.item.label.as_str(),
         );
@@ -180,19 +186,19 @@ impl ViewportWindow {
             frame,
             title,
             if draft.preview_actual {
-                "实际效果"
+                Text::LivePreview.get(locale)
             } else {
-                "点击扇区选中"
+                Text::ClickASectorToSelectIt.get(locale)
             },
             255,
         );
 
         let caption = active
             .map(|item| match &item.availability {
-                Availability::Disabled(reason) => reason.as_str(),
+                Availability::Disabled(reason) => i18n::builtin(reason, locale),
                 _ => item.item.label.as_str(),
             })
-            .or((!draft.preview_actual).then_some("灰色扇区在当前情境下不可用"));
+            .or((!draft.preview_actual).then_some(Text::UnavailableSectorsHint.get(locale)));
         if let Some(caption) = caption {
             frame.fitted_text(
                 Rect::new(area.x, canvas.bottom() + 2., area.width, caption_h),
@@ -216,7 +222,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x, controls_top + 14., area.width, 40.),
                 R::PreviewBack,
-                "返回上一层预览",
+                Text::BackOneLevel.get(locale),
                 !draft.preview_path.is_empty(),
                 false,
             );
@@ -230,6 +236,7 @@ impl ViewportWindow {
     }
 
     fn draw_directions(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        let locale = frame.font_locale;
         let fits = draft.page().entries.len() <= 8;
         let fixed = draft.page().layout == MenuLayout::Fixed;
         let enabled = fits && draft.item().is_some();
@@ -245,19 +252,19 @@ impl ViewportWindow {
             Rect::new(area.x, area.y, toggle_w, 34.),
             R::Layout,
             if fixed {
-                "布局：固定八向"
+                Text::FixedDirections.get(locale)
             } else {
-                "布局：自动排列"
+                Text::AutoLayout.get(locale)
             },
             fixed || fits,
             fixed,
         );
         let hint = if !fits {
-            "超过 8 项仅支持自动排列"
+            Text::UseAutoLayoutForMoreThan8.get(locale)
         } else if enabled {
-            "点选方向可指定或交换槽位"
+            Text::ClickADirectionToAssignOrSwap.get(locale)
         } else {
-            "添加菜单项后可指定方向"
+            Text::AddAnItemToAssignADirection.get(locale)
         };
         let hint_x = area.x + toggle_w + 10.;
         frame.fitted_text(
@@ -281,7 +288,7 @@ impl ViewportWindow {
                 cell_w,
                 cell_h,
             );
-            let label = DIRECTIONS[usize::from(slot)];
+            let label = i18n::builtin(DIRECTIONS[usize::from(slot)], locale);
             let occupied = fixed
                 && draft
                     .page()
@@ -305,6 +312,7 @@ impl ViewportWindow {
     }
 
     fn draw_radial_editor(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        let locale = frame.font_locale;
         // Section 1: Current page header & 2-column item grid.
         let label_w = 64.;
         let nav_btn_w = 96.;
@@ -312,7 +320,7 @@ impl ViewportWindow {
         let title_w = (area.width - label_w - nav_btn_w * 2. - gap * 3.).max(100.);
         frame.fitted_text(
             Rect::new(area.x, area.y, label_w, 38.),
-            "本层",
+            Text::ThisPage.get(locale),
             19.,
             frame.colors.secondary,
             Font::Regular,
@@ -327,7 +335,7 @@ impl ViewportWindow {
             frame,
             Rect::new(back_x, area.y, nav_btn_w, 38.),
             R::Back,
-            "上一层",
+            Text::Parent.get(locale),
             !draft.parents.is_empty(),
             false,
         );
@@ -335,7 +343,7 @@ impl ViewportWindow {
             frame,
             Rect::new(back_x + nav_btn_w + gap, area.y, nav_btn_w, 38.),
             R::RemovePage,
-            "删除本层",
+            Text::DeletePage.get(locale),
             draft.can_remove_page(),
             false,
         );
@@ -365,10 +373,11 @@ impl ViewportWindow {
                 item_w,
                 item_h,
             );
+            let display = super::menu_label(&entry.id, entry_label(entry), locale);
             let label = if child(entry).is_some() {
-                format!("{} ›", entry_label(entry))
+                format!("{display} ›")
             } else {
-                entry_label(entry).to_owned()
+                display.to_owned()
             };
             frame.fitted_button(
                 rect,
@@ -382,7 +391,7 @@ impl ViewportWindow {
         if page.entries.is_empty() {
             frame.text(
                 Rect::new(area.x, list_y + 20., area.width, 40.),
-                "本层暂无菜单项，请在下方添加",
+                Text::NoItemsYetAddOneBelow.get(locale),
                 19.,
                 frame.colors.secondary,
                 Align::Center,
@@ -396,7 +405,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x, cursor_y, page_btn_w, 32.),
                 R::ItemPage(-1),
-                "上一页",
+                Text::Previous.get(locale),
                 draft.item_page > 0,
                 false,
             );
@@ -408,7 +417,7 @@ impl ViewportWindow {
                     area.width - page_btn_w * 2.,
                     32.,
                 ),
-                format!("第 {} / {} 页", draft.item_page + 1, total_pages),
+                i18n::page_of(locale, draft.item_page + 1, total_pages),
                 17.,
                 frame.colors.secondary,
                 Align::Center,
@@ -417,7 +426,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.right() - page_btn_w, cursor_y, page_btn_w, 32.),
                 R::ItemPage(1),
-                "下一页",
+                Text::Next.get(locale),
                 start + ITEM_ROWS < page.entries.len(),
                 false,
             );
@@ -428,10 +437,10 @@ impl ViewportWindow {
         let add_gap = 8.;
         let add_w = (area.width - add_gap * 3.) / 4.;
         for (index, (action, title)) in [
-            (R::AddCommand, "添加命令"),
-            (R::NewPage, "新建子菜单"),
-            (R::Link, "引用子菜单"),
-            (R::AddSlot, "添加扩展槽"),
+            (R::AddCommand, Text::AddCommand.get(locale)),
+            (R::NewPage, Text::NewSubmenu.get(locale)),
+            (R::Link, Text::LinkSubmenu.get(locale)),
+            (R::AddSlot, Text::AddSlot.get(locale)),
         ]
         .into_iter()
         .enumerate()
@@ -467,10 +476,11 @@ impl ViewportWindow {
     }
 
     fn draw_radial_item(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+        let locale = frame.font_locale;
         let Some(item) = draft.item() else {
             frame.text(
                 Rect::new(area.x, area.y + 36., area.width, 40.),
-                "选中左侧轮盘扇区或上方项目以编辑属性",
+                Text::SelectASectorOrListItemTo.get(locale),
                 19.,
                 frame.colors.secondary,
                 Align::Center,
@@ -485,7 +495,7 @@ impl ViewportWindow {
         let input_w = (area.width - label_w - move_w * 2. - gap * 3.).max(100.);
         frame.fitted_text(
             Rect::new(area.x, area.y, label_w, 38.),
-            "名称",
+            Text::Name.get(locale),
             19.,
             frame.colors.secondary,
             Font::Regular,
@@ -500,7 +510,7 @@ impl ViewportWindow {
             frame,
             Rect::new(move_x, area.y, move_w, 38.),
             R::Move(-1),
-            "上移",
+            Text::MoveUp.get(locale),
             draft.selected > 0,
             false,
         );
@@ -508,7 +518,7 @@ impl ViewportWindow {
             frame,
             Rect::new(move_x + move_w + gap, area.y, move_w, 38.),
             R::Move(1),
-            "下移",
+            Text::MoveDown.get(locale),
             draft.selected + 1 < draft.page().entries.len(),
             false,
         );
@@ -526,7 +536,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x, row2_y, half_w, 38.),
                 R::MoveToPage,
-                "移至页面",
+                Text::MoveToPage.get(locale),
                 draft.can_remove_item(),
                 false,
             );
@@ -534,7 +544,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x + half_w + gap, row2_y, half_w, 38.),
                 R::Remove,
-                "删除此项",
+                Text::RemoveItem.get(locale),
                 draft.can_remove_item(),
                 false,
             );
@@ -544,13 +554,13 @@ impl ViewportWindow {
         // Row 2: Visibility condition + Move to page + Delete.
         let condition = CONDITIONS.iter().find(|(_, option)| option == when).map_or(
             if matches!(when, MenuCondition::CommandAvailable(_)) {
-                "命令可用"
+                Text::Available.get(locale)
             } else {
-                "已有规则"
+                Text::CustomRule.get(locale)
             },
-            |(label, _)| *label,
+            |(label, _)| i18n::builtin(label, locale),
         );
-        let condition_text = format!("显示：{condition}");
+        let condition_text = i18n::show(locale, condition);
         let move_page_w = 118.;
         let delete_w = 96.;
         let cond_w = (area.width - move_page_w - delete_w - gap * 2.).max(140.);
@@ -566,7 +576,7 @@ impl ViewportWindow {
             frame,
             Rect::new(area.x + cond_w + gap, row2_y, move_page_w, 38.),
             R::MoveToPage,
-            "移至页面",
+            Text::MoveToPage.get(locale),
             draft.can_remove_item(),
             false,
         );
@@ -574,7 +584,7 @@ impl ViewportWindow {
             frame,
             Rect::new(area.right() - delete_w, row2_y, delete_w, 38.),
             R::Remove,
-            "删除",
+            Text::Delete.get(locale),
             draft.can_remove_item(),
             false,
         );
@@ -587,14 +597,14 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x, row3_y, half_w, 38.),
                 R::OpenChild,
-                "编辑子层",
+                Text::EditSubmenu.get(locale),
                 true,
                 false,
             );
             let (action, title) = if command.is_some() {
-                (R::ClearEnter, "清除进入动作")
+                (R::ClearEnter, Text::ClearEntryAction.get(locale))
             } else {
-                (R::EnterCommand, "设置进入动作")
+                (R::EnterCommand, Text::SetEntryAction.get(locale))
             };
             fitted_btn(
                 frame,
@@ -609,12 +619,12 @@ impl ViewportWindow {
             let summary_w = (area.width - change_w - gap).max(120.);
             let summary = descriptor
                 .as_ref()
-                .map(|cmd| format!("动作：{}", cmd.label))
+                .map(|cmd| i18n::action(locale, cmd.display_label(&cmd.label, locale)))
                 .unwrap_or_else(|| {
                     if item.script.is_some() {
-                        "当前脚本不可用".into()
+                        Text::ScriptUnavailable.get(locale).into()
                     } else {
-                        "未绑定命令".into()
+                        Text::NoCommandAssigned.get(locale).into()
                     }
                 });
             frame.fitted_text(
@@ -628,7 +638,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.right() - change_w, row3_y, change_w, 38.),
                 R::ChangeCommand,
-                "更换命令",
+                Text::ChangeCommand.get(locale),
                 draft.can_remove_item(),
                 false,
             );
@@ -654,9 +664,13 @@ impl ViewportWindow {
             let row = params_y + (index - offset) as f32 * 60.;
             let choices = parameter_choices(command, &spec.name);
             let label = if choices.is_empty() {
-                spec.label.clone()
+                descriptor.display_label(&spec.label, locale).to_owned()
             } else {
-                format!("{} · {}", spec.label, choices.join("/"))
+                format!(
+                    "{} · {}",
+                    descriptor.display_label(&spec.label, locale),
+                    choices.join("/")
+                )
             };
             frame.fitted_text(
                 Rect::new(area.x, row, area.width, 22.),
@@ -677,7 +691,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x, nav_y, half_w, 34.),
                 R::ParamPage(-1),
-                "上一组参数",
+                Text::PreviousParameters.get(locale),
                 draft.param_page > 0,
                 false,
             );
@@ -685,7 +699,7 @@ impl ViewportWindow {
                 frame,
                 Rect::new(area.x + half_w + gap, nav_y, half_w, 34.),
                 R::ParamPage(1),
-                "下一组参数",
+                Text::NextParameters.get(locale),
                 offset + PARAM_ROWS < descriptor.params.len(),
                 false,
             );
@@ -699,6 +713,7 @@ impl ViewportWindow {
         draft: &RadialDraft,
         picker: Picker,
     ) {
+        let locale = frame.font_locale;
         let back_w = 136.;
         let gap = 12.;
         self.radial_input(
@@ -710,7 +725,7 @@ impl ViewportWindow {
             frame,
             Rect::new(body.right() - back_w, body.y, back_w, 44.),
             R::ClosePicker,
-            "返回",
+            Text::Back.get(locale),
             true,
             false,
         );
@@ -728,7 +743,7 @@ impl ViewportWindow {
         let row_pitch = (inner.height / PICKER_ROWS as f32).clamp(44., 58.);
         let row_h = (row_pitch - 6.).max(38.);
         for (index, option) in options.iter().enumerate().skip(offset).take(PICKER_ROWS) {
-            let (title, detail) = option.text(draft);
+            let (title, detail) = option.text(draft, locale);
             let text = if detail.is_empty() {
                 title.to_owned()
             } else {
@@ -752,7 +767,7 @@ impl ViewportWindow {
         if options.is_empty() {
             frame.text(
                 Rect::new(inner.x, inner.y + 40., inner.width, 44.),
-                "没有匹配的项目",
+                Text::NoMatches.get(locale),
                 21.,
                 frame.colors.secondary,
                 Align::Center,
@@ -765,7 +780,7 @@ impl ViewportWindow {
             frame,
             Rect::new(body.x, footer_y, page_btn_w, 44.),
             R::PickerPage(-1),
-            "上一页",
+            Text::Previous.get(locale),
             draft.picker_page > 0,
             false,
         );
@@ -777,7 +792,7 @@ impl ViewportWindow {
                 body.width - page_btn_w * 2.,
                 44.,
             ),
-            format!("第 {} / {} 页", draft.picker_page + 1, total_pages),
+            i18n::page_of(locale, draft.picker_page + 1, total_pages),
             19.,
             frame.colors.secondary,
             Align::Center,
@@ -786,13 +801,14 @@ impl ViewportWindow {
             frame,
             Rect::new(body.right() - page_btn_w, footer_y, page_btn_w, 44.),
             R::PickerPage(1),
-            "下一页",
+            Text::Next.get(locale),
             offset + PICKER_ROWS < options.len(),
             false,
         );
     }
 
     fn radial_input(&self, frame: &mut Frame, rect: Rect, field: RadialField) {
+        let locale = frame.font_locale;
         let value = self.radial_field(field);
         let field = TextField::Radial(field);
         self.draw_left_field(frame, rect, field, &value, true);
@@ -802,7 +818,7 @@ impl ViewportWindow {
         {
             frame.text(
                 rect.inset(8.),
-                "搜索命令、页面或扩展槽……",
+                Text::SearchCommandsPagesOrSlots.get(locale),
                 20.,
                 frame.colors.secondary,
                 Align::Left,

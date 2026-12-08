@@ -33,7 +33,7 @@ pub struct PreviewAudio {
     compensate: bool,
     clips: Arc<pcm::ClipCache>,
     last_status: Option<AudioStatus>,
-    last_error: Option<String>,
+    last_error: Option<super::Issue>,
 }
 impl PreviewAudio {
     pub fn analysis_provider(&self, mut provider: CachedAudioProvider) -> CachedAudioProvider {
@@ -82,7 +82,7 @@ impl PreviewAudio {
             }
             Err(err) => {
                 self.retry_at = Some(Instant::now() + Duration::from_secs(1));
-                self.last_error = Some(err.to_string());
+                self.last_error = Some(super::Issue::from_error(err.as_ref()));
                 Err(err)
             }
         }
@@ -102,7 +102,9 @@ impl PreviewAudio {
         if self.music.as_ref().is_some_and(MusicStream::failed) {
             self.stop();
             self.retry_at = Some(now + Duration::from_secs(1));
-            self.last_error = Some("音频输出中断，正在等待设备恢复".into());
+            self.last_error = Some(super::Issue::Detail(
+                "音频输出中断，正在等待设备恢复".into(),
+            ));
         }
         self.retry_at.is_some_and(|at| now >= at)
     }
@@ -121,8 +123,10 @@ impl PreviewAudio {
             .map(MusicStream::status)
             .or(self.last_status)
     }
-    pub fn output_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+    pub fn output_error(&self, locale: arco_presentation::ui::FontLocale) -> Option<String> {
+        self.last_error
+            .as_ref()
+            .map(|error| error.localized(locale))
     }
     pub fn set_volumes(&self, music: u8, effects: u8) {
         self.volume.music.store(music, Ordering::Relaxed);

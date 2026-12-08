@@ -1,5 +1,6 @@
 use arco_chart::TimingGroupId;
 use arco_editor::{Property, PropertyField, PropertyState, ReselectField};
+use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
     Action, Align, FluentColumn, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage, Sprite,
     TextField, tokens,
@@ -83,24 +84,33 @@ impl ViewportWindow {
     }
 
     fn draw_properties(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         use PropertyField::*;
         let editor = &self.chart.editor;
         let active = !editor.has_operation();
         let single = editor.selection().len() == 1;
         let fields = [
-            (Timing, "时间", Some(ReselectField::Timing)),
-            (EndTiming, "结束时间", Some(ReselectField::EndTiming)),
-            (Lane, "轨道", Some(ReselectField::Lane)),
+            (Timing, Text::Time.get(locale), Some(ReselectField::Timing)),
+            (
+                EndTiming,
+                Text::EndTime.get(locale),
+                Some(ReselectField::EndTiming),
+            ),
+            (Lane, Text::Lane.get(locale), Some(ReselectField::Lane)),
             (
                 StartPosition,
-                "开始位置",
+                Text::StartPosition.get(locale),
                 Some(ReselectField::StartPosition),
             ),
-            (EndPosition, "结束位置", Some(ReselectField::EndPosition)),
-            (Curve, "曲线类型", None),
-            (Color, "颜色", None),
-            (Void, "虚实", None),
-            (Group, "时间组", None),
+            (
+                EndPosition,
+                Text::EndPosition.get(locale),
+                Some(ReselectField::EndPosition),
+            ),
+            (Curve, Text::Curve.get(locale), None),
+            (Color, Text::Color.get(locale), None),
+            (Void, Text::ArcType.get(locale), None),
+            (Group, Text::TimingGroup.get(locale), None),
         ];
         let visible: Vec<_> = fields
             .into_iter()
@@ -111,9 +121,12 @@ impl ViewportWindow {
                     PropertyState::Uniform(arco_editor::Property::Group(group)) => {
                         self.group_label(group)
                     }
-                    PropertyState::Uniform(arco_editor::Property::Void(value)) => {
-                        if value { "虚" } else { "实" }.into()
+                    PropertyState::Uniform(arco_editor::Property::Void(value)) => if value {
+                        Text::Trace.get(locale)
+                    } else {
+                        Text::Solid.get(locale)
                     }
+                    .into(),
                     PropertyState::Uniform(value) => property_value(value, &self.chart),
                 };
                 Some((field, label, reselect.filter(|_| single), value))
@@ -126,10 +139,10 @@ impl ViewportWindow {
                 .locate_note(editor.selection()[0])
                 .is_some_and(|note| note.child.is_some())
         {
-            actions.push((Action::SelectParent, "选中所在的 Arc"));
+            actions.push((Action::SelectParent, Text::SelectParentArc.get(locale)));
         }
         if editor.can_separate_arc_taps() {
-            actions.push((Action::SeparateArcTaps, "分离其上的 Arctap"));
+            actions.push((Action::SeparateArcTaps, Text::DetachArctaps.get(locale)));
         }
         let rows = visible.len() + actions.len();
         let top = (120. * layout.bounds.width / 1920. + 10.).max(layout.bar_height);
@@ -143,7 +156,7 @@ impl ViewportWindow {
         float_panel(frame, panel, !layout.properties_docked);
         frame.strong_text(
             Rect::new(panel.x + 22., panel.y + 13., 200., 40.),
-            "音符属性",
+            Text::NoteProperties.get(locale),
             tokens::FONT_PANEL_TITLE,
             frame.colors.text,
             Align::Left,
@@ -152,9 +165,9 @@ impl ViewportWindow {
             Rect::new(panel.right() - 130., panel.y + 13., 108., 40.),
             Action::PinProperties,
             if self.preferences.pin_properties {
-                "取消固定"
+                Text::Unpin.get(locale)
             } else {
-                "固定"
+                Text::Pin.get(locale)
             },
             21.,
             true,
@@ -178,7 +191,7 @@ impl ViewportWindow {
         if rows == 0 {
             frame.text(
                 rect.inset(22.),
-                "选择音符以查看属性",
+                Text::SelectNoteHint.get(locale),
                 tokens::FONT_BODY,
                 frame.colors.secondary,
                 Align::Left,
@@ -274,10 +287,12 @@ impl ViewportWindow {
                     frame,
                     layout,
                     anchor,
-                    &["实", "虚"],
+                    &[Text::Solid.get(locale), Text::Trace.get(locale)],
                     |i| Action::PropertyChoice(field, i),
                     0,
-                    ["实", "虚"].iter().position(|choice| *choice == value),
+                    [Text::Solid.get(locale), Text::Trace.get(locale)]
+                        .iter()
+                        .position(|choice| *choice == value),
                 ),
                 _ => {}
             }
@@ -285,6 +300,7 @@ impl ViewportWindow {
     }
 
     fn draw_timing(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let rect = timing_panel(
             layout,
             if layout.timing_docked {
@@ -302,7 +318,7 @@ impl ViewportWindow {
             && !self.chart.editor.has_operation();
         frame.strong_text(
             Rect::new(x, rect.y + 13., 210., 40.),
-            "Timing 编辑",
+            Text::TimingEditor.get(locale),
             tokens::FONT_PANEL_TITLE,
             frame.colors.text,
             Align::Left,
@@ -311,9 +327,9 @@ impl ViewportWindow {
             Rect::new(rect.right() - 180., rect.y + 13., 108., 40.),
             Action::PinTiming,
             if self.preferences.pin_timing {
-                "取消固定"
+                Text::Unpin.get(locale)
             } else {
-                "固定"
+                Text::Pin.get(locale)
             },
             21.,
             true,
@@ -333,7 +349,7 @@ impl ViewportWindow {
         let y = rect.y + tokens::HEADER_HEIGHT + 14.;
         frame.text(
             Rect::new(x, y, 82., 42.),
-            "时间组",
+            Text::TimingGroup.get(locale),
             tokens::FONT_BODY,
             frame.colors.secondary,
             Align::Left,
@@ -420,9 +436,10 @@ impl ViewportWindow {
     }
 
     fn draw_groups(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let rect = timing_panel(layout, 480.);
         float_panel(frame, rect, true);
-        let content = frame.panel_header(rect, "当前时间组", true);
+        let content = frame.panel_header(rect, Text::ActiveGroup.get(locale), true);
         let x = content.x;
         let enabled = self.chart.document.is_some()
             && !self.chart.is_playing()
@@ -474,7 +491,7 @@ impl ViewportWindow {
         frame.button(
             Rect::new(x, content.bottom() - 44., content.width, 44.),
             Action::AddGroup,
-            "+ 新建时间组",
+            Text::NewGroup.get(locale),
             tokens::FONT_BUTTON,
             enabled,
             false,
@@ -561,13 +578,14 @@ impl ViewportWindow {
     }
 
     fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let rect = timing_panel(layout, 668.);
         frame.side_panel(rect, false);
-        let content = frame.panel_header(rect, "AI 与 MCP", true);
+        let content = frame.panel_header(rect, Text::AiMcp.get(locale), true);
         frame.subtle_button(
             Rect::new(rect.right() - 142., rect.y + 13., 78., 40.),
             Action::SettingsPage(SettingsPage::Agent),
-            "设置",
+            Text::Settings.get(locale),
             tokens::FONT_BUTTON,
             false,
             true,
@@ -603,9 +621,9 @@ impl ViewportWindow {
                 title_row.height,
             ),
             if running {
-                "本地 MCP 服务 · 运行中"
+                Text::LocalMcpServerRunning.get(locale)
             } else {
-                "本地 MCP 服务 · 未启动"
+                Text::LocalMcpServerStopped.get(locale)
             },
             tokens::FONT_BODY,
             if running {
@@ -628,9 +646,9 @@ impl ViewportWindow {
             btns[0],
             Action::McpToggle,
             if running {
-                "停止服务"
+                Text::StopServer.get(locale)
             } else {
-                "启动服务"
+                Text::StartServer.get(locale)
             },
             tokens::FONT_BUTTON,
             true,
@@ -639,7 +657,7 @@ impl ViewportWindow {
         frame.button(
             btns[1],
             Action::McpCopyEndpoint,
-            "复制地址",
+            Text::CopyAddress.get(locale),
             tokens::FONT_BUTTON,
             true,
             false,
@@ -647,33 +665,37 @@ impl ViewportWindow {
 
         // 2. AI permission mode switcher
         if col.fits(118.) {
-            frame.section_label(col.next(26.), "AI 权限模式");
+            frame.section_label(col.next(26.), Text::AiPermissions.get(locale));
             let seg_rect = col.next(48.);
             frame.segmented_control(
                 seg_rect,
                 &[
                     SegmentedItem::new(
                         Action::AgentMode(0),
-                        "只读",
+                        Text::ReadOnly.get(locale),
                         self.agent_mode == AgentPermissionMode::ReadOnly,
                     ),
                     SegmentedItem::new(
                         Action::AgentMode(1),
-                        "仅提案",
+                        Text::Propose.get(locale),
                         self.agent_mode == AgentPermissionMode::ProposeOnly,
                     ),
                     SegmentedItem::new(
                         Action::AgentMode(2),
-                        "直接编辑",
+                        Text::Edit.get(locale),
                         self.agent_mode == AgentPermissionMode::FullEdit,
                     ),
                 ],
                 tokens::FONT_BUTTON,
             );
             let mode_hint = match self.agent_mode {
-                AgentPermissionMode::ReadOnly => "仅允许查谱、看图与遮挡检测，禁止修改",
-                AgentPermissionMode::ProposeOnly => "默认：修改先以幽灵预览呈现，由你确认",
-                AgentPermissionMode::FullEdit => "允许直接写入谱面（Ctrl+Z 可一步撤销）",
+                AgentPermissionMode::ReadOnly => {
+                    Text::InspectChartsImagesAndOcclusionWithoutEditing.get(locale)
+                }
+                AgentPermissionMode::ProposeOnly => {
+                    Text::PreviewProposedEditsBeforeAcceptingThem.get(locale)
+                }
+                AgentPermissionMode::FullEdit => Text::WriteToTheChartDirectlyUndoWith.get(locale),
             };
             frame.text(
                 col.next(26.),
@@ -693,9 +715,9 @@ impl ViewportWindow {
             frame.strong_text(
                 prop_col.next(28.),
                 if staging.is_some() {
-                    "待审幽灵提案"
+                    Text::PendingPreview.get(locale)
                 } else {
-                    "待审提案 · 无"
+                    Text::NoPendingProposals.get(locale)
                 },
                 tokens::FONT_BODY,
                 if staging.is_some() {
@@ -706,14 +728,8 @@ impl ViewportWindow {
                 Align::Left,
             );
             let detail = staging.map_or_else(
-                || "AI 或脚本预览提交后将显示于此".to_owned(),
-                |s| {
-                    format!(
-                        "{}（{} 步操作）",
-                        s.transaction.label,
-                        s.transaction.ops.len()
-                    )
-                },
+                || Text::AiAndScriptPreviewsAppearHere.get(locale).to_owned(),
+                |s| i18n::steps(locale, &s.transaction.label, s.transaction.ops.len()),
             );
             frame.text(
                 prop_col.next(26.),
@@ -727,7 +743,7 @@ impl ViewportWindow {
             frame.button(
                 p_btns[0],
                 Action::AgentAcceptProposal,
-                "接受提案",
+                Text::AcceptProposal.get(locale),
                 tokens::FONT_BUTTON,
                 staging.is_some(),
                 staging.is_some(),
@@ -735,7 +751,7 @@ impl ViewportWindow {
             frame.button(
                 p_btns[1],
                 Action::AgentRejectProposal,
-                "拒绝提案",
+                Text::RejectProposal.get(locale),
                 tokens::FONT_BUTTON,
                 staging.is_some(),
                 false,
@@ -750,7 +766,7 @@ impl ViewportWindow {
             let script_count = self.scripts.tools().len();
             frame.text(
                 Rect::new(inner.x + 6., inner.y, inner.width - 144., inner.height),
-                format!("Lua 脚本工具 · {script_count} 个"),
+                i18n::lua_tool_count(locale, script_count),
                 tokens::FONT_SUBTITLE,
                 frame.colors.secondary,
                 Align::Left,
@@ -758,7 +774,7 @@ impl ViewportWindow {
             frame.button(
                 Rect::new(inner.right() - 126., inner.y, 126., 44.),
                 Action::AgentReloadScripts,
-                "重载脚本",
+                Text::ReloadScripts.get(locale),
                 tokens::FONT_BUTTON,
                 true,
                 false,

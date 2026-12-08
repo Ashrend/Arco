@@ -2,6 +2,7 @@ use super::{
     Action, Align, EditMark, Elevation, Font, Frame, Layout, Paint, Panel, Rect, Sprite,
     TextEffect, TextField,
 };
+use crate::ui::i18n::Text;
 
 pub struct EditorHud<'a> {
     pub chart_loaded: bool,
@@ -110,6 +111,7 @@ fn combo_label(frame: &mut Frame, state: &EditorHud<'_>, combo_width: f32, combo
 }
 
 pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
+    let locale = frame.font_locale;
     let [x, y] = layout.bounds.center();
     let card_w = 680.0f32.min((layout.bounds.width - 80.).max(360.));
     let card_h = 276.;
@@ -119,22 +121,22 @@ pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
     frame.block(card);
     frame.strong_text(
         Rect::new(card.x + 36., card.y + 32., card.width - 72., 54.),
-        "欢迎使用 Arco",
+        Text::WelcomeToArco.get(locale),
         38.,
         frame.colors.text,
         Align::Left,
     );
     frame.text(
         Rect::new(card.x + 36., card.y + 98., card.width - 72., 40.),
-        "选择歌曲工程文件夹，开始编辑谱面。",
+        Text::WelcomeDescription.get(locale),
         25.,
         frame.colors.secondary,
         Align::Left,
     );
     frame.dialog_button(
-        Rect::new(card.x + 36., card.bottom() - 88., 284., 54.),
+        Rect::new(card.x + 36., card.bottom() - 86., 304., 54.),
         Action::Open,
-        "打开谱面文件夹",
+        Text::OpenChartFolder.get(locale),
         true,
         true,
     );
@@ -460,6 +462,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
 }
 
 fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
+    let locale = frame.font_locale;
     let player = layout.player;
     let opacity = ((1. - player) * state.chrome_opacity).clamp(0., 1.);
     let interactive = !state.full_window && player < 0.01;
@@ -589,7 +592,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         let density_label_w = 108. * scale;
         frame.text(
             Rect::new(lx, y, density_label_w, btn_h),
-            "节拍细分",
+            Text::Subdivision.get(locale),
             24.,
             frame.colors.secondary,
             Align::Left,
@@ -609,7 +612,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         let group_label_w = 132. * scale;
         frame.text(
             Rect::new(lx, y, group_label_w, btn_h),
-            "当前时间组",
+            Text::ActiveGroup.get(locale),
             24.,
             frame.colors.secondary,
             Align::Left,
@@ -646,7 +649,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 (rate_btn_x - 10. * scale - rate_label_x).max(0.),
                 btn_h,
             ),
-            "乐曲播放速度",
+            Text::PlaybackRate.get(locale),
             24.,
             frame.colors.secondary,
             Align::Right,
@@ -655,6 +658,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
 }
 
 fn top_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
+    let locale = frame.font_locale;
     let scale = (layout.bar_height / 64.).clamp(1.0, 1.35);
     let height = 42. * scale;
     let y = (layout.bar_height - height) * 0.5;
@@ -662,14 +666,22 @@ fn top_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     let start_x = width * (PLAY_END / 1920.) + 20.;
     let available = (width * (SONG_START / 1920.) - 20. - start_x).max(200.);
     let labels = [
-        ("音符流速", TextField::Velocity, 108.0f32 * scale),
-        ("基准 BPM", TextField::BaseBpm, 114.0f32 * scale),
-        ("偏移", TextField::Offset, 56.0f32 * scale),
+        (
+            Text::ScrollSpeed.get(locale),
+            TextField::Velocity,
+            108.0f32 * scale,
+        ),
+        (
+            Text::BaseBpm.get(locale),
+            TextField::BaseBpm,
+            114.0f32 * scale,
+        ),
+        (Text::Offset.get(locale), TextField::Offset, 56.0f32 * scale),
         (
             if state.chart_clock {
-                "谱面时间"
+                Text::ChartTime.get(locale)
             } else {
-                "音频时间"
+                Text::AudioTime.get(locale)
             },
             TextField::Time,
             108.0f32 * scale,
@@ -747,6 +759,7 @@ fn top_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
 }
 
 fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
+    let locale = frame.font_locale;
     // Anchor below the skin's playback button, whose size follows the window width.
     let top = (layout.bounds.width * (120. / 1920.) + 14.).max(134.);
     let bottom = layout.bounds.height - layout.bar_height;
@@ -776,9 +789,9 @@ fn left_bar(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         sort,
         Action::Sort,
         if state.sort_by_type {
-            "按类别"
+            Text::ByType.get(locale)
         } else {
-            "按时间"
+            Text::ByTime.get(locale)
         },
         22. * scale,
         Font::Regular,

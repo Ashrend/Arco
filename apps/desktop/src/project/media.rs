@@ -1,3 +1,5 @@
+use crate::project::Issue;
+use arco_presentation::ui::i18n::Text;
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -50,7 +52,7 @@ impl ProjectMedia {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("{} 中没有可读取的难度音频或 base 音频", root.display()),
+                    Issue::Context(Text::MissingProjectAudio, root.display().to_string()),
                 )
             })?;
         let cover = [key.as_str(), "base"]

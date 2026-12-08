@@ -71,7 +71,7 @@ pub enum ObsEvent {
     Status(bool),
     Started,
     Stopped,
-    Error(String),
+    Error(arco_presentation::ui::i18n::Text, String),
 }
 
 pub struct ObsWorker {
@@ -135,7 +135,10 @@ fn run(incoming: &Receiver<ObsCommand>, outgoing: &Sender<ObsEvent>) {
                         connection = Some(connected);
                     }
                     Err(error) => {
-                        let _ = outgoing.send(ObsEvent::Error(format!("OBS 连接失败 · {error}")));
+                        let _ = outgoing.send(ObsEvent::Error(
+                            arco_presentation::ui::i18n::Text::ObsConnectFailed,
+                            error.to_string(),
+                        ));
                         let _ = outgoing.send(ObsEvent::Offline);
                     }
                 }
@@ -159,8 +162,10 @@ fn run(incoming: &Receiver<ObsCommand>, outgoing: &Sender<ObsEvent>) {
                             let _ = outgoing.send(ObsEvent::Started);
                         }
                         Err(error) => {
-                            let _ = outgoing
-                                .send(ObsEvent::Error(format!("OBS 无法开始录制 · {error}")));
+                            let _ = outgoing.send(ObsEvent::Error(
+                                arco_presentation::ui::i18n::Text::ObsStartFailed,
+                                error.to_string(),
+                            ));
                         }
                     }
                 }
@@ -172,8 +177,10 @@ fn run(incoming: &Receiver<ObsCommand>, outgoing: &Sender<ObsEvent>) {
                             let _ = outgoing.send(ObsEvent::Stopped);
                         }
                         Err(error) => {
-                            let _ = outgoing
-                                .send(ObsEvent::Error(format!("OBS 无法停止录制 · {error}")));
+                            let _ = outgoing.send(ObsEvent::Error(
+                                arco_presentation::ui::i18n::Text::ObsStopFailed,
+                                error.to_string(),
+                            ));
                         }
                     }
                 } else {

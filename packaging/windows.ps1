@@ -66,7 +66,10 @@ try {
         [void]$notices.AppendLine("`n===== $label =====`n")
         [void]$notices.AppendLine([IO.File]::ReadAllText($file))
     }
-    Add-Notice 'Noto Sans CJK · Copyright 2014–2021 Adobe' (Join-Path $root 'assets/fonts/OFL-NotoSansCJK.txt')
+    Add-Notice 'Desktop font sources and checksums' (Join-Path $root 'assets/fonts/README.md')
+    Add-Notice 'Inter' (Join-Path $root 'assets/fonts/OFL-Inter.txt')
+    Add-Notice 'IBM Plex Sans SC / TC / JP' (Join-Path $root 'assets/fonts/OFL-IBMPlex.txt')
+    Add-Notice 'Song info HUD fallback' (Join-Path $root 'assets/hud/NOTICE.txt')
     $skin = Join-Path $root 'assets/skins/Arco'
     foreach ($file in 'README.md', 'LICENSE', 'LICENSE.texture', 'Fonts/OFL-Exo.txt', 'Fonts/OFL-NotoSans.txt', 'Icon/LICENSE-MDI.txt', 'Icon/LICENSE-Apache-2.0.txt') {
         Add-Notice "Skin/$file" (Join-Path $skin $file)

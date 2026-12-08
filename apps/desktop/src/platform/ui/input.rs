@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::time::Instant;
 
 use arco_chart::{ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes};
@@ -381,6 +382,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_pointer_released(&mut self) {
+        let locale = self.preferences.ui_locale;
         if self.ui.slider.take().is_some() && self.ui.pressed == Some(Action::Seek) {
             self.chart.finish_scrub();
         }
@@ -395,7 +397,7 @@ impl ViewportWindow {
             )
         ) && let Err(error) = self.preferences.save(&self.preferences_path)
         {
-            self.announce(format!("设置保存失败 · {error}"));
+            self.announce(i18n::could_not_save_settings(locale, error));
         }
     }
 
@@ -787,6 +789,7 @@ impl ViewportWindow {
     }
 
     fn commit_field(&mut self) {
+        let locale = self.preferences.ui_locale;
         let Some(input) = self.ui.focus.take() else {
             return;
         };
@@ -801,16 +804,22 @@ impl ViewportWindow {
                 input.field,
                 TextField::AudioDeviceBuffer | TextField::AudioInputBuffer
             ) {
-                self.messages
-                    .push_back(super::Message::error("音频设置", &error.to_string()));
+                self.messages.push_back(super::Message::error(
+                    Text::AudioSettings.get(locale),
+                    &crate::project::Issue::from_error(error.as_ref()).localized(locale),
+                ));
             } else {
-                self.announce(error.to_string());
+                self.announce(
+                    crate::project::Issue::from_error(error.as_ref())
+                        .localized(self.preferences.ui_locale),
+                );
             }
         }
         self.chart.refresh_timeline();
     }
 
     fn apply_field(&mut self, field: TextField, input: &str) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         let input = input.trim();
         match field {
             TextField::Songlist(field) => {
@@ -825,7 +834,7 @@ impl ViewportWindow {
             TextField::Velocity => {
                 let velocity: f32 = parse(input)?;
                 if !velocity.is_finite() {
-                    return Err(invalid("流速必须是有效数值"));
+                    return Err(invalid(Text::EnterAValidScrollSpeed.get(locale)));
                 }
                 self.run_ui_command(&format!(
                     "velocity {}",
@@ -835,7 +844,7 @@ impl ViewportWindow {
             TextField::Density => {
                 let density: f32 = parse(input)?;
                 if !density.is_finite() || density <= 0. || density > 64. {
-                    return Err(invalid("节拍细分须大于 0 且不超过 64"));
+                    return Err(invalid(Text::SubdivisionMustBeGreaterThan0And.get(locale)));
                 }
                 self.chart.grid_density = density;
             }
@@ -844,7 +853,9 @@ impl ViewportWindow {
                 self.chart.editor.set_property(property)?;
             }
             TextField::Timing(id) => {
-                let mut timing = self.timing(id).ok_or_else(|| invalid("Timing 已不存在"))?;
+                let mut timing = self
+                    .timing(id)
+                    .ok_or_else(|| invalid(Text::TimingNoLongerExists.get(locale)))?;
                 let mut parts = input.split(',').map(str::trim);
                 let [time, bpm, beats] = std::array::from_fn(|_| parts.next().unwrap_or_default());
                 timing.timing = ChartTimeMs(i64::from(parse::<i32>(time)?));
@@ -858,8 +869,8 @@ impl ViewportWindow {
                     .set_group_attributes(id, TimingGroupAttributes::from_text(input))?;
             }
             TextField::GridX | TextField::GridY => {
-                let positions =
-                    parse_grid(input).ok_or_else(|| invalid("坐标格式例如 -0.5>1.5/0.25;0.5"))?;
+                let positions = parse_grid(input)
+                    .ok_or_else(|| invalid(Text::CoordinateFormat05150.get(locale)))?;
                 let mut prefs = self.preferences.clone();
                 if field == TextField::GridX {
                     prefs.grid_x = input.into();
@@ -877,7 +888,7 @@ impl ViewportWindow {
             TextField::MusicVolume | TextField::EffectVolume => {
                 let value: f32 = parse(input)?;
                 if !value.is_finite() {
-                    return Err(invalid("音量须为有效数值"));
+                    return Err(invalid(Text::EnterAValidVolume.get(locale)));
                 }
                 let value = (value.clamp(0., 1.) * 100.).round() as u8;
                 let mut prefs = self.preferences.clone();
@@ -939,6 +950,8 @@ fn is_dropdown(action: Action) -> bool {
         action,
         Action::TimingGroupOptions
             | Action::PropertyOptions(_)
+            | Action::SelectLanguage(_)
+            | Action::Language
             | Action::Resolution
             | Action::Fps
             | Action::AudioApi

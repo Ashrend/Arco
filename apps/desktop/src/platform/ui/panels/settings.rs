@@ -3,19 +3,19 @@ use crate::{
     platform::ui::input::volume_text,
     project::{Appearance, SpectrumFrequency, SpectrumPreferences},
 };
+use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
     Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
     dialog_rect, tokens,
 };
 use arco_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
-const FPS_LABELS: [&str; 6] = ["自动确定", "30", "60", "90", "120", "144"];
 
 impl ViewportWindow {
     pub(in crate::platform::ui) fn settings_option_last_row(&self) -> usize {
         match self.ui.dropdown {
             Some(Action::Resolution) => RESOLUTIONS.len() - SETTINGS_VISIBLE_ROWS,
-            Some(Action::Fps) => FPS_LABELS.len() - SETTINGS_VISIBLE_ROWS,
+            Some(Action::Fps) => super::FPS_VALUES.len() - SETTINGS_VISIBLE_ROWS,
             Some(Action::AudioApi) => {
                 (1 + self.ui.audio_apis.len()).saturating_sub(SETTINGS_VISIBLE_ROWS)
             }
@@ -65,22 +65,27 @@ impl ViewportWindow {
         }
     }
 }
-const PAGES: [(SettingsPage, &str, Sprite); 11] = [
-    (SettingsPage::Appearance, "外观", Sprite::Settings),
-    (SettingsPage::Video, "视频", Sprite::Camera),
-    (SettingsPage::Editing, "编辑与播放", Sprite::Timeline),
-    (SettingsPage::Skin, "皮肤", Sprite::Skin),
-    (SettingsPage::Volume, "音频", Sprite::Volume),
-    (SettingsPage::Hotkeys, "快捷键", Sprite::Hotkeys),
-    (SettingsPage::Grid, "网格线", Sprite::Grid),
-    (SettingsPage::Spectrum, "轨道频谱", Sprite::Volume),
-    (SettingsPage::RadialMenu, "右键轮盘", Sprite::Settings),
-    (SettingsPage::Agent, "AI 与 MCP", Sprite::Agent),
-    (SettingsPage::About, "关于", Sprite::Folder),
+const PAGES: [(SettingsPage, Text, Sprite); 11] = [
+    (SettingsPage::Appearance, Text::Appearance, Sprite::Settings),
+    (SettingsPage::Video, Text::Video, Sprite::Camera),
+    (
+        SettingsPage::Editing,
+        Text::EditingPlayback,
+        Sprite::Timeline,
+    ),
+    (SettingsPage::Skin, Text::Skin, Sprite::Skin),
+    (SettingsPage::Volume, Text::Audio, Sprite::Volume),
+    (SettingsPage::Hotkeys, Text::Shortcuts, Sprite::Hotkeys),
+    (SettingsPage::Grid, Text::Grid, Sprite::Grid),
+    (SettingsPage::Spectrum, Text::Spectrum, Sprite::Volume),
+    (SettingsPage::RadialMenu, Text::RadialMenu, Sprite::Settings),
+    (SettingsPage::Agent, Text::AiMcp, Sprite::Agent),
+    (SettingsPage::About, Text::About, Sprite::Folder),
 ];
 
 impl ViewportWindow {
     pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let page = self.ui.settings_page;
         let rect = dialog_rect(layout, 1440., 880.);
         frame.block(layout.bounds);
@@ -92,7 +97,7 @@ impl ViewportWindow {
         frame.tint(nav, Sprite::Card, frame.colors.surface);
         frame.strong_text(
             Rect::new(nav.x + 26., nav.y + 22., nav.width - 52., 54.),
-            "设置",
+            Text::Settings.get(locale),
             42.,
             frame.colors.text,
             Align::Left,
@@ -103,6 +108,7 @@ impl ViewportWindow {
         let nav_row_h = (nav_pitch - 8.).max(44.);
         let icon_sz = (nav_row_h * 0.48).clamp(24., 32.);
         for (i, (item, label, icon)) in PAGES.into_iter().enumerate() {
+            let label = label.get(locale);
             let selected = item == page;
             let row = Rect::new(
                 nav.x + 12.,
@@ -161,8 +167,8 @@ impl ViewportWindow {
                 let card = frame.setting_card_reserved(
                     body,
                     0,
-                    "应用主题",
-                    "选择编辑器窗口和控件的颜色",
+                    Text::AppTheme.get(locale),
+                    Text::ColorsForTheEditorAndItsControls.get(locale),
                     404.,
                 );
                 frame.segmented_control(
@@ -170,17 +176,17 @@ impl ViewportWindow {
                     &[
                         SegmentedItem::new(
                             Action::SystemAppearance,
-                            "跟随系统",
+                            Text::System.get(locale),
                             self.preferences.appearance == Appearance::System,
                         ),
                         SegmentedItem::new(
                             Action::LightAppearance,
-                            "浅色",
+                            Text::Light.get(locale),
                             self.preferences.appearance == Appearance::Light,
                         ),
                         SegmentedItem::new(
                             Action::DarkAppearance,
-                            "深色",
+                            Text::Dark.get(locale),
                             self.preferences.appearance == Appearance::Dark,
                         ),
                     ],
@@ -189,16 +195,16 @@ impl ViewportWindow {
                 let material = frame.setting_card_reserved(
                     body,
                     1,
-                    "云母材质",
-                    "为窗口背景添加柔和色差与细纹",
+                    Text::MicaTexture.get(locale),
+                    Text::AddASubtleTextureToTheWindow.get(locale),
                     118.,
                 );
                 toggle(frame, material, Action::ToggleMica, self.preferences.mica);
                 let motion = frame.setting_card_reserved(
                     body,
                     2,
-                    "界面动效",
-                    "按钮反馈和窗口打开过渡",
+                    Text::Motion.get(locale),
+                    Text::AnimateButtonsAndWindowTransitions.get(locale),
                     118.,
                 );
                 toggle(
@@ -207,17 +213,46 @@ impl ViewportWindow {
                     Action::ToggleMotion,
                     self.preferences.ui_motion,
                 );
+                let card = setting_card(
+                    frame,
+                    body,
+                    3,
+                    Text::Language.get(locale),
+                    Text::LanguageHint.get(locale),
+                );
+                let anchor = value_rect(card);
+                frame.dropdown(anchor, Action::Language, locale.native_name(), true);
+                if self.ui.dropdown == Some(Action::Language) {
+                    let choices = arco_presentation::ui::FontLocale::ALL;
+                    self.draw_settings_options(
+                        frame,
+                        layout,
+                        below(anchor),
+                        &choices.map(|l| l.native_name()),
+                        locale.native_name(),
+                        |i| Action::SelectLanguage(choices[usize::from(i)]),
+                    );
+                }
             }
             SettingsPage::Editing => {
                 self.number_setting(
                     frame,
                     body,
                     0,
-                    ("撤销次数", "保留的编辑历史步数"),
+                    (
+                        Text::UndoHistory.get(locale),
+                        Text::NumberOfEditsToKeep.get(locale),
+                    ),
                     TextField::UndoLimit,
                     self.preferences.undo_buffer_size.to_string(),
                 );
-                let card = setting_card(frame, body, 1, "音画同步", "根据音频设备输出时刻同步预览");
+                let card = setting_card(
+                    frame,
+                    body,
+                    1,
+                    Text::SyncToAudio.get(locale),
+                    Text::MatchPreviewTimingToTheAudioDevice.get(locale),
+                );
                 toggle(
                     frame,
                     card,
@@ -228,7 +263,10 @@ impl ViewportWindow {
                     frame,
                     body,
                     2,
-                    ("全局音频偏移", "毫秒"),
+                    (
+                        Text::GlobalAudioOffset.get(locale),
+                        Text::Milliseconds.get(locale),
+                    ),
                     TextField::GlobalOffset,
                     self.preferences.global_audio_offset.to_string(),
                 );
@@ -236,8 +274,8 @@ impl ViewportWindow {
                     frame,
                     body,
                     3,
-                    "Arcade 兼容模式",
-                    "开启：新建与保存使用 Arcade；关闭：使用 project.arco",
+                    Text::ArcadeCompatibilityMode.get(locale),
+                    Text::CompatibilityDescription.get(locale),
                 );
                 toggle(
                     frame,
@@ -250,8 +288,16 @@ impl ViewportWindow {
             SettingsPage::Spectrum => self.spectrum_settings(frame, body),
             SettingsPage::Grid => {
                 for (i, (label, field, value)) in [
-                    ("横向网格", TextField::GridX, &self.preferences.grid_x),
-                    ("纵向网格", TextField::GridY, &self.preferences.grid_y),
+                    (
+                        Text::HorizontalGrid.get(locale),
+                        TextField::GridX,
+                        &self.preferences.grid_x,
+                    ),
+                    (
+                        Text::VerticalGrid.get(locale),
+                        TextField::GridY,
+                        &self.preferences.grid_y,
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -262,9 +308,9 @@ impl ViewportWindow {
                         i,
                         label,
                         if i == 0 {
-                            "X 轴范围与间隔"
+                            Text::XAxisRangeAndSpacing.get(locale)
                         } else {
-                            "Y 轴范围与间隔"
+                            Text::YAxisRangeAndSpacing.get(locale)
                         },
                     );
                     self.draw_left_field(
@@ -280,8 +326,8 @@ impl ViewportWindow {
                 let perm = frame.setting_card_reserved(
                     body,
                     0,
-                    "AI 权限模式",
-                    "控制 AI Agent 编辑谱面的权限（默认仅提案）",
+                    Text::AiPermissions.get(locale),
+                    Text::ChooseHowAgentsMayEditChartsDefault.get(locale),
                     404.,
                 );
                 frame.segmented_control(
@@ -289,17 +335,17 @@ impl ViewportWindow {
                     &[
                         SegmentedItem::new(
                             Action::AgentMode(0),
-                            "只读",
+                            Text::ReadOnly.get(locale),
                             self.agent_mode == AgentPermissionMode::ReadOnly,
                         ),
                         SegmentedItem::new(
                             Action::AgentMode(1),
-                            "仅提案",
+                            Text::Propose.get(locale),
                             self.agent_mode == AgentPermissionMode::ProposeOnly,
                         ),
                         SegmentedItem::new(
                             Action::AgentMode(2),
-                            "直接编辑",
+                            Text::Edit.get(locale),
                             self.agent_mode == AgentPermissionMode::FullEdit,
                         ),
                     ],
@@ -314,11 +360,11 @@ impl ViewportWindow {
                 let svc = frame.setting_card_reserved(
                     body,
                     1,
-                    "实时 MCP 服务",
+                    Text::LiveMcpServer.get(locale),
                     if running {
                         &endpoint
                     } else {
-                        "仅监听本机 127.0.0.1，支持实时联动与 GPU 预览"
+                        Text::LocalConnectionsAndGpuPreviewsOn127.get(locale)
                     },
                     324.,
                 );
@@ -326,9 +372,9 @@ impl ViewportWindow {
                     Rect::new(svc.right() - 318., svc.y + 26., 140., 48.),
                     Action::McpToggle,
                     if running {
-                        "停止服务"
+                        Text::StopServer.get(locale)
                     } else {
-                        "启动服务"
+                        Text::StartServer.get(locale)
                     },
                     tokens::FONT_BUTTON,
                     true,
@@ -337,7 +383,7 @@ impl ViewportWindow {
                 frame.button(
                     Rect::new(svc.right() - 166., svc.y + 26., 140., 48.),
                     Action::McpCopyEndpoint,
-                    "复制地址",
+                    Text::CopyAddress.get(locale),
                     tokens::FONT_BUTTON,
                     true,
                     false,
@@ -345,8 +391,8 @@ impl ViewportWindow {
                 let auto = frame.setting_card_reserved(
                     body,
                     2,
-                    "启动时自动开启 MCP",
-                    "打开桌面编辑器时自动监听本地 MCP 端口",
+                    Text::StartMcpOnLaunch.get(locale),
+                    Text::ListenOnTheLocalMcpPortWhen.get(locale),
                     118.,
                 );
                 toggle(
@@ -359,29 +405,43 @@ impl ViewportWindow {
                     frame,
                     body,
                     3,
-                    ("MCP 监听端口", "本机 127.0.0.1 端口号（1024–65535）"),
+                    (
+                        Text::McpPort.get(locale),
+                        Text::LocalPortOn127001.get(locale),
+                    ),
                     TextField::McpPort,
                     self.preferences.mcp_port.to_string(),
                 );
                 let script_count = self.scripts.tools().len();
-                let scripts_sub = format!("已加载 {script_count} 个 ExternalTools Lua 脚本");
-                let scripts_card =
-                    frame.setting_card_reserved(body, 4, "Lua 脚本工具", &scripts_sub, 264.);
+                let scripts_sub = i18n::loaded_externaltools_lua_scripts(locale, script_count);
+                let scripts_card = frame.setting_card_reserved(
+                    body,
+                    4,
+                    Text::LuaTools.get(locale),
+                    &scripts_sub,
+                    264.,
+                );
                 frame.button(
                     value_rect(scripts_card),
                     Action::AgentReloadScripts,
-                    "重载脚本",
+                    Text::ReloadScripts.get(locale),
                     tokens::FONT_BUTTON,
                     true,
                     false,
                 );
             }
             SettingsPage::About => {
-                let fonts = setting_card(frame, body, 2, "界面字体", "Noto Sans CJK · Noto Sans");
+                let fonts = setting_card(
+                    frame,
+                    body,
+                    2,
+                    Text::InterfaceFonts.get(locale),
+                    "Inter · IBM Plex Sans SC / TC / JP",
+                );
                 frame.button(
                     value_rect(fonts),
                     Action::FontLicense,
-                    "字体许可",
+                    Text::FontLicenses.get(locale),
                     22.,
                     true,
                     false,
@@ -392,25 +452,35 @@ impl ViewportWindow {
                     body,
                     0,
                     "Arco",
-                    concat!(
-                        "版本 ",
+                    &format!(
+                        "{}{}   ·   {}",
+                        Text::VersionPrefix.get(locale),
                         env!("CARGO_PKG_VERSION"),
-                        "   ·   ",
                         env!("CARGO_PKG_LICENSE")
                     ),
                 );
-                let card =
-                    setting_card(frame, body, 1, "运行日志", "查看窗口、图形与工程的运行记录");
+                let card = setting_card(
+                    frame,
+                    body,
+                    1,
+                    Text::RuntimeLog.get(locale),
+                    Text::WindowGraphicsAndProjectEvents.get(locale),
+                );
                 frame.button(
                     value_rect(card),
                     Action::OpenLog,
-                    "打开日志",
+                    Text::OpenLog.get(locale),
                     22.,
                     true,
                     false,
                 );
-                let monitor =
-                    setting_card(frame, body, 3, "性能监视", "在右下角显示设备负载与渲染统计");
+                let monitor = setting_card(
+                    frame,
+                    body,
+                    3,
+                    Text::PerformanceMonitor.get(locale),
+                    Text::ShowDeviceLoadAndRenderingStatsIn.get(locale),
+                );
                 toggle(
                     frame,
                     monitor,
@@ -440,13 +510,14 @@ impl ViewportWindow {
         self.draw_left_field(frame, value_rect(card), field, &value, true);
     }
     fn video_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
+        let locale = frame.font_locale;
         let prefs = &self.preferences;
         let resolution = value_rect(setting_card(
             frame,
             body,
             0,
-            "窗口分辨率",
-            "窗口模式下的客户区尺寸",
+            Text::WindowResolution.get(locale),
+            Text::ContentSizeInWindowedMode.get(locale),
         ));
         frame.dropdown(
             resolution,
@@ -454,37 +525,44 @@ impl ViewportWindow {
             &prefs.screen_resolution,
             !prefs.fullscreen,
         );
-        let screen = setting_card(frame, body, 1, "全屏", "使用显示器的当前分辨率");
+        let screen = setting_card(
+            frame,
+            body,
+            1,
+            Text::FullScreen.get(locale),
+            Text::UseTheCurrentDisplayResolution.get(locale),
+        );
         toggle(frame, screen, Action::ToggleFullscreen, prefs.fullscreen);
         let fps = value_rect(setting_card(
             frame,
             body,
             2,
-            "帧数限制",
-            "播放及连续刷新时的最高帧率",
+            Text::FrameLimit.get(locale),
+            Text::MaximumFrameRateDuringPlaybackAndRedraws.get(locale),
         ));
+        let fps_labels = [Text::Auto.get(locale), "30", "60", "90", "120", "144"];
         let rate = if prefs.target_frame_rate < 0 {
-            FPS_LABELS[0].into()
+            fps_labels[0].into()
         } else {
             prefs.target_frame_rate.to_string()
         };
         frame.dropdown(fps, Action::Fps, &rate, true);
         for (i, (label, description, action, enabled)) in [
             (
-                "垂直同步",
-                "与显示器刷新同步呈现",
+                Text::Vsync.get(locale),
+                Text::PresentFramesInSyncWithTheDisplay.get(locale),
                 Action::ToggleVsync,
                 prefs.vsync,
             ),
             (
-                "抗锯齿",
-                "平滑视口内的高对比边缘",
+                Text::Antialiasing.get(locale),
+                Text::SmoothHighContrastEdgesInTheViewport.get(locale),
                 Action::ToggleAntialiasing,
                 prefs.antialiasing,
             ),
             (
-                "后处理",
-                "对视口画面应用轻度锐化",
+                Text::PostProcessing.get(locale),
+                Text::ApplyLightSharpeningToTheViewport.get(locale),
                 Action::ToggleSharpen,
                 prefs.sharpen,
             ),
@@ -508,7 +586,7 @@ impl ViewportWindow {
                 frame,
                 layout,
                 below(fps),
-                &FPS_LABELS,
+                &fps_labels,
                 &rate,
                 Action::SelectFps,
             ),
@@ -517,17 +595,18 @@ impl ViewportWindow {
     }
 
     fn spectrum_settings(&self, frame: &mut Frame, body: Rect) {
+        let locale = frame.font_locale;
         let prefs = self.preferences.spectrum;
         for (i, (title, description, action, value)) in [
             (
-                "启用轨道频谱",
-                "在轨道上显示歌曲的对数频谱",
+                Text::TrackSpectrum.get(locale),
+                Text::ShowTheSongSLogFrequencySpectrum.get(locale),
                 Action::ToggleSpectrum,
                 prefs.enabled,
             ),
             (
-                "播放与录制时隐藏",
-                "纯预览和 OBS 录制也使用此设置",
+                Text::HideDuringPlayback.get(locale),
+                Text::AlsoHideInPreviewAndObsRecordings.get(locale),
                 Action::ToggleSpectrumPlayback,
                 prefs.hide_in_playback,
             ),
@@ -538,19 +617,24 @@ impl ViewportWindow {
             let card = frame.setting_card_reserved(body, i, title, description, 118.);
             toggle(frame, card, action, value);
         }
-        let frequency =
-            frame.setting_card_reserved(body, 2, "频率分布", "选择低频在轨道上的位置", 382.);
+        let frequency = frame.setting_card_reserved(
+            body,
+            2,
+            Text::FrequencyLayout.get(locale),
+            Text::ChooseWhereLowFrequenciesAppear.get(locale),
+            382.,
+        );
         frame.segmented_control(
             Rect::new(frequency.right() - 380., frequency.y + 25., 354., 50.),
             &[
                 SegmentedItem::new(
                     Action::SpectrumFrequency(false),
-                    "左低右高",
+                    Text::BassLeft.get(locale),
                     prefs.frequency == SpectrumFrequency::LeftToRight,
                 ),
                 SegmentedItem::new(
                     Action::SpectrumFrequency(true),
-                    "中心对称",
+                    Text::Centered.get(locale),
                     prefs.frequency == SpectrumFrequency::Centered,
                 ),
             ],
@@ -558,22 +642,22 @@ impl ViewportWindow {
         );
         for (i, (title, description, action, value, [min, max])) in [
             (
-                "噪底阈值",
-                "低于阈值的频谱完全透明",
+                Text::NoiseFloor.get(locale),
+                Text::HideFrequenciesBelowThisThreshold.get(locale),
                 Action::SpectrumFloor,
                 prefs.floor_db,
                 SpectrumPreferences::FLOOR,
             ),
             (
-                "增益",
-                "调整频谱的显示强度",
+                Text::Gain.get(locale),
+                Text::AdjustSpectrumIntensity.get(locale),
                 Action::SpectrumGain,
                 prefs.gain_db,
                 SpectrumPreferences::GAIN,
             ),
             (
-                "透明度",
-                "调整频谱覆盖轨道的浓淡",
+                Text::Opacity.get(locale),
+                Text::AdjustHowMuchOfTheTrackShows.get(locale),
                 Action::SpectrumOpacity,
                 prefs.opacity,
                 SpectrumPreferences::OPACITY,
@@ -606,17 +690,18 @@ impl ViewportWindow {
     }
 
     fn audio_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
+        let locale = frame.font_locale;
         let prefs = &self.preferences;
         for (i, (label, description, field, value)) in [
             (
-                "谱面音量",
-                "歌曲播放音量",
+                Text::MusicVolume.get(locale),
+                Text::SongPlaybackLevel.get(locale),
                 TextField::MusicVolume,
                 prefs.music_volume,
             ),
             (
-                "判定音量",
-                "音符判定音效音量",
+                Text::HitVolume.get(locale),
+                Text::NoteHitSoundLevel.get(locale),
                 TextField::EffectVolume,
                 prefs.effect_volume,
             ),
@@ -643,38 +728,40 @@ impl ViewportWindow {
         let status = self.chart.audio_status();
         let device = frame.label_value(|| {
             if let Some(error) = self.chart.audio_output_error() {
-                return error.to_owned();
+                return error;
             }
             status.map_or_else(
-                || "使用所选 API 的默认输出设备".into(),
-                |status| format!("当前输出 {} · {} Hz", status.api, status.sample_rate),
+                || Text::DefaultOutputHint.get(locale).into(),
+                |status| i18n::output_hz(locale, status.api, status.sample_rate),
             )
         });
-        let card = frame.setting_card_reserved(body, 2, "音频 API", &device, 368.);
+        let card = frame.setting_card_reserved(body, 2, Text::AudioApi.get(locale), &device, 368.);
         let api = Rect::new(card.right() - 366., card.y + 26., 340., 48.);
-        let selected = frame.label_value(|| prefs.audio_output.api_label());
+        let selected = frame.label_value(|| prefs.audio_output.api_label(locale));
         frame.dropdown(api, Action::AudioApi, &selected, true);
 
         let buffer = frame.label_value(|| {
             status.map_or_else(
-                || "单位为帧，0 为自动".into(),
+                || Text::BufferUnits.get(locale).into(),
                 |status| {
-                    format!(
-                        "有效设备 {} 帧 · PCM 输入 {} 帧",
-                        status.device_frames, status.input_frames
+                    i18n::device_frames_pcm_input_frames(
+                        locale,
+                        status.device_frames,
+                        status.input_frames,
                     )
                 },
             )
         });
-        let card = frame.setting_card_reserved(body, 3, "缓冲大小", &buffer, 434.);
+        let card =
+            frame.setting_card_reserved(body, 3, Text::BufferSize.get(locale), &buffer, 434.);
         for (i, (name, field, size)) in [
             (
-                "设备缓冲",
+                Text::DeviceBuffer.get(locale),
                 TextField::AudioDeviceBuffer,
                 prefs.audio_output.device_frames,
             ),
             (
-                "PCM 输入缓冲",
+                Text::PcmInputBuffer.get(locale),
                 TextField::AudioInputBuffer,
                 prefs.audio_output.input_frames,
             ),
@@ -702,8 +789,8 @@ impl ViewportWindow {
             frame,
             body,
             4,
-            "强制音画同步",
-            "设备等待 PCM 或恢复期间暂停画面时钟",
+            Text::ForceAudioSync.get(locale),
+            Text::PauseTheClockWhileTheDeviceWaits.get(locale),
         );
         toggle(
             frame,
@@ -715,16 +802,22 @@ impl ViewportWindow {
             status
                 .and_then(|status| {
                     status.output_latency.map(|delay| {
-                        format!(
-                            "预计出声延迟 {:.1} ms · 欠载 {} 次",
+                        i18n::output_delay_ms_underruns(
+                            locale,
                             delay.as_secs_f64() * 1000.,
-                            status.underruns
+                            status.underruns,
                         )
                     })
                 })
-                .unwrap_or_else(|| "使用音频设备报告的预计出声时刻".into())
+                .unwrap_or_else(|| Text::OutputTimeHint.get(locale).into())
         });
-        let card = setting_card(frame, body, 5, "自动补偿输出延迟", &latency);
+        let card = setting_card(
+            frame,
+            body,
+            5,
+            Text::CompensateOutputLatency.get(locale),
+            &latency,
+        );
         toggle(
             frame,
             card,
@@ -733,7 +826,7 @@ impl ViewportWindow {
         );
 
         if self.ui.dropdown == Some(Action::AudioApi) {
-            let mut labels = vec!["系统默认".to_owned()];
+            let mut labels = vec![Text::SystemDefault.get(locale).to_owned()];
             labels.extend(self.ui.audio_apis.iter().map(|api| api.label()));
             let labels: Vec<_> = labels.iter().map(String::as_str).collect();
             self.draw_settings_options(

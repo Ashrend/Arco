@@ -2,7 +2,9 @@ use super::{
     super::{AudioOutputSettings, ProjectResult},
     pcm::{ClipCache, Mix, PcmMixer, PlaybackRequest},
 };
+use crate::project::Issue;
 use arco_playback::OutputTiming;
+use arco_presentation::ui::i18n::Text;
 use concurrent_queue::ConcurrentQueue;
 use cpal::{
     BufferSize, Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, StreamInstant,
@@ -76,7 +78,9 @@ pub(super) fn output_device(
             let id = cpal::available_hosts()
                 .into_iter()
                 .find(|host| host.name() == name)
-                .ok_or_else(|| io::Error::other(format!("音频 API {name} 当前不可用")))?;
+                .ok_or_else(|| {
+                    io::Error::other(Issue::Context(Text::AudioApiUnavailable, name.to_owned()))
+                })?;
             cpal::host_from_id(id)?
         }
     };
@@ -88,10 +92,16 @@ pub(super) fn output_device(
                     .description()
                     .is_ok_and(|description| description.name() == driver)
             })
-            .ok_or_else(|| io::Error::other(format!("ASIO 驱动 {driver} 当前不可用")))?
+            .ok_or_else(|| {
+                io::Error::other(Issue::Context(
+                    Text::AsioDriverUnavailable,
+                    driver.to_owned(),
+                ))
+            })?
     } else {
-        host.default_output_device()
-            .ok_or_else(|| io::Error::other(format!("{api} 没有默认音频输出设备")))?
+        host.default_output_device().ok_or_else(|| {
+            io::Error::other(Issue::Context(Text::MissingDefaultDevice, api.into()))
+        })?
     };
     Ok((api, device))
 }
@@ -572,7 +582,13 @@ impl MusicStream {
                 SampleFormat::U24 => output.build::<cpal::U24>(&device, config),
                 SampleFormat::U32 => output.build::<u32>(&device, config),
                 SampleFormat::U64 => output.build::<u64>(&device, config),
-                format => return Err(io::Error::other(format!("不支持的输出格式 {format}")).into()),
+                format => {
+                    return Err(io::Error::other(Issue::Context(
+                        Text::UnsupportedFormat,
+                        format.to_string(),
+                    ))
+                    .into());
+                }
             };
             Ok::<_, Box<dyn std::error::Error>>(stream?)
         };

@@ -63,7 +63,6 @@ pub(super) fn paragraphs(glyphs: &[(char, Glyph)]) -> impl Iterator<Item = &[(ch
 
 pub(super) struct Line<'a> {
     glyphs: &'a [(char, Glyph)],
-    ellipsis: Option<Glyph>,
     pub span: Span,
 }
 
@@ -73,40 +72,11 @@ impl<'a> Line<'a> {
         for &(character, glyph) in glyphs {
             span = span.append(character, glyph);
         }
-        Self {
-            glyphs,
-            ellipsis: None,
-            span,
-        }
+        Self { glyphs, span }
     }
 
     pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + '_ {
-        self.glyphs
-            .iter()
-            .map(|&(_, glyph)| glyph)
-            .chain(self.ellipsis)
-    }
-
-    pub fn ellipsize(&mut self, align: Align, width: f32, ellipsis: Glyph) {
-        let mut prefix = Span::default();
-        let suffix = prefix.append('…', ellipsis);
-        let mut length = 0;
-        let mut span = Span::default();
-        self.ellipsis = (suffix.width(align) <= width).then_some(ellipsis);
-        if self.ellipsis.is_some() {
-            span = suffix;
-            for &(character, glyph) in self.glyphs {
-                prefix = prefix.append(character, glyph);
-                let candidate = prefix.append('…', ellipsis);
-                if candidate.width(align) > width {
-                    break;
-                }
-                length += 1;
-                span = candidate;
-            }
-        }
-        self.glyphs = &self.glyphs[..length];
-        self.span = span;
+        self.glyphs.iter().map(|&(_, glyph)| glyph)
     }
 
     fn fit(glyphs: &'a [(char, Glyph)], width: f32) -> Option<Self> {
@@ -128,7 +98,6 @@ impl<'a> Line<'a> {
         }
         (length > 0 || glyphs.is_empty()).then(|| Self {
             glyphs: &glyphs[..length],
-            ellipsis: None,
             span,
         })
     }
@@ -137,7 +106,7 @@ impl<'a> Line<'a> {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Span {
     advance: f32,
-    horizontal: Option<[f32; 2]>,
+    pub(super) horizontal: Option<[f32; 2]>,
     pub vertical: Option<[f32; 2]>,
 }
 
@@ -324,7 +293,7 @@ mod tests {
                 .chars()
                 .map(|c| raster(&fonts, locale, c, semibold))
                 .collect();
-            let blank = fonts.line_bounds(locale, 14);
+            let blank = fonts.line_bounds(locale, 14, semibold);
             let fitted = fit_text(&glyphs, 14., [140., 160.], blank);
             assert_eq!(fitted.scale, 1.);
             assert_eq!(fitted.lines.len(), value.lines().count());
@@ -349,6 +318,57 @@ mod tests {
     }
 
     #[test]
+    fn locale_switch_rebuilds_welcome_copy_and_fits_control_labels() {
+        use arco_presentation::ui::{Frame, Layout, Paint, i18n::Text, welcome_card};
+        let fonts = DesktopFonts::load().unwrap();
+        for width in [800, 1280, 2560] {
+            let layout = Layout::new([width, width * 9 / 16], 0.).unwrap();
+            let mut frame = Frame::default();
+            for locale in FontLocale::ALL {
+                frame.font_locale = locale;
+                frame.paint.clear();
+                welcome_card(&mut frame, &layout);
+                assert!(frame.paint.iter().any(|p|matches!(p,Paint::Label{value,..} if value==Text::OpenChartFolder.get(locale))));
+                for paint in &frame.paint {
+                    if let Paint::Label {
+                        rect,
+                        value,
+                        size,
+                        font,
+                        ..
+                    } = paint
+                    {
+                        let size = arco_presentation::ui::Font::physical_size(*size, layout.scale);
+                        let bold = *font == arco_presentation::ui::Font::Semibold;
+                        let glyphs: Vec<_> = value
+                            .chars()
+                            .map(|c| {
+                                let (metrics, _) = fonts.rasterize(locale, c, size, bold);
+                                (
+                                    c,
+                                    Glyph {
+                                        metrics,
+                                        tile: None,
+                                    },
+                                )
+                            })
+                            .collect();
+                        let bounds = [rect.width * layout.scale, rect.height * layout.scale];
+                        let fitted = fit_text(
+                            &glyphs,
+                            f32::from(size),
+                            bounds,
+                            fonts.line_bounds(locale, size, bold),
+                        );
+                        assert!(fitted.scale >= 0.85, "{value} at {width}");
+                        assert_eq!(fitted.lines.len(), 1, "{value} at {width}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fits_complete_labels_including_glyph_overhang_at_compact_sizes() {
         let fonts = DesktopFonts::load().unwrap();
         let locale = FontLocale::ZhCn;
@@ -363,7 +383,7 @@ mod tests {
                 .chars()
                 .map(|c| raster(&fonts, locale, c, true))
                 .collect();
-            let fitted = fit_text(&glyphs, 14., bounds, fonts.line_bounds(locale, 14));
+            let fitted = fit_text(&glyphs, 14., bounds, fonts.line_bounds(locale, 14, true));
             assert_eq!(
                 fitted
                     .lines

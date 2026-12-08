@@ -84,11 +84,13 @@ impl SpectrumPreferences {
 impl AudioOutputSettings {
     pub const FRAME_RANGE: std::ops::RangeInclusive<u32> = 32..=16_384;
 
-    pub fn api_label(&self) -> String {
+    pub fn api_label(&self, locale: arco_presentation::ui::FontLocale) -> String {
         match (&self.api, &self.driver) {
             (Some(api), Some(driver)) => format!("{api} · {driver}"),
             (Some(api), None) => api.clone(),
-            (None, _) => "系统默认".into(),
+            (None, _) => arco_presentation::ui::i18n::Text::SystemDefault
+                .get(locale)
+                .into(),
         }
     }
 }
@@ -98,7 +100,8 @@ impl AudioOutputSettings {
 pub struct Preferences {
     pub arcade_compat_mode: bool,
     pub appearance: Appearance,
-    pub ui_locale: String,
+    #[serde(with = "locale_tag")]
+    pub ui_locale: arco_presentation::ui::FontLocale,
     pub pin_properties: bool,
     pub pin_timing: bool,
     pub vsync: bool,
@@ -142,7 +145,7 @@ impl Default for Preferences {
         Self {
             arcade_compat_mode: false,
             appearance: Appearance::System,
-            ui_locale: "zh_cn".into(),
+            ui_locale: Default::default(),
             pin_properties: false,
             pin_timing: false,
             vsync: true,
@@ -291,4 +294,36 @@ pub fn parse_resolution(value: &str) -> Option<[u32; 2]> {
     size.iter()
         .all(|side| (1..=16_384).contains(side))
         .then_some(size)
+}
+
+mod locale_tag {
+    use arco_presentation::ui::FontLocale;
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(locale: &FontLocale, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(locale.tag())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FontLocale, D::Error> {
+        String::deserialize(deserializer).map(|s| FontLocale::from_tag(&s))
+    }
+}
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+    use arco_presentation::ui::FontLocale;
+    #[test]
+    fn old_preferences_default_to_chinese_and_all_locales_round_trip() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.ui_locale, FontLocale::ZhCn);
+        for language in FontLocale::ALL {
+            prefs.ui_locale = language;
+            let json = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(json["UiLocale"], language.tag());
+            assert_eq!(
+                serde_json::from_value::<Preferences>(json)
+                    .unwrap()
+                    .ui_locale,
+                language
+            );
+        }
+    }
 }

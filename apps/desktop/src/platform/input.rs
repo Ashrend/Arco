@@ -74,7 +74,10 @@ impl ViewportWindow {
             KeyCode::KeyW => self.invoke_ui_action(Action::Watch),
             KeyCode::KeyR => {
                 if let Err(error) = self.reload_ui_chart(self.modifiers.shift_key()) {
-                    self.announce(error.to_string());
+                    self.announce(
+                        crate::project::Issue::from_error(error.as_ref())
+                            .localized(self.preferences.ui_locale),
+                    );
                 }
             }
             KeyCode::KeyA | KeyCode::KeyB if self.modifiers.alt_key() => {
@@ -86,7 +89,10 @@ impl ViewportWindow {
                 let force = if self.modifiers.shift_key() { " !" } else { "" };
                 let message = self
                     .execute_project_command(&format!("recover {snapshot}{force}"))
-                    .unwrap_or_else(|error| error.to_string());
+                    .unwrap_or_else(|error| {
+                        crate::project::Issue::from_error(error.as_ref())
+                            .localized(self.preferences.ui_locale)
+                    });
                 self.announce(message);
             }
             KeyCode::KeyI => {

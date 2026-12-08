@@ -174,7 +174,11 @@ impl Frame {
             } else {
                 self.colors.text
             };
-            self.text(rect.inset(4.), label, size, color, Align::Center);
+            if active {
+                self.strong_text(rect.inset(5.), label, size, color, Align::Center);
+            } else {
+                self.text(rect.inset(5.), label, size, color, Align::Center);
+            }
         }
         self.control(rect, action, enabled);
     }

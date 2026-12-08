@@ -81,9 +81,9 @@ fn fragment_main(vertex: Vertex) -> @location(0) vec4<f32> {
 
 fn shape_color(color: vec4<f32>, distance: f32, thickness: f32) -> vec4<f32> {
     if thickness < 0.0 {
-        // Soft shadow: fade out quadratically over the blur distance outside the edge.
+        // A narrow contact shadow over a broader ambient tail, in the same offset quad.
         let falloff = clamp(1.0 + distance / thickness, 0.0, 1.0);
-        return vec4<f32>(color.rgb, color.a * falloff * falloff);
+        return vec4<f32>(color.rgb, color.a * mix(falloff * falloff, falloff * falloff * falloff * falloff, 0.58));
     }
     let coverage = clamp(0.5 - distance, 0.0, 1.0);
     if thickness > 0.0 {

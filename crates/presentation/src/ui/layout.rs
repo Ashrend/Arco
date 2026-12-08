@@ -155,6 +155,11 @@ impl Layout {
         })
     }
 
+    /// An integral device-pixel border (at least one pixel) in desktop layout units.
+    pub fn hairline(&self) -> f32 {
+        (1.5 * self.scale).round().max(1.) / self.scale
+    }
+
     pub fn viewport(&self) -> Option<Viewport> {
         let factor = (1. - self.player) * self.scale;
         let inset = |rail, docked, panel| {

@@ -1,3 +1,4 @@
+use arco_presentation::ui::{FontLocale, i18n::Text};
 use std::{
     error::Error,
     ffi::OsString,
@@ -36,16 +37,20 @@ pub struct LiveMcpBridge {
 }
 
 impl LiveMcpBridge {
-    pub fn start(port: u16, proxy: EventLoopProxy<McpUserEvent>) -> Result<Self, String> {
+    pub fn start(
+        port: u16,
+        proxy: EventLoopProxy<McpUserEvent>,
+        locale: FontLocale,
+    ) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", port))
-            .map_err(|e| format!("无法在 127.0.0.1:{port} 启动 MCP 服务: {e}"))?;
+            .map_err(|e| format!("{} (127.0.0.1:{port}): {e}", Text::McpBind.get(locale)))?;
         let actual_port = listener
             .local_addr()
-            .map_err(|e| format!("读取本地监听端口失败: {e}"))?
+            .map_err(|e| format!("{}: {e}", Text::McpLocalPort.get(locale)))?
             .port();
         listener
             .set_nonblocking(true)
-            .map_err(|e| format!("配置监听套接字失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", Text::McpSocket.get(locale)))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
@@ -67,7 +72,7 @@ impl LiveMcpBridge {
                     }
                 }
             })
-            .map_err(|e| format!("无法创建 MCP 监听线程: {e}"))?;
+            .map_err(|e| format!("{}: {e}", Text::McpWorker.get(locale)))?;
 
         Ok(Self {
             port: actual_port,

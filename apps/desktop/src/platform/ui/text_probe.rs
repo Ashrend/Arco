@@ -229,6 +229,38 @@ impl ApplicationHandler for Probe {
             Case::Properties | Case::Timing => {}
             Case::Settings => {
                 app.show_ui_panel(Panel::Settings);
+                if size == [1280, 720] {
+                    use arco_presentation::ui::{Action, i18n::Text};
+                    for language in FontLocale::ALL {
+                        app.execute_ui_action(Action::Language).unwrap();
+                        let hit_frame = app.ui_hit_frame(layout);
+                        let action = Action::SelectLanguage(language);
+                        let cell = hit_frame.control_rect(action).expect("language option");
+                        assert_eq!(hit_frame.hit(cell.center()).unwrap().action, Some(action));
+                        app.execute_ui_action(action).unwrap();
+                        let frame = app.ui_frame(layout);
+                        assert_eq!(frame.font_locale, language);
+                        assert!(frame.paint.iter().any(|p| matches!(p,Paint::Label{value,..} if value==Text::Language.get(language))));
+                        assert_eq!(
+                            Preferences::load(&app.preferences_path).unwrap().ui_locale,
+                            language
+                        );
+                        save(
+                            app,
+                            layout,
+                            &output,
+                            &format!("settings-{}", language.tag()),
+                        );
+                        app.execute_ui_action(Action::SettingsPage(SettingsPage::Editing))
+                            .unwrap();
+                        let frame = app.ui_frame(layout);
+                        assert!(frame.paint.iter().any(|p| matches!(p,Paint::Label{value,..} if value==Text::ArcadeCompatibilityMode.get(language))));
+                        app.execute_ui_action(Action::SettingsPage(SettingsPage::Appearance))
+                            .unwrap();
+                    }
+                    app.execute_ui_action(Action::SelectLanguage(FontLocale::ZhCn))
+                        .unwrap();
+                }
                 save(app, layout, &output, "settings");
             }
             Case::Video => {
@@ -389,8 +421,8 @@ fn check_pixels(app: &mut ViewportWindow, layout: &Layout, output: &Path) {
                 layout.size
             );
             if matches!(index, 0 | 5) {
-                // Native cap heights are 733/1000 for CJK and 742/1000 for Exo's digit 2.
-                let em_fraction = if index == 5 { 0.742 } else { 0.733 };
+                // Inter caps are 1490/2048 em; Exo's digit 2 is 742/1000 em.
+                let em_fraction = if index == 5 { 0.742 } else { 1490. / 2048. };
                 let nominal_height = specimens[index].1 * layout.scale * em_fraction;
                 assert!((bottom.saturating_sub(top) as f32 - nominal_height).abs() <= 2.0);
             }

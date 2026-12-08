@@ -1,0 +1,18 @@
+Arco User Agreement
+Version 2
+
+1. Software and license
+Arco is an open-source desktop editor for creating, editing and previewing charts. Its original source code is licensed under the GNU General Public License, version 3 only (GPL-3.0-only). You may run, study, modify and redistribute it under that license. When distributing the software or a modified version, comply with the applicable requirements, including preserving notices and providing the license and corresponding source. If this agreement conflicts with the license, the license prevails.
+
+2. Creative works and third-party assets
+You and other rights holders retain the rights to charts, audio, images and other works. Creating or saving a work in Arco does not change its license. Before importing, sharing or publishing material created by others, obtain the necessary permissions and comply with any conditions, including attribution. Bundled fonts, icons, skins and other third-party resources have their own licenses; see the accompanying asset notices.
+
+3. Preview and saving
+Previews are an editing aid. Before publishing, verify visuals, sound and judgments in the intended runtime. Save project files and keep backups of important versions.
+
+4. Warranty and liability
+The software is provided as is to the extent permitted by law. Sections 15–17 of GPL version 3 and applicable law govern warranty and liability limitations.
+
+5. Acknowledgment and access
+Select Agree to enter the editor or Decline to quit. This acknowledgment does not limit your rights under GPL version 3. The source code, full license and agreement are available in the project repository:
+https://github.com/Ashrend/Arco

@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 #[cfg(all(test, windows))]
 mod probe;
 mod view;
@@ -53,11 +54,18 @@ enum Choice {
 }
 
 impl Choice {
-    fn text<'a>(&'a self, draft: &'a RadialDraft) -> (&'a str, &'a str) {
+    fn text<'a>(
+        &'a self,
+        draft: &'a RadialDraft,
+        locale: arco_presentation::ui::FontLocale,
+    ) -> (&'a str, &'a str) {
         match self {
-            Self::Command(command) => (&command.label, &command.detail),
-            Self::Page(id) => (&draft.profile.pages[id].title, ""),
-            Self::Slot(index) => (SLOT_CHOICES[*index].0, ""),
+            Self::Command(command) => (
+                command.display_label(&command.label, locale),
+                &command.detail,
+            ),
+            Self::Page(id) => (page_title(id, &draft.profile.pages[id].title, locale), ""),
+            Self::Slot(index) => (i18n::builtin(SLOT_CHOICES[*index].0, locale), ""),
         }
     }
 }
@@ -268,13 +276,14 @@ impl ViewportWindow {
         choices
             .into_iter()
             .filter(|choice| {
-                let (title, detail) = choice.text(draft);
+                let (title, detail) = choice.text(draft, self.preferences.ui_locale);
                 title.to_lowercase().contains(&search) || detail.to_lowercase().contains(&search)
             })
             .collect()
     }
 
     fn radial_preview(&self, draft: &RadialDraft) -> Vec<MenuItem> {
+        let locale = self.preferences.ui_locale;
         let mut model = self.radial_menu.clone();
         model.set_profile(draft.profile.clone());
         let page = draft.preview_path.last().map(|(page, _)| page).unwrap_or(
@@ -307,24 +316,24 @@ impl ViewportWindow {
                 visible.remove(&entry.id).unwrap_or_else(|| {
                     let reason = match &entry.node {
                         MenuNode::Item { when, .. } if !when.evaluate(&context, &self.commands) => {
-                            "当前情境未满足显示条件"
+                            Text::HiddenInThisContext.get(locale)
                         }
                         MenuNode::Item {
                             command: Some(command),
                             ..
                         } if command.id.as_str() == "edit.mirror" => {
                             if context.editor.has_operation() {
-                                "请先完成当前操作，再使用镜像"
+                                Text::FinishTheCurrentOperationBeforeMirroring.get(locale)
                             } else {
-                                "选中音符后才能使用镜像"
+                                Text::SelectNotesToMirror.get(locale)
                             }
                         }
                         MenuNode::ExtensionSlot {
                             submenu_label: None,
                             ..
-                        } => "展开内容可在实际效果中查看",
-                        MenuNode::ExtensionSlot { .. } => "这个扩展槽当前没有内容",
-                        _ => "当前情境不显示此项",
+                        } => Text::SeeExpandedContentsInTheLivePreview.get(locale),
+                        MenuNode::ExtensionSlot { .. } => Text::ThisSlotIsEmpty.get(locale),
+                        _ => Text::HiddenHere.get(locale),
                     };
                     MenuItem {
                         item: ResolvedMenuItem {
@@ -334,7 +343,7 @@ impl ViewportWindow {
                             } else {
                                 None
                             },
-                            label: entry_label(entry).into(),
+                            label: menu_label(&entry.id, entry_label(entry), locale).into(),
                             command: None,
                             submenu: None,
                             script: None,
@@ -362,8 +371,15 @@ impl ViewportWindow {
             return String::new();
         };
         match field {
-            RadialField::Title => draft.page().title.clone(),
-            RadialField::Label => draft.item().map_or("", entry_label).to_owned(),
+            RadialField::Title => {
+                page_title(&draft.page, &draft.page().title, self.preferences.ui_locale).into()
+            }
+            RadialField::Label => draft
+                .item()
+                .map_or("", |entry| {
+                    menu_label(&entry.id, entry_label(entry), self.preferences.ui_locale)
+                })
+                .into(),
             RadialField::Search => draft.search.clone(),
             RadialField::Param(index) => {
                 let Some(item) = draft.item() else {
@@ -443,7 +459,7 @@ impl ViewportWindow {
                     let parsed = if value.is_empty() && spec.param_type != ParamType::String {
                         Ok(None)
                     } else {
-                        read_value(spec, value).map(Some)
+                        read_value(self.preferences.ui_locale, spec, value).map(Some)
                     };
                     match parsed {
                         Ok(parsed) => {
@@ -468,20 +484,21 @@ impl ViewportWindow {
     }
 
     pub(super) fn apply_radial_action(&mut self, action: RadialAction) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         let Some(draft) = &self.ui.radial else {
             return Ok(());
         };
         match action {
             RadialAction::Apply => {
-                draft.check_param_edits()?;
+                draft.check_param_edits(self.preferences.ui_locale)?;
                 let profile = draft.profile.clone();
                 self.apply_radial_menu(profile)?;
-                self.announce("已应用右键轮盘".into());
+                self.announce(Text::RadialMenuUpdated.get(locale).into());
                 return Ok(());
             }
             RadialAction::Import => {
                 if let Some(path) = self
-                    .file_dialog("导入右键轮盘")
+                    .file_dialog(Text::ImportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
                     .pick_file()
                 {
@@ -491,13 +508,13 @@ impl ViewportWindow {
             }
             RadialAction::Export => {
                 if let Some(path) = self
-                    .file_dialog("导出右键轮盘")
+                    .file_dialog(Text::ExportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
                     .set_file_name("RadialMenu.json")
                     .save_file()
                 {
                     self.export_radial_to(&path)?;
-                    self.announce("已导出右键轮盘".into());
+                    self.announce(Text::RadialMenuExported.get(locale).into());
                 }
                 return Ok(());
             }
@@ -609,7 +626,7 @@ impl ViewportWindow {
                 }
             }
             RadialAction::NewPage if draft.can_add() => {
-                let title = "新子菜单";
+                let title = Text::NewSubmenuRadial.get(locale);
                 let id = (1..)
                     .map(|n| format!("page-{n}"))
                     .find(|id| !draft.profile.pages.contains_key(id))
@@ -763,7 +780,7 @@ impl ViewportWindow {
 
     fn export_radial_to(&self, path: &std::path::Path) -> ProjectResult<()> {
         if let Some(draft) = &self.ui.radial {
-            draft.check_param_edits()?;
+            draft.check_param_edits(self.preferences.ui_locale)?;
             self.validate_radial_menu(&draft.profile)?;
             write_atomic(path, &serde_json::to_vec_pretty(&draft.profile)?)?;
         }
@@ -771,6 +788,44 @@ impl ViewportWindow {
     }
 }
 
+fn page_title<'a>(id: &str, title: &'a str, locale: arco_presentation::ui::FontLocale) -> &'a str {
+    let key = match id {
+        RadialMenuModel::PAGE_ROOT => Text::Normal,
+        RadialMenuModel::PAGE_CREATION => Text::CreationTools,
+        RadialMenuModel::PAGE_OPERATION => Text::Busy,
+        RadialMenuModel::PAGE_MORE_CURVES => Text::MoreTypesPage,
+        _ => return title,
+    };
+    if title == key.get(arco_presentation::ui::FontLocale::ZhCn) {
+        key.get(locale)
+    } else {
+        title
+    }
+}
+pub(in crate::platform) fn menu_label<'a>(
+    id: &str,
+    label: &'a str,
+    locale: arco_presentation::ui::FontLocale,
+) -> &'a str {
+    if locale == arco_presentation::ui::FontLocale::ZhCn {
+        return label;
+    }
+    static DEFAULTS: std::sync::LazyLock<BTreeMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            RadialMenuModel::arcade_plus_default()
+                .profile()
+                .pages
+                .values()
+                .flat_map(|page| page.entries.iter())
+                .map(|entry| (entry.id.clone(), entry_label(entry).to_owned()))
+                .collect()
+        });
+    if DEFAULTS.get(id).is_some_and(|value| value == label) {
+        i18n::builtin(label, locale)
+    } else {
+        label
+    }
+}
 fn entry_label(entry: &MenuEntry) -> &str {
     match &entry.node {
         MenuNode::Item { label, .. } => label,
@@ -917,7 +972,7 @@ fn set_fixed_layout(page: &mut MenuPage) -> ProjectResult<()> {
 }
 
 impl RadialDraft {
-    fn check_param_edits(&self) -> ProjectResult<()> {
+    fn check_param_edits(&self, locale: arco_presentation::ui::FontLocale) -> ProjectResult<()> {
         for page in self.profile.pages.values() {
             if let Some((entry, parameter)) =
                 self.invalid_params.keys().find_map(|(id, parameter)| {
@@ -927,10 +982,11 @@ impl RadialDraft {
                         .map(|entry| (entry, parameter))
                 })
             {
-                return Err(invalid(&format!(
-                    "{} / {} · 参数 {parameter} 的值无效",
-                    page.title,
-                    entry_label(entry)
+                return Err(invalid(&i18n::invalid_entry_parameter(
+                    locale,
+                    &page.title,
+                    entry_label(entry),
+                    parameter,
                 )));
             }
         }
@@ -1022,8 +1078,17 @@ fn show_value(value: &ParamValue) -> String {
     }
 }
 
-fn read_value(spec: &ParamSpec, value: &str) -> ProjectResult<ParamValue> {
-    let bad_value = || invalid(&format!("参数 {} 的值无效", spec.label));
+fn read_value(
+    locale: arco_presentation::ui::FontLocale,
+    spec: &ParamSpec,
+    value: &str,
+) -> ProjectResult<ParamValue> {
+    let bad_value = || {
+        invalid(&i18n::invalid_parameter(
+            locale,
+            i18n::builtin(&spec.label, locale),
+        ))
+    };
     let parsed = match spec.param_type {
         ParamType::String => Some(ParamValue::String(value.into())),
         ParamType::Bool => match value {

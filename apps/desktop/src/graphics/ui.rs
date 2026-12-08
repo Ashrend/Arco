@@ -1,5 +1,6 @@
 mod atlas;
 mod fit;
+mod hud_fallback;
 mod text;
 
 use std::{io, path::Path, sync::Arc};
@@ -230,7 +231,7 @@ impl UiPass {
                     stroke,
                 } => {
                     let rect = pixel_rect(*rect, layout.scale);
-                    let border = (1.5 * layout.scale).round().max(1.) / layout.scale;
+                    let border = layout.hairline();
                     self.sprite(layout, rect, *sprite, *stroke);
                     self.sprite(layout, rect.inset(border), *sprite, *fill);
                 }
@@ -275,7 +276,7 @@ impl UiPass {
                             half,
                             radius: radius * layout.scale,
                             color: *color,
-                            thickness: width * layout.scale,
+                            thickness: (width * layout.scale).round().max(1.),
                         },
                     );
                 }
@@ -682,20 +683,12 @@ impl UiPass {
         let pixel_width = clip.width * layout.scale;
         let line_height = em * 1.18;
         let mut vertical = fit::VerticalBounds::default();
+        let mut needs_fit = false;
         let lines: Vec<_> = fit::paragraphs(&glyphs)
             .enumerate()
             .map(|(index, glyphs)| {
-                let mut line = fit::Line::measure(glyphs);
-                if label.font.is_desktop()
-                    && label.edit.is_none()
-                    && line.span.width(label.align) > pixel_width
-                {
-                    line.ellipsize(
-                        label.align,
-                        pixel_width,
-                        self.atlas.glyph(queue, '…', size, label.font),
-                    );
-                }
+                let line = fit::Line::measure(glyphs);
+                needs_fit |= line.span.width(label.align) > pixel_width;
                 vertical.include(
                     line.span
                         .vertical
@@ -706,6 +699,10 @@ impl UiPass {
             })
             .collect();
 
+        if needs_fit && label.font.is_desktop() && label.edit.is_none() {
+            self.fitted_label(queue, layout, label);
+            return;
+        }
         let cy = label.rect.center()[1] * layout.scale;
         let edges = [
             label.rect.x * layout.scale,
@@ -791,9 +788,17 @@ impl UiPass {
             ];
             let baseline = cy + fitted.first_baseline() * fitted.scale;
             for (index, line) in fitted.lines.iter().enumerate() {
-                let center_offset = line.span.origin(Align::Center, [0.; 2]);
+                let offset = match label.align {
+                    Align::Left => -line.span.horizontal.unwrap_or_default()[0],
+                    align => line.span.origin(align, [0.; 2]),
+                };
+                let anchor = match label.align {
+                    Align::Left => edges[0],
+                    Align::Center => (edges[0] + edges[1]) * 0.5,
+                    Align::Right => edges[1],
+                };
                 let mut origin = [
-                    (edges[0] + edges[1]) * 0.5 + center_offset * fitted.scale,
+                    anchor + offset * fitted.scale,
                     baseline + index as f32 * fitted.line_height * fitted.scale,
                 ];
                 if fitted.scale == 1. {

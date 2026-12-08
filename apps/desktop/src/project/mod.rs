@@ -1,7 +1,9 @@
 mod audio;
 pub(crate) use audio::{AnalysisJob, AnalyzedAudio, CachedAudioProvider};
 mod faults;
+mod issue;
 mod media;
+pub(crate) use issue::Issue;
 mod metadata;
 mod obs;
 mod recovery;

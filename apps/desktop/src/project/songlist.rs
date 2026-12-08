@@ -1,3 +1,4 @@
+use arco_presentation::ui::{FontLocale, i18n::Text};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -106,8 +107,12 @@ impl Project {
     }
 
     /// Generate the UTF-8 songlist for this project without touching the export destination.
-    pub fn generate_songlist(&self, settings: &SonglistSettings) -> ProjectResult<Vec<u8>> {
-        generate(self.root(), &self.metadata, settings)
+    pub fn generate_songlist(
+        &self,
+        settings: &SonglistSettings,
+        locale: FontLocale,
+    ) -> ProjectResult<Vec<u8>> {
+        generate(self.root(), &self.metadata, settings, locale)
     }
 }
 
@@ -168,21 +173,23 @@ fn generate(
     root: &Path,
     metadata: &ProjectMetadata,
     settings: &SonglistSettings,
+    locale: FontLocale,
 ) -> ProjectResult<Vec<u8>> {
     let id = settings.id.trim();
     if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
-        return Err(invalid("曲目 ID 须为非空的单个目录名称").into());
+        return Err(invalid(Text::InvalidSongId.get(locale)).into());
     }
     if settings.pack.trim().is_empty() {
-        return Err(invalid("曲包 ID 不能为空").into());
+        return Err(invalid(Text::MissingPackId.get(locale)).into());
     }
     if settings.preview_start_ms >= settings.preview_end_ms {
-        return Err(invalid("试听结束时间必须晚于开始时间").into());
+        return Err(invalid(Text::PreviewOrder.get(locale)).into());
     }
     if settings.side > 4 {
-        return Err(invalid("所属侧须为 0–4").into());
+        return Err(invalid(Text::InvalidSide.get(locale)).into());
     }
     validate_extra(
+        locale,
         &settings.extra_fields,
         &[
             "idx",
@@ -208,11 +215,11 @@ fn generate(
     for index in 0..Difficulty::COUNT {
         let difficulty = Difficulty::new(index).unwrap();
         if root.join(format!("{index}.aff")).is_file() {
-            difficulties.push(chart_entry(root, metadata, settings, difficulty)?);
+            difficulties.push(chart_entry(root, metadata, settings, difficulty, locale)?);
         }
     }
     if difficulties.is_empty() {
-        return Err(invalid("工程中没有可导出的 0.aff 至 4.aff").into());
+        return Err(invalid(Text::NoExportChart.get(locale)).into());
     }
     let bpm_base = positive_bpm(metadata.base_bpm).unwrap_or(100.0);
     let mut title_localized = settings.title_localized.clone();
@@ -255,6 +262,7 @@ fn chart_entry<'a>(
     metadata: &ProjectMetadata,
     settings: &'a SonglistSettings,
     difficulty: Difficulty,
+    locale: FontLocale,
 ) -> ProjectResult<ChartEntry<'a>> {
     let index = difficulty.index();
     let data = metadata.difficulties.get(index).and_then(Option::as_ref);
@@ -273,16 +281,18 @@ fn chart_entry<'a>(
             .map_or((rating, false), |base| (base, true));
         let number = number.parse::<i32>().map_err(|_| {
             invalid(format!(
-                "{} 定级须为整数，或在整数后加 +（例如 9+）",
-                difficulty.label()
+                "{}: {}",
+                difficulty.label(),
+                Text::RatingFormat.get(locale)
             ))
         })?;
         (number, plus)
     };
     if settings.inscribed && index != 3 {
-        return Err(invalid("Inscribed 别名仅适用于 Beyond（3.aff）").into());
+        return Err(invalid(Text::InvalidAlias.get(locale)).into());
     }
     validate_extra(
+        locale,
         &settings.extra_fields,
         &[
             "ratingClass",
@@ -311,9 +321,12 @@ fn chart_entry<'a>(
     })
 }
 
-fn validate_extra(extra: &ExtraFields, owned: &[&str]) -> io::Result<()> {
+fn validate_extra(locale: FontLocale, extra: &ExtraFields, owned: &[&str]) -> io::Result<()> {
     if let Some(key) = owned.iter().find(|&&key| extra.contains_key(key)) {
-        return Err(invalid(format!("extraFields 中的 {key} 与生成字段重复")));
+        return Err(invalid(format!(
+            "extraFields.{key}: {}",
+            Text::DuplicateExtraField.get(locale)
+        )));
     }
     Ok(())
 }
@@ -493,7 +506,9 @@ mod tests {
                 "rating":"10+", "jacketDesigner":"Illustrator", "extraFields":{"world_unlock":true}},{}],
             "extraFields":{"search_title":{"ja":["きょくめい"]}}
         })).unwrap();
-        let encoded = project.generate_songlist(&settings).unwrap();
+        let encoded = project
+            .generate_songlist(&settings, Default::default())
+            .unwrap();
         let result: Value = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(
             result,
@@ -531,7 +546,7 @@ mod tests {
         settings.preview_start_ms = 8_000;
         assert!(
             project
-                .generate_songlist(&settings)
+                .generate_songlist(&settings, Default::default())
                 .unwrap_err()
                 .to_string()
                 .contains("试听")
@@ -542,7 +557,7 @@ mod tests {
             .insert("id".into(), json!("duplicate"));
         assert!(
             project
-                .generate_songlist(&settings)
+                .generate_songlist(&settings, Default::default())
                 .unwrap_err()
                 .to_string()
                 .contains("重复")

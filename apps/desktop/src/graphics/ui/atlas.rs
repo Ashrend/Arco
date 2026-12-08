@@ -85,7 +85,7 @@ struct PreparedThumbnail {
 
 struct GlyphCache {
     skin: HashMap<(usize, u16, u16), Glyph>,
-    desktop: HashMap<(char, u16, bool), Glyph>,
+    fallback: HashMap<(char, u16, u8), Glyph>,
     outline: HashMap<(u8, char, u16, u16), Glyph>,
     shelf: Shelf,
     full: bool,
@@ -95,7 +95,7 @@ impl GlyphCache {
     fn new() -> Self {
         Self {
             skin: HashMap::new(),
-            desktop: HashMap::new(),
+            fallback: HashMap::new(),
             outline: HashMap::new(),
             shelf: Shelf::new(GLYPH_ROW, THUMBNAIL_ROW),
             full: false,
@@ -104,7 +104,7 @@ impl GlyphCache {
 
     fn reset(&mut self) {
         self.skin.clear();
-        self.desktop.clear();
+        self.fallback.clear();
         self.outline.clear();
         self.shelf = Shelf::new(GLYPH_ROW, THUMBNAIL_ROW);
         self.full = false;
@@ -127,6 +127,7 @@ pub struct Atlas {
     fonts: Vec<Option<fontdue::Font>>,
     combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
+    hud_fallback: super::hud_fallback::HudFallback,
     locale: arco_presentation::ui::FontLocale,
     small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; THUMBNAIL_SLOTS],
@@ -222,6 +223,7 @@ impl Atlas {
             images,
             small_commands,
             desktop_fonts: super::text::DesktopFonts::load()?,
+            hud_fallback: super::hud_fallback::HudFallback::load()?,
             locale: Default::default(),
             fonts,
             combo_embolden: false,
@@ -444,18 +446,14 @@ impl Atlas {
                 .map_or(0, |font| font.lookup_glyph_index(character))
         };
         if face.is_desktop() || index == 0 {
-            let semibold = matches!(face, Font::Semibold | Font::SkinSemibold);
-            if let Some(glyph) = self.glyphs.desktop.get(&(character, size, semibold)) {
+            let key = (character, size, face as u8);
+            if let Some(glyph) = self.glyphs.fallback.get(&key) {
                 return *glyph;
             }
-            let (metrics, coverage) =
-                self.desktop_fonts
-                    .rasterize(self.locale, character, size, semibold);
+            let (metrics, coverage) = self.fallback_mask(face, character, size);
             let glyph = self.upload_glyph(queue, metrics, coverage);
             if glyph.can_cache() {
-                self.glyphs
-                    .desktop
-                    .insert((character, size, semibold), glyph);
+                self.glyphs.fallback.insert(key, glyph);
             }
             return glyph;
         }
@@ -525,9 +523,7 @@ impl Atlas {
                 .map_or(0, |font| font.lookup_glyph_index(character))
         };
         let (metrics, coverage) = if face.is_desktop() || index == 0 {
-            let semibold = matches!(face, Font::Semibold | Font::SkinSemibold);
-            self.desktop_fonts
-                .rasterize(self.locale, character, size, semibold)
+            self.fallback_mask(face, character, size)
         } else {
             let (metrics, coverage) = self.fonts[preferred]
                 .as_ref()
@@ -551,15 +547,28 @@ impl Atlas {
         glyph
     }
 
-    pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
-        if !face.is_desktop()
-            && let Some(metrics) = self.fonts[Self::skin_face(face)]
-                .as_ref()
-                .and_then(|font| font.horizontal_line_metrics(f32::from(size)))
-        {
-            return [-metrics.ascent, -metrics.descent];
+    fn fallback_mask(&self, face: Font, character: char, size: u16) -> (Metrics, Vec<u8>) {
+        if face.is_desktop() {
+            self.desktop_fonts
+                .rasterize(self.locale, character, size, face == Font::Semibold)
+        } else {
+            self.hud_fallback
+                .rasterize(character, size, face == Font::SkinSemibold)
         }
-        self.desktop_fonts.line_bounds(self.locale, size)
+    }
+    pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
+        if face.is_desktop() {
+            return self
+                .desktop_fonts
+                .line_bounds(self.locale, size, face == Font::Semibold);
+        }
+        self.fonts[Self::skin_face(face)]
+            .as_ref()
+            .and_then(|font| font.horizontal_line_metrics(f32::from(size)))
+            .map_or_else(
+                || self.hud_fallback.line_bounds(size),
+                |m| [-m.ascent, -m.descent],
+            )
     }
 
     fn skin_face(face: Font) -> usize {
@@ -778,7 +787,7 @@ mod tests {
         };
         assert!(first.can_cache());
         cache.skin.insert((0, 1, 20), first);
-        cache.desktop.insert(('a', 20, false), first);
+        cache.fallback.insert(('a', 20, Font::Regular as u8), first);
         cache.outline.insert((0, 'a', 20, 10), first);
         let missed = Glyph {
             metrics,
@@ -787,7 +796,7 @@ mod tests {
         assert!(cache.full);
         assert!(!missed.can_cache());
         cache.reset();
-        assert!(cache.skin.is_empty() && cache.desktop.is_empty() && cache.outline.is_empty());
+        assert!(cache.skin.is_empty() && cache.fallback.is_empty() && cache.outline.is_empty());
         let retried = Glyph {
             metrics,
             tile: cache.alloc(2000, 1000),

@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -27,7 +28,7 @@ mod panels;
 mod performance_probe;
 #[cfg(all(test, windows))]
 mod play_toggle_test;
-mod radial;
+pub(super) mod radial;
 mod songlist;
 #[cfg(all(test, windows))]
 mod spectrum_probe;
@@ -322,6 +323,7 @@ impl ViewportWindow {
         } else {
             Frame::new(pointer, self.ui.pressed)
         };
+        frame.font_locale = self.preferences.ui_locale;
         if !hits_only {
             if self.preferences.ui_motion {
                 frame.feedback = self
@@ -329,8 +331,6 @@ impl ViewportWindow {
                     .button_motion
                     .map(|motion| motion.sample(Instant::now()));
             }
-            frame.font_locale =
-                arco_presentation::ui::FontLocale::from_tag(&self.preferences.ui_locale);
             let dark = self
                 .preferences
                 .appearance
@@ -641,7 +641,10 @@ impl ViewportWindow {
         if let Some(invocation) = item.item.command
             && let Err(error) = self.execute_engine_command(&invocation)
         {
-            self.announce(error.to_string());
+            self.announce(
+                crate::project::Issue::from_error(error.as_ref())
+                    .localized(self.preferences.ui_locale),
+            );
             return true;
         }
         let page = MarkingPage::from_page_id(&submenu_id, &mut self.ui.dynamic_menu_pages);
@@ -678,8 +681,9 @@ impl ViewportWindow {
     }
 
     fn toggle_ui_playback(&mut self, full_window: bool) {
+        let locale = self.preferences.ui_locale;
         if self.chart.document.is_none() {
-            self.announce("请先加载谱面".into());
+            self.announce(Text::LoadAChartFirst.get(locale).into());
             return;
         }
         let now = Instant::now();
@@ -734,9 +738,13 @@ impl ViewportWindow {
     }
 
     fn group_label(&self, group: Option<arco_chart::TimingGroupId>) -> String {
+        let locale = self.preferences.ui_locale;
         group
             .and_then(|id| self.chart.editor.chart().timing_group_number(id))
-            .map_or_else(|| "默认".into(), |number| number.to_string())
+            .map_or_else(
+                || Text::Default.get(locale).into(),
+                |number| number.to_string(),
+            )
     }
 
     pub(super) fn show_ui_panel(&mut self, panel: Panel) {
@@ -828,6 +836,7 @@ pub(super) fn cursor_information(
     editor: &Editor,
     layout: &Layout,
 ) {
+    let locale = ui.font_locale;
     let time = if viewport.wall_hit.is_some() {
         editor.wall_time().or(viewport.track_time)
     } else if editor.shows_track_cursor() {
@@ -839,41 +848,45 @@ pub(super) fn cursor_information(
         return;
     };
     let offset = editor.chart().audio_offset.0;
-    let mut lines = format!("音乐时间: {}\n谱面时间: {}", time.0 + offset, time.0);
+    let mut lines = i18n::audio_nchart(locale, time.0 + offset, time.0);
     if let Some(hit) = viewport.wall_hit {
         let [x, y] = hit.coordinates;
-        lines.push_str(&format!("\n坐标: ({x:.2},{y:.2})"));
+        lines.push_str(&i18n::nposition(locale, x, y));
     }
     let tool = editor.active_tool();
     if tool != Tool::Select {
         use std::fmt::Write;
 
-        let _ = write!(lines, "\n点立得: {tool:?}");
+        let _ = write!(lines, "{}", i18n::ntool(locale, tool));
         match tool {
             Tool::Arc => {
                 let (color, line, curve) = editor.creation_arc_options();
-                let color = if color == 0 { "蓝" } else { "红" };
-                let line = if line == ArcLineType::Normal {
-                    "实"
+                let color = if color == 0 {
+                    Text::Blue.get(locale)
                 } else {
-                    "虚"
+                    Text::Red.get(locale)
+                };
+                let line = if line == ArcLineType::Normal {
+                    Text::Solid.get(locale)
+                } else {
+                    Text::Trace.get(locale)
                 };
                 let _ = write!(lines, "\n{color}/{line}/{curve:?}");
             }
             Tool::ArcTap => lines.push_str(if editor.arc_tap_standalone() {
-                "\n单独创建"
+                Text::Nstandalone.get(locale)
             } else {
-                "\n加在 Arc 上"
+                Text::NonArc.get(locale)
             }),
             _ => {}
         }
     }
     if editor.has_operation() {
         lines.push('\n');
-        lines.push_str(editor.status());
+        lines.push_str(i18n::builtin(editor.status(), locale));
     }
     if let Some(anchor) = editor.range_anchor() {
-        lines.push_str(&format!("\n段落选择起点: {}", anchor.0));
+        lines.push_str(&i18n::nrange_starts_at(locale, anchor.0));
     }
     if let [id] = editor.selection()
         && let Some(note) = editor.chart().locate_note(*id)

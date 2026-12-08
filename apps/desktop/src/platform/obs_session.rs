@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::Text;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -83,49 +84,50 @@ impl ObsSession {
         value: &str,
         chart: &mut ChartView,
     ) -> ProjectResult<String> {
+        let locale = chart.locale();
         let message = match name {
             "obs-connect" if !self.online && !self.connecting => {
                 self.connecting = true;
                 self.worker
                     .get_or_insert_with(ObsWorker::spawn)
                     .send(ObsCommand::Connect(self.settings.clone()));
-                "正在连接 OBS"
+                Text::ConnectingToObs.get(locale)
             }
-            "obs-connect" => return Err(invalid("OBS 已连接或正在连接")),
+            "obs-connect" => return Err(invalid(Text::ObsIsConnectedOrConnecting.get(locale))),
             "obs-disconnect" if self.online || self.connecting => {
                 self.cancel(chart, Instant::now());
                 self.connecting = true;
                 self.send(ObsCommand::Disconnect);
-                "正在断开 OBS"
+                Text::DisconnectingObs.get(locale)
             }
-            "obs-disconnect" => "OBS 未连接",
+            "obs-disconnect" => Text::ObsDisconnected.get(locale),
             "obs-record" => {
                 if !self.online || self.connecting {
-                    return Err(invalid("请先连接 OBS"));
+                    return Err(invalid(Text::ConnectToObsFirst.get(locale)));
                 }
                 if self.busy || self.is_recording() {
-                    return Err(invalid("OBS 已有录制在进行"));
+                    return Err(invalid(Text::ObsIsAlreadyRecording.get(locale)));
                 }
                 if chart.project_duration().is_none() {
-                    return Err(invalid("请先打开含音频的工程"));
+                    return Err(invalid(Text::OpenAProjectWithAudioFirst.get(locale)));
                 }
                 chart.pause(Instant::now());
                 self.capture = Capture::Starting;
                 self.send(ObsCommand::Start);
-                "正在开始快速录制"
+                Text::StartingQuickRecording.get(locale)
             }
             "obs-stop" => {
                 self.cancel(chart, Instant::now());
-                "停止快速录制"
+                Text::StopQuickRecording.get(locale)
             }
-            "obs-status" if self.is_recording() => "OBS 快速录制中",
-            "obs-status" if self.online && self.busy => "OBS 正在进行外部录制",
-            "obs-status" if self.online => "OBS 已连接",
-            "obs-status" if self.connecting => "OBS 正在连接",
-            "obs-status" => "OBS 未连接",
+            "obs-status" if self.is_recording() => Text::QuickRecordingInProgress.get(locale),
+            "obs-status" if self.online && self.busy => Text::ObsIsRecordingExternally.get(locale),
+            "obs-status" if self.online => Text::ObsConnected.get(locale),
+            "obs-status" if self.connecting => Text::ObsConnecting.get(locale),
+            "obs-status" => Text::ObsDisconnected.get(locale),
             setting => {
                 if self.online || self.connecting {
-                    return Err(invalid("请先断开 OBS"));
+                    return Err(invalid(Text::DisconnectObsFirst.get(locale)));
                 }
                 let mut pending = self.settings.clone();
                 match setting {
@@ -133,28 +135,29 @@ impl ObsSession {
                     "obs-port" => {
                         pending.port = parse(value)?;
                         if pending.port == 0 {
-                            return Err(invalid("OBS 端口不能为 0"));
+                            return Err(invalid(Text::ObsPortCannotBe0.get(locale)));
                         }
                     }
                     "obs-auth" => {
                         pending.use_password = match value {
                             "on" => true,
                             "off" => false,
-                            _ => return Err(invalid("obs-auth on 或 off")),
+                            _ => return Err(invalid(Text::UseObsAuthOnOrOff.get(locale))),
                         }
                     }
                     "obs-password" => pending.password = value.into(),
-                    _ => return Err(invalid("未知 OBS 命令")),
+                    _ => return Err(invalid(Text::UnknownObsCommand.get(locale))),
                 }
                 pending.save(&self.path)?;
                 self.settings = pending;
-                "OBS 设置已保存"
+                Text::ObsSettingsSaved.get(locale)
             }
         };
         Ok(message.into())
     }
 
     pub fn tick(&mut self, now: Instant, chart: &mut ChartView) -> Option<String> {
+        let locale = chart.locale();
         let mut notice = None;
         while let Some(event) = self.worker.as_ref().and_then(ObsWorker::next) {
             match event {
@@ -162,7 +165,7 @@ impl ObsSession {
                     self.online = true;
                     self.connecting = false;
                     self.busy = active;
-                    notice = Some("OBS 已连接".into());
+                    notice = Some(Text::ObsConnected.get(locale).into());
                 }
                 ObsEvent::Offline => {
                     self.online = false;
@@ -170,7 +173,7 @@ impl ObsSession {
                     self.busy = false;
                     self.reset_capture(chart, now);
                     if notice.is_none() {
-                        notice = Some("OBS 连接已断开".into());
+                        notice = Some(Text::ObsDisconnectedObsSession.get(locale).into());
                     }
                 }
                 ObsEvent::Status(active) => {
@@ -179,24 +182,28 @@ impl ObsSession {
                         && matches!(self.capture, Capture::Lead(_) | Capture::PlayingUntil(_))
                     {
                         self.reset_capture(chart, now);
-                        notice = Some("OBS 已停止录制".into());
+                        notice = Some(Text::ObsStoppedRecording.get(locale).into());
                     }
                 }
                 ObsEvent::Started => {
                     self.busy = true;
                     if self.capture == Capture::Starting {
                         self.capture = Capture::Lead(now + Duration::from_millis(500));
-                        notice = Some("OBS 已开始录制".into());
+                        notice = Some(Text::ObsStartedRecording.get(locale).into());
                     }
                 }
                 ObsEvent::Stopped => {
                     self.busy = false;
                     self.reset_capture(chart, now);
-                    notice = Some("OBS 快速录制已结束".into());
+                    notice = Some(Text::QuickRecordingFinished.get(locale).into());
                 }
-                ObsEvent::Error(error) => {
+                ObsEvent::Error(context, error) => {
                     self.reset_capture(chart, now);
-                    notice = Some(error);
+                    notice = Some(format!(
+                        "{} · {}",
+                        context.get(locale),
+                        arco_presentation::ui::i18n::builtin(&error, locale)
+                    ));
                 }
             }
         }

@@ -1,3 +1,5 @@
+use crate::project::Issue;
+use arco_presentation::ui::i18n::Text;
 use std::{
     collections::HashMap,
     fs,
@@ -886,7 +888,10 @@ pub fn resolve_background(value: &str) -> std::io::Result<PathBuf> {
         return dunce::canonicalize(path);
     }
     external_backgrounds().remove(value).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, format!("找不到背景 {value}"))
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            Issue::Context(Text::MissingBackground, value.to_owned()),
+        )
     })
 }
 

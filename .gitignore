@@ -31,6 +31,9 @@
 
 !/assets/
 !/assets/user-agreement.txt
+!/assets/user-agreement.zh_hk.txt
+!/assets/user-agreement.ja_jp.txt
+!/assets/user-agreement.en_us.txt
 !/assets/skins/
 !/assets/skins/Arco/
 !/assets/skins/Arco/**/
@@ -54,9 +57,14 @@ tests.rs
 !/apps/desktop/icons/commands.png
 !/apps/desktop/icons/draw.py
 
+!/assets/hud/
+!/assets/hud/SongInfoFallback.otf
+!/assets/hud/NOTICE.txt
 !/assets/fonts/
-!/assets/fonts/NotoSansCJK-Regular.ttc
-!/assets/fonts/OFL-NotoSansCJK.txt
+!/assets/fonts/Inter-*.ttf
+!/assets/fonts/IBMPlexSans*.otf
+!/assets/fonts/OFL-Inter.txt
+!/assets/fonts/OFL-IBMPlex.txt
 !/assets/fonts/README.md
 
 # Local project documentation and user-supplied Flick overrides are not distributed.

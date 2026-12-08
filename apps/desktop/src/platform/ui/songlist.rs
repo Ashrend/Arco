@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{collections::BTreeMap, str::FromStr};
 
 use arco_presentation::ui::{
@@ -15,11 +16,11 @@ use crate::{
 };
 
 const LANGUAGES: [&str; 5] = ["en", "ja", "ko", "zh-Hans", "zh-Hant"];
-const PAGES: [(SonglistPage, &str); 4] = [
-    (SonglistPage::Song, "曲目"),
-    (SonglistPage::Resources, "试听与资源"),
-    (SonglistPage::Titles, "多语言曲名"),
-    (SonglistPage::Difficulties, "难度"),
+const PAGES: [(SonglistPage, Text); 4] = [
+    (SonglistPage::Song, Text::Track),
+    (SonglistPage::Resources, Text::PreviewAssets),
+    (SonglistPage::Titles, Text::SongTitles),
+    (SonglistPage::Difficulties, Text::Difficulty),
 ];
 
 pub(super) struct SonglistDraft {
@@ -27,7 +28,7 @@ pub(super) struct SonglistDraft {
     pub difficulty: Difficulty,
     settings: SonglistSettings,
     edits: BTreeMap<SonglistField, String>,
-    status: &'static str,
+    status: Option<Text>,
 }
 
 impl SonglistDraft {
@@ -37,7 +38,7 @@ impl SonglistDraft {
             difficulty,
             settings,
             edits: BTreeMap::new(),
-            status: "",
+            status: None,
         }
     }
 
@@ -80,36 +81,49 @@ impl SonglistDraft {
 
     pub fn edit(&mut self, field: SonglistField, value: &str) {
         self.edits.insert(field, value.into());
-        self.status = "";
+        self.status = None;
     }
 
     pub fn toggle_inscribed(&mut self) {
         let difficulty = &mut self.settings.difficulties[3];
         difficulty.inscribed = !difficulty.inscribed;
-        self.status = "";
+        self.status = None;
     }
 
-    fn resolve(&self) -> ProjectResult<SonglistSettings> {
+    fn resolve(
+        &self,
+        locale: arco_presentation::ui::FontLocale,
+    ) -> ProjectResult<SonglistSettings> {
         use SonglistField::*;
         let mut settings = self.settings.clone();
         for (&field, value) in &self.edits {
             match field {
                 Id => settings.id.clone_from(value),
-                Index => settings.idx = parse_integer(value, "曲目编号")?,
+                Index => {
+                    settings.idx = parse_integer(locale, value, Text::TrackNumber.get(locale))?
+                }
                 Pack => settings.pack.clone_from(value),
                 Purchase => settings.purchase.clone_from(value),
                 Bpm => settings.bpm.clone_from(value),
                 Version => settings.version = (!value.is_empty()).then(|| value.clone()),
-                Side => settings.side = parse_integer(value, "所属侧")?,
+                Side => {
+                    settings.side = parse_integer(locale, value, Text::SideSonglist.get(locale))?
+                }
                 Background => settings.bg.clone_from(value),
                 InverseBackground => settings.bg_inverse.clone_from(value),
-                PreviewStart => settings.preview_start_ms = parse_integer(value, "试听开始时间")?,
-                PreviewEnd => settings.preview_end_ms = parse_integer(value, "试听结束时间")?,
+                PreviewStart => {
+                    settings.preview_start_ms =
+                        parse_integer(locale, value, Text::PreviewStart.get(locale))?
+                }
+                PreviewEnd => {
+                    settings.preview_end_ms =
+                        parse_integer(locale, value, Text::PreviewEnd.get(locale))?
+                }
                 Date => {
                     settings.date = if value.is_empty() {
                         None
                     } else {
-                        Some(parse_integer(value, "发布日期")?)
+                        Some(parse_integer(locale, value, Text::ReleaseDate.get(locale))?)
                     };
                 }
                 Title(index) => {
@@ -137,10 +151,14 @@ impl SonglistDraft {
     }
 }
 
-fn parse_integer<T: FromStr>(value: &str, name: &str) -> ProjectResult<T> {
+fn parse_integer<T: FromStr>(
+    locale: arco_presentation::ui::FontLocale,
+    value: &str,
+    name: &str,
+) -> ProjectResult<T> {
     value
         .parse()
-        .map_err(|_| invalid(&format!("{name}须为有效的非负整数")))
+        .map_err(|_| invalid(&i18n::must_be_a_non_negative_integer(locale, name)))
 }
 
 impl ViewportWindow {
@@ -156,55 +174,62 @@ impl ViewportWindow {
         let Some(draft) = &self.ui.songlist else {
             return Ok(());
         };
-        let settings = draft.resolve()?;
+        let settings = draft.resolve(self.preferences.ui_locale)?;
         self.songlist_project()?.save_songlist_settings(&settings)?;
         if let Some(draft) = &mut self.ui.songlist {
-            draft.status = "已保存工程设置";
+            draft.status = Some(Text::ProjectSettingsSaved);
         }
         Ok(())
     }
 
     pub(super) fn export_songlist(&mut self) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         let Some(draft) = &self.ui.songlist else {
             return Ok(());
         };
-        let settings = draft.resolve()?;
+        let settings = draft.resolve(self.preferences.ui_locale)?;
         let project = self.songlist_project()?;
-        let data = project.generate_songlist(&settings)?;
+        let data = project.generate_songlist(&settings, locale)?;
         if let Some(path) = self
-            .file_dialog("保存 songlist")
+            .file_dialog(Text::SaveSonglist.get(locale))
             .set_directory(project.root())
             .set_file_name("songlist")
             .save_file()
         {
             write_atomic(&path, &data)?;
             if let Some(draft) = &mut self.ui.songlist {
-                draft.status = "已生成 songlist";
+                draft.status = Some(Text::SonglistExported);
             }
         }
         Ok(())
     }
 
     fn songlist_project(&self) -> ProjectResult<&Project> {
+        let locale = self.preferences.ui_locale;
         self.chart
             .document
             .as_ref()
             .and_then(|doc| doc.project.as_ref())
-            .ok_or_else(|| invalid("请先打开工程目录"))
+            .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))
     }
 
     pub(super) fn draw_songlist_dialog(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let Some(draft) = &self.ui.songlist else {
             return;
         };
         let rect = dialog_rect(layout, 1040., 680.);
         let left = rect.x + tokens::DIALOG_PAD;
         let width = rect.width - tokens::DIALOG_PAD * 2.;
-        dialog_header(frame, layout, rect, "曲目表生成设置");
+        dialog_header(frame, layout, rect, Text::SonglistExport.get(locale));
         let page_items: Vec<_> = PAGES
             .into_iter()
             .map(|(page, label)| {
-                SegmentedItem::new(Action::SonglistPage(page), label, page == draft.page)
+                SegmentedItem::new(
+                    Action::SonglistPage(page),
+                    label.get(locale),
+                    page == draft.page,
+                )
             })
             .collect();
         frame.segmented_control(
@@ -228,12 +253,12 @@ impl ViewportWindow {
         match draft.page {
             SonglistPage::Song => {
                 for (index, (label, key)) in [
-                    ("曲目 ID", Id),
-                    ("曲目编号", Index),
-                    ("曲包 ID", Pack),
-                    ("购买项 ID", Purchase),
-                    ("显示 BPM", Bpm),
-                    ("版本", Version),
+                    (Text::SongId.get(locale), Id),
+                    (Text::TrackNumber.get(locale), Index),
+                    (Text::PackId.get(locale), Pack),
+                    (Text::PurchaseId.get(locale), Purchase),
+                    (Text::DisplayBpm.get(locale), Bpm),
+                    (Text::VersionLabel.get(locale), Version),
                 ]
                 .into_iter()
                 .enumerate()
@@ -243,12 +268,12 @@ impl ViewportWindow {
             }
             SonglistPage::Resources => {
                 for (index, (label, key)) in [
-                    ("试听开始（ms）", PreviewStart),
-                    ("试听结束（ms）", PreviewEnd),
-                    ("所属侧（0–4）", Side),
-                    ("背景 ID", Background),
-                    ("反转背景 ID", InverseBackground),
-                    ("发布日期（Unix 秒）", Date),
+                    (Text::PreviewStartMs.get(locale), PreviewStart),
+                    (Text::PreviewEndMs.get(locale), PreviewEnd),
+                    (Text::Side04.get(locale), Side),
+                    (Text::BackgroundId.get(locale), Background),
+                    (Text::InverseBackgroundId.get(locale), InverseBackground),
+                    (Text::ReleaseDateUnixSeconds.get(locale), Date),
                 ]
                 .into_iter()
                 .enumerate()
@@ -257,15 +282,21 @@ impl ViewportWindow {
                 }
             }
             SonglistPage::Titles => {
-                for (index, label) in ["默认曲名（en）", "日文", "韩文", "简体中文", "繁体中文"]
-                    .into_iter()
-                    .enumerate()
+                for (index, label) in [
+                    Text::DefaultTitleEn.get(locale),
+                    Text::Japanese.get(locale),
+                    Text::Korean.get(locale),
+                    Text::SimplifiedChinese.get(locale),
+                    Text::TraditionalChinese.get(locale),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     field(frame, index, label, Title(index as u8));
                 }
                 frame.text(
                     row(5),
-                    "默认曲名留空时使用工程曲名。",
+                    Text::LeaveTheDefaultTitleBlankToUse.get(locale),
                     tokens::FONT_SUBTITLE,
                     frame.colors.secondary,
                     Align::Left,
@@ -289,13 +320,23 @@ impl ViewportWindow {
                     &diff_items,
                     tokens::FONT_BUTTON,
                 );
-                field(frame, 1, "定级", Rating(selected));
-                field(frame, 2, "谱师", ChartDesigner(selected));
-                field(frame, 3, "曲绘设计", JacketDesigner(selected));
+                field(frame, 1, Text::Rating.get(locale), Rating(selected));
+                field(
+                    frame,
+                    2,
+                    Text::ChartDesigner.get(locale),
+                    ChartDesigner(selected),
+                );
+                field(
+                    frame,
+                    3,
+                    Text::CoverArtist.get(locale),
+                    JacketDesigner(selected),
+                );
                 if selected == 3 {
                     frame.toggle_row(
                         row(4),
-                        "设为 Inscribed",
+                        Text::MarkAsInscribed.get(locale),
                         Action::SonglistInscribed,
                         draft.settings.difficulties[3].inscribed,
                         true,
@@ -303,7 +344,7 @@ impl ViewportWindow {
                 }
                 frame.text(
                     row(5),
-                    "定级留空时使用工程定级，无定级时导出 0。",
+                    Text::LeaveBlankToUseTheProjectRating.get(locale),
                     tokens::FONT_SUBTITLE,
                     frame.colors.secondary,
                     Align::Left,
@@ -313,23 +354,29 @@ impl ViewportWindow {
         let status = footer_button(rect, 3);
         frame.text(
             Rect::new(left, status.y, 180., status.height),
-            draft.status,
+            draft.status.map_or("", |key| key.get(locale)),
             tokens::FONT_SUBTITLE,
             frame.colors.secondary,
             Align::Left,
         );
-        frame.dialog_button(footer_button(rect, 2), Action::Close, "关闭", false, true);
+        frame.dialog_button(
+            footer_button(rect, 2),
+            Action::Close,
+            Text::Close.get(locale),
+            false,
+            true,
+        );
         frame.dialog_button(
             footer_button(rect, 1),
             Action::SaveSonglistSettings,
-            "保存设置",
+            Text::SaveSettings.get(locale),
             false,
             true,
         );
         frame.dialog_button(
             footer_button(rect, 0),
             Action::ExportSonglist,
-            "生成…",
+            Text::Export.get(locale),
             true,
             true,
         );
@@ -350,7 +397,7 @@ mod tests {
         draft.edit(PreviewStart, "-5");
         assert!(
             draft
-                .resolve()
+                .resolve(Default::default())
                 .unwrap_err()
                 .to_string()
                 .contains("试听开始")
@@ -359,7 +406,7 @@ mod tests {
 
         draft.edit(PreviewStart, "125");
         draft.toggle_inscribed();
-        let settings = draft.resolve().unwrap();
+        let settings = draft.resolve(Default::default()).unwrap();
         assert_eq!(settings.preview_start_ms, 125);
         assert_eq!(settings.title_localized["zh-Hans"], "临时星图");
         assert_eq!(settings.difficulties[2].rating, "9+");

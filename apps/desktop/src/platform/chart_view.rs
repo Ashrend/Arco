@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{
     cell::Cell,
     error::Error,
@@ -51,6 +52,12 @@ pub(super) struct ChartView {
 }
 
 impl ChartView {
+    pub(super) fn set_locale(&mut self, language: arco_presentation::ui::FontLocale) {
+        self.preferences.ui_locale = language;
+    }
+    pub(super) fn locale(&self) -> arco_presentation::ui::FontLocale {
+        self.preferences.ui_locale
+    }
     pub fn open(path: Option<PathBuf>, compat: bool) -> Result<Self, Box<dyn Error>> {
         match path {
             Some(path) => {
@@ -119,10 +126,11 @@ impl ChartView {
     }
 
     pub fn switch(&self, difficulty: Difficulty) -> Result<Self, Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         let document = self
             .document
             .as_ref()
-            .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
+            .ok_or_else(|| io::Error::other(Text::OpenAProjectFolderFirst.get(locale)))?;
         let (document, decoded) = document.switch(difficulty)?;
         let mut view = Self::from_open(Some(document), decoded);
         view.configure(&self.preferences);
@@ -313,8 +321,8 @@ impl ChartView {
         self.audio.status()
     }
 
-    pub fn audio_output_error(&self) -> Option<&str> {
-        self.audio.output_error()
+    pub fn audio_output_error(&self) -> Option<String> {
+        self.audio.output_error(self.locale())
     }
 
     pub fn shutter_sound(&mut self, opens: bool) {
@@ -548,8 +556,9 @@ impl ChartView {
     }
 
     pub fn save(&mut self) -> Result<(), Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         if self.document.is_none() {
-            return Err(io::Error::other("请先打开要编辑的 AFF 文件").into());
+            return Err(io::Error::other(Text::OpenTheAffFileToEditFirst.get(locale)).into());
         }
         if !self.is_dirty() && !self.is_project() {
             return Ok(());
@@ -585,10 +594,11 @@ impl ChartView {
     }
 
     pub fn reload(&mut self, keep_position: bool) -> Result<(), Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         let document = self
             .document
             .as_ref()
-            .ok_or_else(|| io::Error::other("请先打开谱面"))?;
+            .ok_or_else(|| io::Error::other(Text::OpenAChartFirst.get(locale)))?;
         let (document, decoded) = document.reload()?;
         let mut replacement = Self::from_open(Some(document), decoded);
         replacement.configure(&self.preferences);
@@ -604,11 +614,12 @@ impl ChartView {
     }
 
     pub fn restore(&mut self, kind: SnapshotKind, index: usize) -> Result<String, Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         let project = self
             .document
             .as_ref()
             .and_then(|document| document.project.as_ref())
-            .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
+            .ok_or_else(|| io::Error::other(Text::OpenAProjectFolderFirst.get(locale)))?;
         let (path, decoded) = project.snapshot(kind, index)?;
         self.audio.stop();
         self.transport.pause();
@@ -625,9 +636,9 @@ impl ChartView {
         }
         self.rebuild_timeline();
         self.seek(self.time().0);
-        Ok(format!(
-            "已打开恢复快照 {} · Ctrl+S 写入主谱面",
-            path.file_name().unwrap_or_default().to_string_lossy()
+        Ok(i18n::snapshot_restored_ctrl_s_to_save_to(
+            locale,
+            path.file_name().unwrap_or_default().to_string_lossy(),
         ))
     }
 
@@ -636,6 +647,7 @@ impl ChartView {
     }
 
     pub fn maintain(&mut self, now: Instant, input_open: bool) -> Option<String> {
+        let locale = self.preferences.ui_locale;
         self.advance(now);
         let notice = self.maintain_autosave(now);
         let document = self.document.as_ref()?;
@@ -644,13 +656,15 @@ impl ChartView {
         }
         let watch_notice = match self.watch.as_mut().and_then(|watch| watch.probe(document)) {
             Some(WatchUpdate::Changed) if self.is_dirty() => {
-                Some("磁盘谱面已修改 · Ctrl+Shift+R 放弃内存更改并重载".into())
+                Some(Text::FileChangedOnDiskCtrlShiftR.get(locale).into())
             }
             Some(WatchUpdate::Changed) => Some(match self.reload(true) {
-                Ok(()) => "已重载磁盘谱面".into(),
-                Err(error) => format!("无法重载磁盘谱面 · {error}"),
+                Ok(()) => Text::ReloadedChartFromDisk.get(locale).into(),
+                Err(error) => i18n::could_not_reload_chart(locale, error),
             }),
-            Some(WatchUpdate::Unavailable(error)) => Some(format!("无法访问磁盘谱面 · {error}")),
+            Some(WatchUpdate::Unavailable(error)) => {
+                Some(i18n::could_not_access_chart(locale, error))
+            }
             None => None,
         };
         match (notice, watch_notice) {
@@ -660,6 +674,7 @@ impl ChartView {
     }
 
     fn maintain_autosave(&mut self, now: Instant) -> Option<String> {
+        let locale = self.preferences.ui_locale;
         if self
             .autosave_job
             .as_ref()
@@ -672,7 +687,7 @@ impl ChartView {
                     }
                     None
                 }
-                Err(error) => Some(format!("自动保存失败 · {error}")),
+                Err(error) => Some(i18n::autosave_failed(locale, error)),
             };
         }
         if self.is_playing()
@@ -692,7 +707,7 @@ impl ChartView {
                 self.autosave_job = Some(job);
                 None
             }
-            Err(error) => Some(format!("自动保存失败 · {error}")),
+            Err(error) => Some(i18n::autosave_failed(locale, error)),
         }
     }
 
@@ -806,6 +821,7 @@ impl ChartView {
     }
 
     pub fn resource_status(&self) -> Option<String> {
+        let locale = self.preferences.ui_locale;
         let project = self.document.as_ref()?.project.as_ref()?;
         let audio = project.media.audio.path.file_name()?.to_string_lossy();
         let cover = project
@@ -813,11 +829,16 @@ impl ChartView {
             .cover
             .as_ref()
             .and_then(|path| path.file_name())
-            .map_or_else(|| "默认".into(), |name| name.to_string_lossy());
-        Some(format!(
-            "音频 {audio} · 封面 {cover} · BPM {} · {} 个谱面音效",
+            .map_or_else(
+                || Text::Default.get(locale).into(),
+                |name| name.to_string_lossy(),
+            );
+        Some(i18n::audio_cover_bpm_chart_sounds(
+            locale,
             project.base_bpm(),
-            project.media.effects.len()
+            project.media.effects.len(),
+            audio,
+            cover,
         ))
     }
 
@@ -834,8 +855,9 @@ impl ChartView {
     }
 
     pub fn title(&self) -> String {
+        let locale = self.preferences.ui_locale;
         let name = self.document.as_ref().map_or_else(
-            || "预览谱面".to_string(),
+            || Text::ChartPreview.get(locale).to_string(),
             |document| {
                 if let Some(project) = &document.project {
                     let title = project
@@ -848,7 +870,7 @@ impl ChartView {
                                 .root()
                                 .file_name()
                                 .and_then(|name| name.to_str())
-                                .unwrap_or("工程")
+                                .unwrap_or(Text::Project.get(locale))
                         });
                     format!("{title} [{}]", project.difficulty.label())
                 } else {
@@ -868,14 +890,11 @@ impl ChartView {
             .and_then(|id| self.editor.chart().timing_group_number(id))
             .unwrap_or_default();
         let status = if self.is_playing() {
-            "播放预览"
+            Text::Playing.get(locale)
         } else {
-            self.editor.status()
+            i18n::builtin(self.editor.status(), locale)
         };
-        format!(
-            "Arco · {name}{dirty} · {} ms · 组 {group} · {status}",
-            self.time().0
-        )
+        i18n::window_title(locale, self.time().0, name, dirty, group, status)
     }
 }
 

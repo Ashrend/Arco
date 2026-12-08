@@ -1,5 +1,6 @@
 mod editor;
 mod fluent;
+pub mod i18n;
 mod layout;
 mod theme;
 mod widgets;

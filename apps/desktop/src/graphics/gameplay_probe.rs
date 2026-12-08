@@ -576,6 +576,17 @@ fn preview_hud_official_alignment_default_and_external_skin() {
         let draw_scene = playfield_pass.encode(&device, &target, &depth, &scene);
         let draw_ui = ui_pass.render(&device, &queue, &target, &layout, &hud);
         let pixels = read_pixels(&device, &queue, &color, [draw_scene, draw_ui]);
+        // Locale only affects editor chrome, including when the song artist uses the HUD fallback.
+        for locale in arco_presentation::ui::FontLocale::ALL.into_iter().skip(1) {
+            hud.font_locale = locale;
+            let scene_pass = playfield_pass.encode(&device, &target, &depth, &scene);
+            let overlay = ui_pass.render(&device, &queue, &target, &layout, &hud);
+            let switched = read_pixels(&device, &queue, &color, [scene_pass, overlay]);
+            assert!(
+                switched == pixels,
+                "{name}: {locale:?} changed the gameplay frame"
+            );
+        }
         if let Some(prev) = &default_pixels {
             assert!(
                 &pixels != prev,

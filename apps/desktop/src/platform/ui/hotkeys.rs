@@ -1,5 +1,6 @@
 use arco_editor::{NoteAction, ReselectField, SelectionModifiers, Tool};
 use arco_playback::Step;
+use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{Action, Align, Frame, Panel, Rect};
 use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, ModifiersState};
@@ -25,7 +26,7 @@ enum Command {
 
 struct Binding {
     id: &'static str,
-    label: &'static str,
+    label: Text,
     key: KeyCode,
     modifiers: u8,
     command: Command,
@@ -36,7 +37,7 @@ use Command::*;
 use KeyCode::*;
 
 macro_rules! binding {
-    ($id:expr, $label:literal, $key:ident, $modifier:expr, $command:expr) => {
+    ($id:expr, $label:expr, $key:ident, $modifier:expr, $command:expr) => {
         Binding {
             id: $id,
             label: $label,
@@ -48,161 +49,212 @@ macro_rules! binding {
 }
 
 const BINDINGS: &[Binding] = &[
-    binding!("save", "保存", KeyS, CONTROL, Act(Save)),
-    binding!("undo", "撤销", KeyZ, CONTROL, Act(Action::Undo)),
-    binding!("redo", "重做", KeyY, CONTROL, Act(Redo)),
+    binding!("save", Text::Save, KeyS, CONTROL, Act(Save)),
+    binding!("undo", Text::Undo, KeyZ, CONTROL, Act(Action::Undo)),
+    binding!("redo", Text::Redo, KeyY, CONTROL, Act(Redo)),
     binding!(
         "copy",
-        "复制所选",
+        Text::CopySelection,
         KeyC,
         CONTROL,
         Act(Note(NoteAction::Copy))
     ),
-    binding!("cut", "剪切所选", KeyX, CONTROL, Act(Note(NoteAction::Cut))),
+    binding!(
+        "cut",
+        Text::CutSelection,
+        KeyX,
+        CONTROL,
+        Act(Note(NoteAction::Cut))
+    ),
     binding!(
         "delete",
-        "删除所选",
+        Text::DeleteSelection,
         Delete,
         0,
         Act(Note(NoteAction::Delete))
     ),
     binding!(
         "mirror",
-        "镜像所选",
+        Text::MirrorSelection,
         KeyM,
         CONTROL,
         Act(Note(NoteAction::Mirror))
     ),
     binding!(
         "snap",
-        "时间对齐所选",
+        Text::SnapSelection,
         KeyN,
         CONTROL,
         Act(Note(NoteAction::SnapTiming))
     ),
-    binding!("play", "播放 / 停止", KeyQ, 0, Act(Play)),
+    binding!("play", Text::PlayStop, KeyQ, 0, Act(Play)),
     binding!(
         "hold-play",
-        "仅在按下时播放",
+        Text::HoldToPlay,
         Space,
         0,
         Hold { rollback: false }
     ),
     binding!(
         "hold-preview",
-        "快速预览",
+        Text::QuickPreview,
         Space,
         SHIFT,
         Hold { rollback: true }
     ),
-    binding!("tool", "切换点立得", Backquote, 0, Act(ToggleCreation)),
-    binding!("select", "不创建模式", Digit0, 0, Act(Create(Tool::Select))),
-    binding!("tap", "Tap模式", Digit1, 0, Act(Create(Tool::Tap))),
-    binding!("hold", "Hold模式", Digit2, 0, Act(Create(Tool::Hold))),
-    binding!("arc", "Arc模式", Digit3, 0, Act(Create(Tool::Arc))),
-    binding!("arctap", "ArcTap模式", Digit4, 0, Act(Create(Tool::ArcTap))),
-    binding!("arc-line", "切换Arc虚实", KeyQ, SHIFT, Act(ToggleArcLine)),
-    binding!("arc-color", "切换Arc颜色", KeyW, 0, Act(ToggleArcColor)),
-    binding!("arc-curve", "切换Arc曲线类型", KeyE, 0, Act(CycleArcCurve)),
+    binding!(
+        "tool",
+        Text::ToggleCreationTools,
+        Backquote,
+        0,
+        Act(ToggleCreation)
+    ),
+    binding!(
+        "select",
+        Text::SelectionMode,
+        Digit0,
+        0,
+        Act(Create(Tool::Select))
+    ),
+    binding!("tap", Text::TapMode, Digit1, 0, Act(Create(Tool::Tap))),
+    binding!("hold", Text::HoldMode, Digit2, 0, Act(Create(Tool::Hold))),
+    binding!("arc", Text::ArcMode, Digit3, 0, Act(Create(Tool::Arc))),
+    binding!(
+        "arctap",
+        Text::ArctapMode,
+        Digit4,
+        0,
+        Act(Create(Tool::ArcTap))
+    ),
+    binding!(
+        "arc-line",
+        Text::ToggleArcType,
+        KeyQ,
+        SHIFT,
+        Act(ToggleArcLine)
+    ),
+    binding!(
+        "arc-color",
+        Text::CycleArcColor,
+        KeyW,
+        0,
+        Act(ToggleArcColor)
+    ),
+    binding!(
+        "arc-curve",
+        Text::CycleArcCurve,
+        KeyE,
+        0,
+        Act(CycleArcCurve)
+    ),
     binding!(
         "arctap-mode",
-        "切换 ArcTap 模式",
+        Text::ToggleArctapMode,
         Backslash,
         0,
         Act(ToggleArcTap)
     ),
-    binding!("grid", "切换网格线", Tab, 0, Act(ToggleGrid)),
+    binding!("grid", Text::ToggleGrid, Tab, 0, Act(ToggleGrid)),
     binding!(
         "reselect-time",
-        "重新选择时间",
+        Text::ReselectTime,
         F1,
         0,
         Act(Reselect(ReselectField::Timing))
     ),
     binding!(
         "reselect-end-time",
-        "重新选择结束时间",
+        Text::ReselectEndTime,
         F2,
         0,
         Act(Reselect(ReselectField::EndTiming))
     ),
     binding!(
         "reselect-start-pos",
-        "重新选择开始位置",
+        Text::ReselectStartPosition,
         F3,
         0,
         Act(Reselect(ReselectField::StartPosition))
     ),
     binding!(
         "reselect-end-pos",
-        "重新选择结束位置",
+        Text::ReselectEndPosition,
         F4,
         0,
         Act(Reselect(ReselectField::EndPosition))
     ),
     binding!(
         "reselect-lane",
-        "重新选择轨道",
+        Text::ReselectLane,
         F5,
         0,
         Act(Reselect(ReselectField::Lane))
     ),
     binding!(
         "forward",
-        "向前滚动",
+        Text::ScrollForward,
         ArrowUp,
         0,
         GridStep(Step::Subdivision(4.), true)
     ),
     binding!(
         "backward",
-        "向后滚动",
+        Text::ScrollBack,
         ArrowDown,
         0,
         GridStep(Step::Subdivision(4.), false)
     ),
     binding!(
         "next-beat",
-        "跳转到下一拍",
+        Text::NextBeat,
         ArrowRight,
         0,
         GridStep(Step::Beat, true)
     ),
     binding!(
         "previous-beat",
-        "跳转到上一拍",
+        Text::PreviousBeat,
         ArrowLeft,
         0,
         GridStep(Step::Beat, false)
     ),
     binding!(
         "next-measure",
-        "跳转到下一小节",
+        Text::NextMeasure,
         PageUp,
         0,
         GridStep(Step::Measure, true)
     ),
     binding!(
         "previous-measure",
-        "跳转到上一小节",
+        Text::PreviousMeasure,
         PageDown,
         0,
         GridStep(Step::Measure, false)
     ),
-    binding!("beginning", "跳转到开头", Home, 0, Limit(false)),
-    binding!("ending", "跳转到结尾", End, 0, Limit(true)),
-    binding!(MULTIPLE, "多选", ControlLeft, 0, SelectionModifier),
-    binding!(RANGE, "段落选择", ShiftLeft, 0, SelectionModifier),
+    binding!("beginning", Text::JumpToStart, Home, 0, Limit(false)),
+    binding!("ending", Text::JumpToEnd, End, 0, Limit(true)),
+    binding!(
+        MULTIPLE,
+        Text::MultiSelect,
+        ControlLeft,
+        0,
+        SelectionModifier
+    ),
+    binding!(RANGE, Text::RangeSelection, ShiftLeft, 0, SelectionModifier),
 ];
 
 const HOTKEY_VISIBLE_ROWS: usize = 12;
 
-const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
-    ("选择", &[MULTIPLE, RANGE]),
-    ("编辑", &["save", "undo", "redo"]),
-    ("操作所选", &["copy", "cut", "mirror", "snap", "delete"]),
+const HOTKEY_GROUPS: &[(Text, &[&str])] = &[
+    (Text::Selection, &[MULTIPLE, RANGE]),
+    (Text::EditHotkeys, &["save", "undo", "redo"]),
     (
-        "点立得",
+        Text::SelectionActions,
+        &["copy", "cut", "mirror", "snap", "delete"],
+    ),
+    (
+        Text::CreationTools,
         &[
             "tool",
             "select",
@@ -217,7 +269,7 @@ const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "重新选择",
+        Text::Reselect,
         &[
             "reselect-time",
             "reselect-end-time",
@@ -226,9 +278,9 @@ const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
             "reselect-lane",
         ],
     ),
-    ("播放控制", &["hold-preview", "hold-play", "play"]),
+    (Text::Playback, &["hold-preview", "hold-play", "play"]),
     (
-        "时间跳转",
+        Text::Navigation,
         &[
             "forward",
             "backward",
@@ -240,7 +292,7 @@ const HOTKEY_GROUPS: &[(&str, &[&str])] = &[
             "ending",
         ],
     ),
-    ("其他", &["cancel-fixed", "grid"]),
+    (Text::Other, &["cancel-fixed", "grid"]),
 ];
 
 enum HotkeyRow<'a> {
@@ -251,10 +303,11 @@ enum HotkeyRow<'a> {
 
 impl ViewportWindow {
     pub(super) fn hotkey_panel(&self, frame: &mut Frame, rect: Rect) {
+        let locale = frame.font_locale;
         let ink = frame.colors.text;
         let start = self.ui.scroll.min(Self::hotkey_last_row());
         let groups = HOTKEY_GROUPS.iter().flat_map(|(title, ids)| {
-            std::iter::once(HotkeyRow::Heading(title))
+            std::iter::once(HotkeyRow::Heading(title.get(locale)))
                 .chain(ids.iter().map(|id| HotkeyRow::Binding(id)))
         });
         let rows = groups.chain(std::iter::once(HotkeyRow::Reset));
@@ -270,9 +323,11 @@ impl ViewportWindow {
                     ink,
                     Align::Center,
                 ),
-                HotkeyRow::Reset => frame.button(key, ResetHotkeys, "重置", 23., true, false),
+                HotkeyRow::Reset => {
+                    frame.button(key, ResetHotkeys, Text::Reset.get(locale), 23., true, false)
+                }
                 HotkeyRow::Binding("cancel-fixed") => {
-                    frame.text(label, "取消", 30., ink, Align::Left);
+                    frame.text(label, Text::Cancel.get(locale), 30., ink, Align::Left);
                     frame.text(key, "Esc", 30., ink, Align::Right);
                 }
                 HotkeyRow::Binding(id) => {
@@ -288,7 +343,7 @@ impl ViewportWindow {
                     } else {
                         self.binding_display(binding)
                     };
-                    frame.text(label, binding.label, 30., ink, Align::Left);
+                    frame.text(label, binding.label.get(locale), 30., ink, Align::Left);
                     if matches!(binding.command, SelectionModifier) {
                         frame.text(key, display, 30., ink, Align::Right);
                         frame.region(key, action);
@@ -319,6 +374,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn record_hotkey(&mut self, key: KeyCode, repeat: bool) -> bool {
+        let locale = self.preferences.ui_locale;
         let Some(index) = self.ui.rebind else {
             return false;
         };
@@ -358,7 +414,7 @@ impl ViewportWindow {
         preferences.hotkeys.insert(binding.id.into(), code);
         match preferences.save(&self.preferences_path) {
             Ok(()) => self.preferences = preferences,
-            Err(error) => self.announce(format!("快捷键保存失败 · {error}")),
+            Err(error) => self.announce(i18n::could_not_save_shortcuts(locale, error)),
         }
         self.ui.rebind = None;
         self.update_status();

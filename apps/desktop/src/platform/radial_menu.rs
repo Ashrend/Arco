@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{fs, io, path::PathBuf};
 
 use arco_editor::{
@@ -41,12 +42,26 @@ pub(super) struct MenuCommand {
     pub params: Vec<ParamSpec>,
 }
 
+impl MenuCommand {
+    pub(super) fn display_label<'a>(
+        &self,
+        label: &'a str,
+        locale: arco_presentation::ui::FontLocale,
+    ) -> &'a str {
+        match self.binding {
+            MenuBinding::Native(_) => i18n::builtin(label, locale),
+            MenuBinding::Script(_) => label,
+        }
+    }
+}
+
 impl ViewportWindow {
     fn radial_menu_path(&self) -> PathBuf {
         self.preferences_path.with_file_name("RadialMenu.json")
     }
 
     pub(super) fn load_radial_menu(&mut self) {
+        let locale = self.preferences.ui_locale;
         let result = match fs::read(crate::project::config_read_path(&self.radial_menu_path())) {
             Ok(bytes) => self.decode_radial_menu(&bytes).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -55,7 +70,7 @@ impl ViewportWindow {
         match result {
             Ok(Some(profile)) => self.radial_menu.set_profile(profile),
             Ok(None) => {}
-            Err(error) => self.announce(format!("右键轮盘配置读取失败 · {error}")),
+            Err(error) => self.announce(i18n::menu_settings_error(locale, error)),
         }
     }
 
@@ -81,6 +96,7 @@ impl ViewportWindow {
     }
 
     pub(super) fn validate_radial_menu(&self, profile: &RadialMenuProfile) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
         profile.validate().map_err(io::Error::other)?;
         for page in profile.pages.values() {
             for entry in &page.entries {
@@ -89,24 +105,28 @@ impl ViewportWindow {
                 };
                 let result = if let Some(command) = command {
                     let Some(params) = self.native_menu_params(&command.id) else {
-                        return Err(io::Error::other(format!(
-                            "{} / {label} · 未知命令 {}",
-                            page.title,
-                            command.id.as_str()
+                        return Err(io::Error::other(i18n::unknown_command(
+                            locale,
+                            &page.title,
+                            command.id.as_str(),
+                            label,
                         ))
                         .into());
                     };
                     if command.target != TargetSelector::Selection {
-                        return Err(io::Error::other(format!(
-                            "{} / {label} · 轮盘命令使用当前选区",
-                            page.title
-                        ))
+                        return Err(io::Error::other(
+                            i18n::menu_commands_use_the_current_selection(
+                                locale,
+                                &page.title,
+                                label,
+                            ),
+                        )
                         .into());
                     }
-                    validate_args(command.id.as_str(), params, &command.args)
+                    validate_args(locale, command.id.as_str(), params, &command.args)
                 } else if let Some(script) = &entry.script {
                     self.global_menu_tool(script).map_or(Ok(()), |tool| {
-                        validate_args("", script_params(tool), &script.args)
+                        validate_args(locale, "", script_params(tool), &script.args)
                     })
                 } else {
                     Ok(())
@@ -139,6 +159,7 @@ impl ViewportWindow {
     }
 
     pub(super) fn menu_command_catalog(&self) -> Vec<MenuCommand> {
+        let locale = self.preferences.ui_locale;
         let mut commands: Vec<_> = self
             .commands
             .descriptors()
@@ -151,7 +172,7 @@ impl ViewportWindow {
             })
             .collect();
         commands.push(MenuCommand {
-            label: "切换网格线".into(),
+            label: Text::ToggleGrid.get(locale).into(),
             detail: "view.toggle_grid".into(),
             binding: MenuBinding::Native(CommandId::new("view.toggle_grid")),
             params: vec![],
@@ -179,24 +200,33 @@ impl ViewportWindow {
         page: &str,
         context: &CommandReadContext<'_>,
     ) -> Vec<MenuItem> {
+        let locale = self.preferences.ui_locale;
         model
             .resolve_page(page, context, &self.commands)
             .into_iter()
             .filter_map(|mut item| {
+                let display = super::ui::radial::menu_label(&item.id, &item.label, locale);
+                if display != item.label {
+                    item.label = display.to_owned();
+                }
                 let availability = if let Some(script) = &item.script {
                     if let Some(tool) = self.global_menu_tool(script) {
-                        match validate_args("", script_params(tool), &script.args) {
+                        match validate_args(locale, "", script_params(tool), &script.args) {
                             Ok(()) if !context.editor.has_operation() => {
                                 let mut invocation = CommandInvocation::new(tool.id.clone());
                                 invocation.args.clone_from(&script.args);
                                 item.command = Some(invocation);
                                 Availability::Enabled
                             }
-                            Ok(()) => Availability::Disabled("有正在进行的操作".into()),
+                            Ok(()) => Availability::Disabled(
+                                Text::AnOperationIsInProgress.get(locale).into(),
+                            ),
                             Err(error) => Availability::Disabled(error),
                         }
                     } else {
-                        Availability::Disabled("脚本工具缺失或名称重复".into())
+                        Availability::Disabled(
+                            Text::ScriptMissingOrNameIsAmbiguous.get(locale).into(),
+                        )
                     }
                 } else if let Some(command) = &item.command {
                     match command.id.as_str() {
@@ -209,7 +239,9 @@ impl ViewportWindow {
                             .availability(&CommandId::new("proposal.reject"), context),
                         _ if self.scripts.tool_info(&command.id).is_some() => {
                             if context.editor.has_operation() {
-                                Availability::Disabled("有正在进行的操作".into())
+                                Availability::Disabled(
+                                    Text::AnOperationIsInProgress.get(locale).into(),
+                                )
                             } else {
                                 Availability::Enabled
                             }
@@ -262,17 +294,25 @@ pub(super) fn parameter_choices(command: &str, parameter: &str) -> &'static [&'s
     }
 }
 
-fn validate_args(command: &str, specs: &[ParamSpec], args: &CommandArgs) -> Result<(), String> {
+fn validate_args(
+    locale: arco_presentation::ui::FontLocale,
+    command: &str,
+    specs: &[ParamSpec],
+    args: &CommandArgs,
+) -> Result<(), String> {
     if let Some(name) = args
         .keys()
         .find(|name| !specs.iter().any(|spec| &spec.name == *name))
     {
-        return Err(format!("未知参数 {name}"));
+        return Err(i18n::unknown_parameter(locale, name));
     }
     for spec in specs {
         let Some(value) = args.get(&spec.name).or(spec.default.as_ref()) else {
             if spec.required {
-                return Err(format!("缺少参数 {}", spec.label));
+                return Err(i18n::missing_parameter(
+                    locale,
+                    i18n::builtin(&spec.label, locale),
+                ));
             }
             continue;
         };
@@ -297,7 +337,10 @@ fn validate_args(command: &str, specs: &[ParamSpec], args: &CommandArgs) -> Resu
         if !typed
             || (!choices.is_empty() && value.as_str().is_none_or(|value| !choices.contains(&value)))
         {
-            return Err(format!("参数 {} 的值无效", spec.label));
+            return Err(i18n::invalid_parameter(
+                locale,
+                i18n::builtin(&spec.label, locale),
+            ));
         }
     }
     Ok(())

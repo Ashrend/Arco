@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 mod chart_view;
 mod edit_panel;
 mod icon;
@@ -182,7 +183,11 @@ impl ApplicationHandler<McpUserEvent> for App {
                     return;
                 }
                 if viewport.chart.has_unsaved_file() {
-                    viewport.announce("请保存当前谱面后再打开其他文件".into());
+                    viewport.announce(
+                        Text::SaveTheCurrentChartBeforeOpeningAnother
+                            .get(viewport.preferences.ui_locale)
+                            .into(),
+                    );
                     return;
                 }
                 match ChartView::open(Some(path), viewport.preferences.arcade_compat_mode) {
@@ -357,7 +362,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                 now,
                 viewport.ui_blocks_input() || viewport.obs.is_recording(),
             ) {
-                if notice == "已重载磁盘谱面" {
+                if notice == Text::ReloadedChartFromDisk.get(viewport.preferences.ui_locale) {
                     viewport.playfield.reset_judgment_animation();
                     let _ = viewport.reload_skin();
                 }
@@ -445,7 +450,10 @@ impl ViewportWindow {
         let mut chart = match ChartView::open(path, preferences.arcade_compat_mode) {
             Ok(chart) => chart,
             Err(error) => {
-                messages.push_back(ui::Message::load_error(error.as_ref()));
+                messages.push_back(ui::Message::load_error(
+                    preferences.ui_locale,
+                    error.as_ref(),
+                ));
                 ChartView::open(None, preferences.arcade_compat_mode)?
             }
         };
@@ -516,9 +524,12 @@ impl ViewportWindow {
                 .then_some(viewport.preferences.mcp_port)
         });
         if let (Some(port), Some(proxy)) = (startup_mcp_port, viewport.event_proxy.clone()) {
-            match LiveMcpBridge::start(port, proxy) {
+            match LiveMcpBridge::start(port, proxy, viewport.preferences.ui_locale) {
                 Ok(bridge) => {
-                    let msg = format!("实时 MCP 服务已启动 · {}", bridge.endpoint());
+                    let msg = i18n::live_mcp_server_started(
+                        viewport.preferences.ui_locale,
+                        bridge.endpoint(),
+                    );
                     viewport.write_runtime_log(&msg);
                     viewport.mcp_bridge = Some(bridge);
                 }
@@ -535,7 +546,7 @@ impl ViewportWindow {
         viewport.window.set_visible(true);
         viewport.draw()?;
         viewport.window.request_redraw();
-        viewport.write_runtime_log("Arco 已启动");
+        viewport.write_runtime_log(Text::ArcoStarted.get(viewport.preferences.ui_locale));
         Ok(viewport)
     }
 
@@ -566,7 +577,12 @@ impl ViewportWindow {
 
     fn announce(&mut self, notice: String) {
         self.write_runtime_log(&notice);
-        self.notice = Some(notice);
+        let label = i18n::builtin(&notice, self.preferences.ui_locale);
+        self.notice = Some(if label == notice {
+            notice
+        } else {
+            label.to_owned()
+        });
         self.notice_until = Some(Instant::now() + Duration::from_secs(4));
         self.update_status();
     }
@@ -609,6 +625,7 @@ impl ViewportWindow {
     }
 
     fn install_chart(&mut self, mut chart: ChartView) {
+        let locale = self.preferences.ui_locale;
         self.obs.cancel(&mut self.chart, Instant::now());
         chart.inherit_controls(&self.chart);
         self.chart = chart;
@@ -618,16 +635,17 @@ impl ViewportWindow {
         self.reset_ui_session();
         self.confirm_close = false;
         if let Err(error) = self.reload_skin() {
-            self.announce(format!("皮肤读取失败 · {error}"));
+            self.announce(i18n::could_not_load_skin(locale, error));
         }
         let _ = self.reload_scripts();
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop) {
+        let locale = self.preferences.ui_locale;
         if self.obs.is_recording() {
             self.obs.cancel(&mut self.chart, Instant::now());
             self.close_after_obs = true;
-            self.announce("等待 OBS 停止录制".into());
+            self.announce(Text::WaitingForObsToStopRecording.get(locale).into());
         } else if self.confirm_close {
             event_loop.exit();
         } else if self.chart.is_project() {
@@ -635,7 +653,7 @@ impl ViewportWindow {
                 Ok(()) => event_loop.exit(),
                 Err(error) => {
                     self.confirm_close = true;
-                    self.announce(format!("工程保存失败 · {error}"));
+                    self.announce(i18n::could_not_save_project(locale, error));
                     self.show_ui_panel(Panel::Exit);
                 }
             }
@@ -684,6 +702,7 @@ impl ViewportWindow {
     }
 
     fn poll_skin_background(&mut self) {
+        let locale = self.preferences.ui_locale;
         let Some((job, request)) = &self.skin_load else {
             return;
         };
@@ -701,7 +720,7 @@ impl ViewportWindow {
             SkinRequest::Cancelled => Ok(()),
         };
         if let Err(error) = result {
-            self.announce(format!("皮肤读取失败 · {error}"));
+            self.announce(i18n::could_not_load_skin(locale, error));
         }
     }
 
@@ -714,6 +733,7 @@ impl ViewportWindow {
     }
 
     fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         let mut host = ScriptHost::new()?;
         let mut global_tools = Vec::new();
         let mut dirs = Vec::new();
@@ -741,7 +761,7 @@ impl ViewportWindow {
                 global_tools = report.loaded;
             }
             for (path, err) in report.errors {
-                self.write_runtime_log(&format!("脚本加载失败 {} · {err}", path.display()));
+                self.write_runtime_log(&i18n::could_not_load_script(locale, path.display(), err));
             }
         }
         let count = host.tools().len();
@@ -803,6 +823,7 @@ impl ViewportWindow {
     }
 
     fn apply_script_outcome(&mut self, outcome: arco_script::ScriptExecutionOutcome) {
+        let locale = self.preferences.ui_locale;
         for line in outcome.logs {
             self.write_runtime_log(&format!("[Lua] {line}"));
         }
@@ -815,19 +836,20 @@ impl ViewportWindow {
                 .active_prompt()
                 .and_then(|p| p.current_step())
             {
-                self.announce(format!("交互采点 · {}", step.label));
+                self.announce(i18n::pick_a_point(locale, &step.label));
             }
         } else if let Some(proposal) = outcome.proposal {
             self.chart.sync_staging_timeline();
             self.sync_agent_menu();
-            self.announce(format!(
-                "脚本预览已就绪 · {}（右键可接受或拒绝）",
-                proposal.label
+            self.announce(i18n::script_preview_ready_right_click_to_accept(
+                locale,
+                proposal.label,
             ));
         }
     }
 
     pub(super) fn sync_agent_menu(&mut self) {
+        let locale = self.preferences.ui_locale;
         self.close_marking_menu();
         self.radial_menu
             .clear_slot(RadialMenuModel::SLOT_ROOT_AGENT);
@@ -835,7 +857,7 @@ impl ViewportWindow {
             self.radial_menu.register_slot_item(
                 RadialMenuModel::SLOT_ROOT_AGENT,
                 MenuNode::command(
-                    "接受提案",
+                    Text::AcceptProposal.get(locale),
                     CommandInvocation::new("agent.proposal.accept")
                         .with_origin(EditOrigin::MarkingMenu),
                     MenuCondition::Always,
@@ -844,7 +866,7 @@ impl ViewportWindow {
             self.radial_menu.register_slot_item(
                 RadialMenuModel::SLOT_ROOT_AGENT,
                 MenuNode::command(
-                    "拒绝提案",
+                    Text::RejectProposal.get(locale),
                     CommandInvocation::new("agent.proposal.reject")
                         .with_origin(EditOrigin::MarkingMenu),
                     MenuCondition::Always,
@@ -854,15 +876,16 @@ impl ViewportWindow {
     }
 
     pub(super) fn accept_active_proposal(&mut self) -> Result<String, Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         let change = self.chart.editor.accept_proposal()?;
         self.chart.refresh_timeline();
         self.sync_agent_menu();
         self.update_status();
-        Ok(format!(
-            "已应用提案 · 新增 {} / 修改 {} / 删除 {}",
+        Ok(i18n::proposal_applied_added_changed_removed(
+            locale,
             change.created_events.len(),
             change.updated_events.len(),
-            change.deleted_events.len()
+            change.deleted_events.len(),
         ))
     }
 
@@ -877,34 +900,37 @@ impl ViewportWindow {
     }
 
     pub(super) fn start_mcp_bridge(&mut self, port: Option<u16>) -> Result<String, Box<dyn Error>> {
+        let locale = self.preferences.ui_locale;
         if let Some(existing) = &self.mcp_bridge {
-            return Ok(format!(
-                "MCP 服务运行中 · {} · 权限 {}",
+            return Ok(i18n::mcp_server_running_access(
+                locale,
                 existing.endpoint(),
-                self.agent_mode.label_zh()
+                i18n::builtin(self.agent_mode.label_zh(), locale),
             ));
         }
         let port = port.unwrap_or(self.preferences.mcp_port);
         let proxy = self
             .event_proxy
             .clone()
-            .ok_or("当前无事件循环代理，无法启动实时 MCP 服务")?;
-        let bridge = LiveMcpBridge::start(port, proxy)?;
+            .ok_or(Text::CannotStartLiveMcpWithoutAnEvent.get(locale))?;
+        let bridge = LiveMcpBridge::start(port, proxy, locale)?;
         let endpoint = bridge.endpoint();
         self.mcp_bridge = Some(bridge);
-        Ok(format!(
-            "MCP 服务已启动 · {endpoint} · 权限 {}",
-            self.agent_mode.label_zh()
+        Ok(i18n::mcp_server_started_access(
+            locale,
+            i18n::builtin(self.agent_mode.label_zh(), locale),
+            endpoint,
         ))
     }
 
     pub(super) fn stop_mcp_bridge(&mut self) -> String {
+        let locale = self.preferences.ui_locale;
         if let Some(mut bridge) = self.mcp_bridge.take() {
             let port = bridge.port();
             bridge.stop();
-            format!("已停止 MCP 服务（端口 {port}）")
+            i18n::mcp_server_stopped_port(locale, port)
         } else {
-            "MCP 服务未运行".into()
+            Text::McpServerIsNotRunning.get(locale).into()
         }
     }
 

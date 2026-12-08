@@ -1,3 +1,4 @@
+use arco_presentation::ui::i18n::{self, Text};
 use std::{collections::VecDeque, error::Error, time::Instant};
 
 use arco_aff::{DecodeError, Diagnostic, DiagnosticKind};
@@ -40,8 +41,16 @@ impl Message {
             for ch in line.chars() {
                 let width = if ch.is_ascii() { 1 } else { 2 };
                 if cells + width > row_cells {
-                    rows.push(std::mem::take(&mut row));
-                    cells = 0;
+                    if let Some(at) = row.rfind(' ') {
+                        let remainder = row.split_off(at + 1);
+                        row.pop();
+                        rows.push(row);
+                        row = remainder;
+                        cells = row.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+                    } else {
+                        rows.push(std::mem::take(&mut row));
+                        cells = 0;
+                    }
                 }
                 row.push(ch);
                 cells += width;
@@ -58,55 +67,102 @@ impl Message {
     }
 
     pub(in crate::platform) fn startup(prefs: &Preferences) -> VecDeque<Self> {
+        let locale = prefs.ui_locale;
         let mut messages = VecDeque::new();
         if prefs.agreed_user_agreement_version < AGREEMENT_VERSION {
-            messages.push_back(Self::new(Kind::Agreement, "用户协议", AGREEMENT));
+            messages.push_back(Self::new(
+                Kind::Agreement,
+                Text::UserAgreement.get(locale),
+                match locale {
+                    arco_presentation::ui::FontLocale::ZhCn => AGREEMENT,
+                    arco_presentation::ui::FontLocale::ZhHk => {
+                        include_str!("../../../../../assets/user-agreement.zh_hk.txt")
+                    }
+                    arco_presentation::ui::FontLocale::JaJp => {
+                        include_str!("../../../../../assets/user-agreement.ja_jp.txt")
+                    }
+                    arco_presentation::ui::FontLocale::EnUs => {
+                        include_str!("../../../../../assets/user-agreement.en_us.txt")
+                    }
+                },
+            ));
         }
         messages
     }
 
-    pub(super) fn font_license() -> Self {
+    pub(super) fn font_license(locale: arco_presentation::ui::FontLocale) -> Self {
         Self::new(
             Kind::Diagnostics,
-            "字体许可",
+            Text::FontLicenses.get(locale),
             concat!(
-                "Noto Sans CJK Regular 2.004\n© 2014–2021 Adobe.\n",
-                include_str!("../../../../../assets/fonts/OFL-NotoSansCJK.txt"),
+                include_str!("../../../../../assets/fonts/README.md"),
+                "\n",
+                include_str!("../../../../../assets/fonts/OFL-Inter.txt"),
+                "\n",
+                include_str!("../../../../../assets/fonts/OFL-IBMPlex.txt"),
+                "\n",
+                include_str!("../../../../../assets/hud/NOTICE.txt"),
                 "\n",
                 include_str!("../../../../../assets/skins/Arco/Fonts/OFL-NotoSans.txt")
             ),
         )
     }
-    fn diagnostics(title: &'static str, intro: &str, items: &[Diagnostic]) -> Self {
+    fn diagnostics(
+        locale: arco_presentation::ui::FontLocale,
+        title: &'static str,
+        intro: &str,
+        items: &[Diagnostic],
+    ) -> Self {
         let mut text = String::from(intro);
         if items.len() > 256 {
-            text.push_str("\n仅显示前 256 条");
+            text.push_str(Text::First256Issues.get(locale));
         }
         for item in items.iter().take(256) {
-            use std::fmt::Write;
-            match item.kind {
-                DiagnosticKind::MalformedHeader
-                | DiagnosticKind::DuplicateHeader
-                | DiagnosticKind::InvalidHeaderValue => {
-                    let _ = write!(text, "\n- 第 {} 行：{}", item.position.line, item.message);
+            let line = item.position.line;
+            if let Some(header) = &item.header {
+                if locale == arco_presentation::ui::FontLocale::ZhCn {
+                    text.push_str(&i18n::diagnostic_line(locale, line, &item.message));
+                } else {
+                    let reason = match item.kind {
+                        DiagnosticKind::MalformedHeader => Text::MalformedHeader.get(locale),
+                        DiagnosticKind::DuplicateHeader => Text::DuplicateHeader.get(locale),
+                        _ => i18n::builtin(&item.message, locale),
+                    };
+                    text.push_str(&i18n::diagnostic_line(
+                        locale,
+                        line,
+                        format_args!("{reason}: {header}"),
+                    ));
                 }
-                _ => {
-                    let _ = write!(
-                        text,
-                        "\n- 第 {} 行第 {} 列，{}",
-                        item.position.line, item.position.column, item.message
-                    );
-                }
+            } else {
+                text.push_str(&i18n::diagnostic_location(
+                    locale,
+                    line,
+                    item.position.column,
+                    &item.message,
+                ));
             }
         }
         Self::new(Kind::Diagnostics, title, &text)
     }
 
-    pub(in crate::platform) fn load_error(error: &(dyn Error + 'static)) -> Self {
+    pub(in crate::platform) fn load_error(
+        locale: arco_presentation::ui::FontLocale,
+        error: &(dyn Error + 'static),
+    ) -> Self {
         if let Some(decode) = error.downcast_ref::<DecodeError>() {
-            Self::diagnostics("谱面解析失败", "格式问题：", &decode.diagnostics)
+            Self::diagnostics(
+                locale,
+                Text::ChartParsingFailed.get(locale),
+                Text::FormatIssues.get(locale),
+                &decode.diagnostics,
+            )
         } else {
-            Self::new(Kind::Diagnostics, "谱面读取错误", &error.to_string())
+            Self::new(
+                Kind::Diagnostics,
+                Text::ChartReadError.get(locale),
+                &crate::project::Issue::from_error(error).localized(locale),
+            )
         }
     }
 
@@ -134,18 +190,21 @@ impl Message {
 
 impl ViewportWindow {
     pub(in crate::platform) fn collect_import_warnings(&mut self) {
+        let locale = self.preferences.ui_locale;
         let warnings = std::mem::take(&mut self.chart.import_warnings);
         if !warnings.is_empty() {
             self.messages.push_back(Message::diagnostics(
-                "谱面解析出现问题",
-                "Arco 导入谱面时发现以下问题：",
+                self.preferences.ui_locale,
+                Text::ChartImportWarnings.get(locale),
+                Text::ArcoFoundTheFollowingIssuesDuringImport.get(locale),
                 &warnings,
             ));
             self.window.request_redraw();
         }
     }
     pub(in crate::platform) fn show_load_error(&mut self, error: &(dyn Error + 'static)) {
-        self.messages.push_back(Message::load_error(error));
+        self.messages
+            .push_back(Message::load_error(self.preferences.ui_locale, error));
         self.window.request_redraw();
     }
     pub(in crate::platform) fn confirm_message(&mut self) -> ProjectResult<()> {
@@ -178,6 +237,7 @@ impl ViewportWindow {
         }
     }
     pub(super) fn draw_message(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
         let Some(msg) = self.messages.front() else {
             return;
         };
@@ -214,14 +274,14 @@ impl ViewportWindow {
             frame.dialog_button(
                 footer_button(rect, 1),
                 Action::MessageConfirm,
-                "同意",
+                Text::Agree.get(locale),
                 true,
                 true,
             );
             frame.dialog_button(
                 footer_button(rect, 0),
                 Action::MessageReject,
-                "拒绝",
+                Text::Decline.get(locale),
                 false,
                 true,
             );
@@ -229,7 +289,7 @@ impl ViewportWindow {
             frame.dialog_button(
                 footer_button(rect, 0),
                 Action::MessageConfirm,
-                "确认",
+                Text::OkMessage.get(locale),
                 true,
                 true,
             );

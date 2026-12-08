@@ -1,10 +1,16 @@
+use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{Action, Align, Frame, Layout, Paint, Rect, TextField, Thumbnail};
 
 use super::{SIDES, ViewportWindow, below, draw_choices};
 use crate::project::{BackgroundChoice, ProjectResult, SkinAssets};
 
 const COLUMNS: usize = 4;
-const SIDE_LABELS: [&str; 4] = ["光芒", "纷争", "消色", "歧界"];
+const SIDE_LABELS: [Text; 4] = [
+    Text::LightSkin,
+    Text::Conflict,
+    Text::Colorless,
+    Text::Lephon,
+];
 
 struct Page<'a> {
     title: &'static str,
@@ -69,6 +75,7 @@ impl ViewportWindow {
     }
 
     pub(super) fn skin_content(&self, frame: &mut Frame, layout: &Layout, rect: Rect) {
+        let locale = frame.font_locale;
         let search = Rect::new(rect.x + 43., rect.y + 107., 719., 38.);
         self.draw_left_field(
             frame,
@@ -80,7 +87,7 @@ impl ViewportWindow {
         if self.ui.skin_search.is_empty() && self.ui_focus_value(TextField::SkinSearch).is_none() {
             frame.text(
                 search.inset(6.),
-                "搜索背景……",
+                Text::SearchBackgrounds.get(locale),
                 24.,
                 frame.colors.secondary,
                 Align::Left,
@@ -97,14 +104,18 @@ impl ViewportWindow {
         let box_x = rect.x + 385.;
         frame.text(
             Rect::new(labels_x, background_row, 162., 38.),
-            "背景文件夹",
+            Text::BackgroundFolder.get(locale),
             30.,
             frame.colors.text,
             Align::Left,
         );
         for (x, action, title) in [
-            (box_x, Action::BackgroundFolder, "打开"),
-            (box_x + 108., Action::BackgroundReload, "重载"),
+            (box_x, Action::BackgroundFolder, Text::Open.get(locale)),
+            (
+                box_x + 108.,
+                Action::BackgroundReload,
+                Text::Reload.get(locale),
+            ),
         ] {
             frame.button(
                 Rect::new(x, background_row, 92., 38.),
@@ -123,24 +134,24 @@ impl ViewportWindow {
             .preferences
             .selected_note
             .as_deref()
-            .unwrap_or("\"Default\"");
+            .unwrap_or(Text::Default.get(locale));
         let theme = self
             .preferences
             .selected_theme
             .as_deref()
-            .unwrap_or("\"Default\"");
+            .unwrap_or(Text::Default.get(locale));
         for (kind, (label, value, enabled)) in [
             (
-                "侧",
-                SIDE_LABELS[side],
+                Text::Side.get(locale),
+                SIDE_LABELS[side].get(locale),
                 active.is_none_or(|choice| choice.side.is_none()),
             ),
             (
-                "主题",
+                Text::Theme.get(locale),
                 theme,
                 active.is_none_or(|choice| choice.theme.is_none()),
             ),
-            ("物件样式", note, true),
+            (Text::NoteStyle.get(locale), note, true),
         ]
         .into_iter()
         .enumerate()
@@ -158,7 +169,10 @@ impl ViewportWindow {
             frame.dropdown(location, action, value, enabled);
         }
         let pack_y = background_row + 226.;
-        let pack_label = format!("皮肤包：{}", SkinAssets::pack_label(&self.preferences));
+        let pack_label = i18n::skin_pack(
+            locale,
+            i18n::builtin(&SkinAssets::pack_label(&self.preferences), locale),
+        );
         frame.text(
             Rect::new(rect.x + 43., pack_y, 330., 38.),
             pack_label,
@@ -169,7 +183,7 @@ impl ViewportWindow {
         frame.button(
             Rect::new(box_x, pack_y, 130., 38.),
             Action::SkinFolderPick,
-            "选择皮肤包",
+            Text::ChooseSkin.get(locale),
             22.,
             true,
             false,
@@ -177,7 +191,7 @@ impl ViewportWindow {
         frame.button(
             Rect::new(box_x + 140., pack_y, 110., 38.),
             Action::SkinFolderReset,
-            "恢复默认",
+            Text::ResetToDefault.get(locale),
             22.,
             self.preferences.skin_folder.is_some(),
             false,
@@ -185,7 +199,7 @@ impl ViewportWindow {
         frame.button(
             Rect::new(box_x + 260., pack_y, 117., 38.),
             Action::SkinReload,
-            "重载皮肤",
+            Text::ReloadSkin.get(locale),
             22.,
             true,
             false,
@@ -202,7 +216,7 @@ impl ViewportWindow {
                     frame,
                     layout,
                     anchor,
-                    &SIDE_LABELS,
+                    &SIDE_LABELS.map(|s| s.get(locale)),
                     Action::SkinSide,
                     0,
                     Some(side),
@@ -216,9 +230,9 @@ impl ViewportWindow {
                     .take(7)
                     .map(String::as_str)
                     .collect();
-                let selected = labels
-                    .iter()
-                    .position(|label| *label == [SIDE_LABELS[side], theme, note][kind as usize]);
+                let selected = labels.iter().position(|label| {
+                    *label == [SIDE_LABELS[side].get(locale), theme, note][kind as usize]
+                });
                 draw_choices(
                     frame,
                     layout,
@@ -288,10 +302,19 @@ impl ViewportWindow {
     }
 
     fn background_pages(&self) -> Vec<Page<'_>> {
+        let locale = self.preferences.ui_locale;
         let mut pages = Vec::new();
         for (external, normal, missing) in [
-            (false, "皮肤内置背景", "没有匹配的皮肤内置背景"),
-            (true, "自定义背景", "没有匹配的自定义背景"),
+            (
+                false,
+                Text::SkinBackgrounds.get(locale),
+                Text::NoMatchingSkinBackgrounds.get(locale),
+            ),
+            (
+                true,
+                Text::CustomBackgrounds.get(locale),
+                Text::NoMatchingCustomBackgrounds.get(locale),
+            ),
         ] {
             let mut candidates = self
                 .ui
@@ -307,7 +330,7 @@ impl ViewportWindow {
             if choices.is_empty() {
                 pages.push(Page {
                     title: if external && !exists {
-                        "没有可用的自定义背景"
+                        Text::NoCustomBackgroundsAvailable.get(locale)
                     } else {
                         missing
                     },
