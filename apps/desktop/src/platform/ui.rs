@@ -435,7 +435,6 @@ impl ViewportWindow {
             focused: focused
                 .as_ref()
                 .map(|(field, (text, mark))| (*field, text.as_str(), *mark)),
-            notice: self.notice.as_deref(),
         };
         editor_hud(&mut frame, layout, &state);
         if !state.chart_loaded && layout.player < 1. {
@@ -480,7 +479,33 @@ impl ViewportWindow {
         {
             frame.focus_ring(action);
         }
+        arco_presentation::ui::editor_toasts(
+            &mut frame,
+            layout,
+            self.toasts.views(self.preferences.ui_motion),
+        );
         frame
+    }
+
+    pub(super) fn refresh_toast_hover(&mut self, now: Instant) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        let hit = self.pointer.and_then(|pointer| {
+            let layout = self.ui_layout(now)?;
+            let point = layout.logical_point(pointer);
+            let mut frame = Frame::hits_only(Some(point), None);
+            arco_presentation::ui::editor_toasts(
+                &mut frame,
+                &layout,
+                self.toasts.views(self.preferences.ui_motion),
+            );
+            match frame.hit(point)?.action? {
+                Action::DismissToast(id) => Some(id),
+                _ => None,
+            }
+        });
+        self.toasts.hover(hit, now, self.preferences.ui_motion);
     }
 
     pub(super) fn ui_blocks_input(&self) -> bool {
@@ -645,7 +670,7 @@ impl ViewportWindow {
         if let Some(invocation) = item.item.command
             && let Err(error) = self.execute_engine_command(&invocation)
         {
-            self.announce(
+            self.announce_error(
                 crate::project::Issue::from_error(error.as_ref())
                     .localized(self.preferences.ui_locale),
             );
@@ -687,7 +712,7 @@ impl ViewportWindow {
     fn toggle_ui_playback(&mut self, full_window: bool) {
         let locale = self.preferences.ui_locale;
         if self.chart.document.is_none() {
-            self.announce(Text::LoadAChartFirst.get(locale).into());
+            self.announce_warning(Text::LoadAChartFirst.get(locale).into());
             return;
         }
         let now = Instant::now();
@@ -767,7 +792,7 @@ impl ViewportWindow {
             Panel::Skin => SettingsPage::Skin,
             Panel::Hotkeys => SettingsPage::Hotkeys,
             Panel::Volume => SettingsPage::Volume,
-            Panel::Grid => SettingsPage::Grid,
+            Panel::Grid => SettingsPage::Editing,
             _ => SettingsPage::Appearance,
         };
         if panel == Panel::Skin {
@@ -848,16 +873,19 @@ pub(super) fn cursor_information(
     } else {
         None
     };
+    if time.is_none() && viewport.wall_hit.is_none() {
+        return;
+    }
     let mut lines = time.map_or_else(String::new, |time| {
         i18n::audio_nchart(locale, time.0 + editor.chart().audio_offset.0, time.0)
     });
-    if !lines.is_empty() {
-        lines.push('\n');
-    }
-    lines.push_str(i18n::drag_status(editor).get(locale));
     if let Some(hit) = viewport.wall_hit {
         let [x, y] = hit.coordinates;
         lines.push_str(&i18n::nposition(locale, x, y));
+    }
+    if editor.is_dragging_note() {
+        lines.push('\n');
+        lines.push_str(i18n::drag_status(editor).get(locale));
     }
     let tool = editor.active_tool();
     if tool != Tool::Select {
@@ -906,6 +934,7 @@ pub(super) fn cursor_information(
         let [x, y] = arc.spec.coordinates_at(fraction);
         lines.push_str(&format!("\nArc: {:.2}%, {x:.2}, {y:.2}", fraction * 100.));
     }
+    let lines = lines.trim_start_matches('\n');
     let height = lines.lines().count() as f32 * 27. + 18.;
     let x = layout.bounds.width
         - if layout.timing_docked {

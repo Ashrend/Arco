@@ -77,7 +77,7 @@ impl ViewportWindow {
             KeyCode::KeyW => self.invoke_ui_action(Action::Watch),
             KeyCode::KeyR => {
                 if let Err(error) = self.reload_ui_chart(self.modifiers.shift_key()) {
-                    self.announce(
+                    self.announce_error(
                         crate::project::Issue::from_error(error.as_ref())
                             .localized(self.preferences.ui_locale),
                     );
@@ -90,17 +90,17 @@ impl ViewportWindow {
                     "backup"
                 };
                 let force = if self.modifiers.shift_key() { " !" } else { "" };
-                let message = self
-                    .execute_project_command(&format!("recover {snapshot}{force}"))
-                    .unwrap_or_else(|error| {
+                match self.execute_project_command(&format!("recover {snapshot}{force}")) {
+                    Ok(message) => self.announce_success(message),
+                    Err(error) => self.announce_error(
                         crate::project::Issue::from_error(error.as_ref())
-                            .localized(self.preferences.ui_locale)
-                    });
-                self.announce(message);
+                            .localized(self.preferences.ui_locale),
+                    ),
+                }
             }
             KeyCode::KeyI => {
                 if let Some(status) = self.chart.resource_status() {
-                    self.announce(status);
+                    self.announce_info(status);
                 }
             }
             KeyCode::Digit0 => self.invoke_ui_action(Action::Difficulty(0)),

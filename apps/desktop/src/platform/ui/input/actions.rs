@@ -64,7 +64,7 @@ impl ViewportWindow {
                     &crate::project::Issue::from_error(error.as_ref()).localized(locale),
                 ))
             }
-            Err(error) => self.announce(
+            Err(error) => self.announce_error(
                 crate::project::Issue::from_error(error.as_ref())
                     .localized(self.preferences.ui_locale),
             ),
@@ -145,7 +145,7 @@ impl ViewportWindow {
             Action::Redo => self.chart.editor.redo(),
             Action::Save => {
                 self.chart.save()?;
-                self.announce(Text::ChartSaved.get(locale).into());
+                self.announce_success(Text::ChartSaved.get(locale).into());
             }
             Action::Sort => self.run_ui_command(if self.preferences.chart_sort_mode == 0 {
                 "sort type"
@@ -154,7 +154,7 @@ impl ViewportWindow {
             })?,
             Action::Watch => {
                 let enabled = self.chart.toggle_watch();
-                self.announce(
+                self.announce_info(
                     if enabled {
                         Text::FileWatchingEnabled.get(locale)
                     } else {
@@ -169,6 +169,10 @@ impl ViewportWindow {
                 "auto on"
             })?,
             Action::DragMode(mode) => self.change_drag_mode(mode),
+            Action::DismissToast(id) => {
+                self.toasts
+                    .dismiss(id, Instant::now(), self.preferences.ui_motion)
+            }
             Action::Camera => self.playfield.camera_mode = self.playfield.camera_mode.next(),
             Action::Exit => self.ui.exit = true,
             Action::UndoClose => {
@@ -327,6 +331,13 @@ impl ViewportWindow {
                     "arcade-compat on"
                 })?
             }
+            Action::ToggleArcNodeEditing => {
+                let mut prefs = self.preferences.clone();
+                prefs.arc_node_editing = !prefs.arc_node_editing;
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                self.chart.configure(&self.preferences);
+            }
             Action::ToggleForceAudioSync => {
                 self.run_ui_command(if self.preferences.force_audio_sync {
                     "force-audio-sync off"
@@ -364,8 +375,7 @@ impl ViewportWindow {
                 self.chart.set_locale(language);
                 self.preferences = prefs;
                 self.sync_agent_menu();
-                self.notice = None;
-                self.notice_until = None;
+                self.toasts.clear();
                 self.ui.dropdown = None;
                 self.update_status();
             }
@@ -437,7 +447,7 @@ impl ViewportWindow {
                     self.preferences = prefs;
                     self.reload_skin()?;
                     self.reload_background_catalog();
-                    self.announce(i18n::skin_loaded(
+                    self.announce_success(i18n::skin_loaded(
                         locale,
                         SkinAssets::pack_label(&self.preferences),
                     ));
@@ -454,7 +464,7 @@ impl ViewportWindow {
                 self.preferences = prefs;
                 self.reload_skin()?;
                 self.reload_background_catalog();
-                self.announce(i18n::default_skin_folder_restored(
+                self.announce_success(i18n::default_skin_folder_restored(
                     locale,
                     SkinAssets::pack_label(&self.preferences),
                 ));
@@ -512,10 +522,10 @@ impl ViewportWindow {
             Action::McpToggle => {
                 if self.mcp_bridge.is_some() {
                     let msg = self.stop_mcp_bridge();
-                    self.announce(msg);
+                    self.announce_info(msg);
                 } else {
                     let msg = self.start_mcp_bridge(None)?;
-                    self.announce(msg);
+                    self.announce_success(msg);
                 }
             }
             Action::McpAutoStart => {
@@ -524,7 +534,7 @@ impl ViewportWindow {
                 prefs.save(&self.preferences_path)?;
                 let enabled = prefs.mcp_auto_start;
                 self.preferences = prefs;
-                self.announce(
+                self.announce_info(
                     if enabled {
                         Text::McpWillStartOnLaunch.get(locale)
                     } else {
@@ -550,7 +560,7 @@ impl ViewportWindow {
                         .set_text(endpoint.clone())
                         .map_err(|e| invalid(&i18n::copy_failed(locale, e)))?;
                 }
-                self.announce(i18n::copied_mcp_address(locale, endpoint));
+                self.announce_success(i18n::copied_mcp_address(locale, endpoint));
             }
             Action::AgentMode(idx) => {
                 let cmd = match idx {
@@ -562,11 +572,11 @@ impl ViewportWindow {
             }
             Action::AgentAcceptProposal => {
                 let notice = self.accept_active_proposal()?;
-                self.announce(notice);
+                self.announce_success(notice);
             }
             Action::AgentRejectProposal => {
                 if self.reject_active_proposal() {
-                    self.announce(Text::PendingProposalRejectedAndCleared.get(locale).into());
+                    self.announce_info(Text::PendingProposalRejectedAndCleared.get(locale).into());
                 }
             }
             Action::AgentReloadScripts => {
@@ -595,7 +605,7 @@ impl ViewportWindow {
         self.chart.reload(false)?;
         self.playfield.reset_judgment_animation();
         self.reload_skin()?;
-        self.announce(Text::ChartReloaded.get(locale).into());
+        self.announce_success(Text::ChartReloaded.get(locale).into());
         Ok(())
     }
 
@@ -608,7 +618,7 @@ impl ViewportWindow {
         {
             let chart = ChartView::open(Some(path), self.preferences.arcade_compat_mode)?;
             self.queue_ui_chart(chart);
-            self.announce(Text::ProjectFolderOpened.get(locale).into());
+            self.announce_success(Text::ProjectFolderOpened.get(locale).into());
         }
         Ok(())
     }
@@ -656,12 +666,12 @@ impl ViewportWindow {
         }
         if invocation.id.as_str() == "agent.proposal.accept" {
             let notice = self.accept_active_proposal()?;
-            self.announce(notice);
+            self.announce_success(notice);
             return Ok(());
         }
         if invocation.id.as_str() == "agent.proposal.reject" {
             if self.reject_active_proposal() {
-                self.announce(Text::PendingProposalRejected.get(locale).into());
+                self.announce_info(Text::PendingProposalRejected.get(locale).into());
             }
             return Ok(());
         }
@@ -688,7 +698,11 @@ impl ViewportWindow {
             self.commands.execute(invocation, &mut ctx)?
         };
         if let Some(message) = outcome.message {
-            self.announce(message);
+            if invocation.id.as_str() == "proposal.accept" {
+                self.announce_success(message);
+            } else {
+                self.announce_info(message);
+            }
         }
         if matches!(
             invocation.id.as_str(),
@@ -700,12 +714,21 @@ impl ViewportWindow {
     }
 
     pub(super) fn run_ui_command(&mut self, command: &str) -> ProjectResult<()> {
-        if command.trim() == "recovery" {
+        let trimmed = command.trim();
+        if trimmed == "recovery" {
             self.show_ui_panel(Panel::Recovery);
             return Ok(());
         }
         let notice = self.execute_project_command(command)?;
-        self.announce(notice);
+        let name = trimmed.split_whitespace().next().unwrap_or("");
+        if matches!(
+            name,
+            "open" | "folder" | "recover" | "skin-reload" | "scripts-reload" | "mcp-start"
+        ) {
+            self.announce_success(notice);
+        } else {
+            self.announce_info(notice);
+        }
         Ok(())
     }
 }

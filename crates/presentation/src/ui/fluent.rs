@@ -372,23 +372,34 @@ impl Frame {
             body.width,
             tokens::SETTING_CARD_HEIGHT,
         );
+        self.setting_card_in(rect, title, description, right_reserve);
+        rect
+    }
+
+    pub fn setting_card_in(
+        &mut self,
+        rect: Rect,
+        title: &str,
+        description: &str,
+        right_reserve: f32,
+    ) {
         self.card_section(rect);
         let text_w = (rect.width - 28. - right_reserve - 20.).max(140.);
+        let height = rect.height / tokens::SETTING_CARD_HEIGHT;
         self.strong_text(
-            Rect::new(rect.x + 26., rect.y + 14., text_w, 36.),
+            Rect::new(rect.x + 26., rect.y + 14. * height, text_w, 36. * height),
             title,
             tokens::FONT_CARD_TITLE,
             self.colors.text,
             Align::Left,
         );
         self.text(
-            Rect::new(rect.x + 26., rect.y + 54., text_w, 30.),
+            Rect::new(rect.x + 26., rect.y + 54. * height, text_w, 30. * height),
             description,
             tokens::FONT_SUBTITLE,
             self.colors.secondary,
             Align::Left,
         );
-        rect
     }
 
     /// Standard right-aligned value control slot inside a `setting_card`.

@@ -222,6 +222,13 @@ impl ViewportWindow {
         }
         let hit = self.ui_hit();
         let action = hit.and_then(|h| h.action);
+        if pressed && let Some(Action::DismissToast(id)) = action {
+            self.apply_ui_action(Action::DismissToast(id));
+            return true;
+        }
+        if self.chart.editor.is_dragging_note() {
+            return true;
+        }
         self.ui.button_motion = if pressed || action == self.ui.pressed {
             action.map(|a| super::motion::ButtonMotion::new(a, !pressed, Instant::now()))
         } else {
@@ -397,7 +404,7 @@ impl ViewportWindow {
             )
         ) && let Err(error) = self.preferences.save(&self.preferences_path)
         {
-            self.announce(i18n::could_not_save_settings(locale, error));
+            self.announce_error(i18n::could_not_save_settings(locale, error));
         }
     }
 
@@ -785,6 +792,10 @@ impl ViewportWindow {
                 .map(|group| group.attributes.as_str().to_string())
                 .unwrap_or_default(),
             TextField::UndoLimit => preferences.undo_buffer_size.to_string(),
+            TextField::ArcNodeTimeTolerance => preferences.arc_node_time_tolerance_ms.to_string(),
+            TextField::ArcNodePositionTolerance => {
+                preferences.arc_node_position_tolerance.to_string()
+            }
             TextField::GlobalOffset => preferences.global_audio_offset.to_string(),
             TextField::ObsHost => self.obs.settings().ip.clone(),
             TextField::ObsPort => self.obs.settings().port.to_string(),
@@ -828,7 +839,7 @@ impl ViewportWindow {
                     &crate::project::Issue::from_error(error.as_ref()).localized(locale),
                 ));
             } else {
-                self.announce(
+                self.announce_error(
                     crate::project::Issue::from_error(error.as_ref())
                         .localized(self.preferences.ui_locale),
                 );
@@ -903,6 +914,21 @@ impl ViewportWindow {
                 } else {
                     self.playfield.grid_y = Some(positions);
                 }
+            }
+            TextField::ArcNodeTimeTolerance | TextField::ArcNodePositionTolerance => {
+                let mut prefs = self.preferences.clone();
+                if field == TextField::ArcNodeTimeTolerance {
+                    prefs.arc_node_time_tolerance_ms = parse::<i32>(input)?.clamp(0, 50) as u32;
+                } else {
+                    let value: f32 = parse(input)?;
+                    if !value.is_finite() {
+                        return Err(invalid(Text::InvalidArcNodePositionTolerance.get(locale)));
+                    }
+                    prefs.arc_node_position_tolerance = value.clamp(0., 0.5);
+                }
+                prefs.save(&self.preferences_path)?;
+                self.preferences = prefs;
+                self.chart.configure(&self.preferences);
             }
             TextField::MusicVolume | TextField::EffectVolume => {
                 let value: f32 = parse(input)?;

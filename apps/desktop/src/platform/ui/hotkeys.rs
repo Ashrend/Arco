@@ -432,7 +432,7 @@ impl ViewportWindow {
         preferences.hotkeys.insert(binding.id.into(), code);
         match preferences.save(&self.preferences_path) {
             Ok(()) => self.preferences = preferences,
-            Err(error) => self.announce(i18n::could_not_save_shortcuts(locale, error)),
+            Err(error) => self.announce_error(i18n::could_not_save_shortcuts(locale, error)),
         }
         self.ui.rebind = None;
         self.update_status();

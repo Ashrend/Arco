@@ -301,6 +301,12 @@ impl ChartView {
         self.sort_mode = preferences.sort();
         self.editor
             .set_history_capacity(preferences.undo_buffer_size);
+        self.editor
+            .set_arc_node_editing(arco_editor::ArcNodeEditingConfig {
+                enabled: preferences.arc_node_editing,
+                time_tolerance_ms: preferences.arc_node_time_tolerance_ms.into(),
+                position_tolerance: preferences.arc_node_position_tolerance,
+            });
         if adjust_timeline || chart_changed {
             self.rebuild_timeline();
         }
@@ -646,31 +652,47 @@ impl ChartView {
         self.is_project() || self.watch.is_some()
     }
 
-    pub fn maintain(&mut self, now: Instant, input_open: bool) -> Option<String> {
+    pub fn maintain(
+        &mut self,
+        now: Instant,
+        input_open: bool,
+    ) -> impl Iterator<Item = (arco_presentation::ui::ToastKind, String)> + use<> {
+        use arco_presentation::ui::ToastKind;
         let locale = self.preferences.ui_locale;
         self.advance(now);
-        let notice = self.maintain_autosave(now);
-        let document = self.document.as_ref()?;
-        if self.is_playing() || self.editor.has_operation() || input_open {
-            return notice;
-        }
-        let watch_notice = match self.watch.as_mut().and_then(|watch| watch.probe(document)) {
-            Some(WatchUpdate::Changed) if self.is_dirty() => {
-                Some(Text::FileChangedOnDiskCtrlShiftR.get(locale).into())
-            }
+        let notice = self
+            .maintain_autosave(now)
+            .map(|message| (ToastKind::Warning, message));
+        let update = if self.is_playing() || self.editor.has_operation() || input_open {
+            None
+        } else {
+            self.watch
+                .as_mut()
+                .zip(self.document.as_ref())
+                .and_then(|(watch, document)| watch.probe(document))
+        };
+        let watch_notice = match update {
+            Some(WatchUpdate::Changed) if self.is_dirty() => Some((
+                ToastKind::Warning,
+                Text::FileChangedOnDiskCtrlShiftR.get(locale).into(),
+            )),
             Some(WatchUpdate::Changed) => Some(match self.reload(true) {
-                Ok(()) => Text::ReloadedChartFromDisk.get(locale).into(),
-                Err(error) => i18n::could_not_reload_chart(locale, error),
+                Ok(()) => (
+                    ToastKind::Success,
+                    Text::ReloadedChartFromDisk.get(locale).into(),
+                ),
+                Err(error) => (
+                    ToastKind::Error,
+                    i18n::could_not_reload_chart(locale, error),
+                ),
             }),
-            Some(WatchUpdate::Unavailable(error)) => {
-                Some(i18n::could_not_access_chart(locale, error))
-            }
+            Some(WatchUpdate::Unavailable(error)) => Some((
+                ToastKind::Warning,
+                i18n::could_not_access_chart(locale, error),
+            )),
             None => None,
         };
-        match (notice, watch_notice) {
-            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-            (notice, watch_notice) => notice.or(watch_notice),
-        }
+        notice.into_iter().chain(watch_notice)
     }
 
     fn maintain_autosave(&mut self, now: Instant) -> Option<String> {
@@ -894,9 +916,7 @@ impl ChartView {
         } else {
             i18n::builtin(self.editor.status(), locale)
         };
-        let drag = i18n::drag_status(&self.editor).get(locale);
-        let status = format!("{status} · {drag}");
-        i18n::window_title(locale, self.time().0, name, dirty, group, &status)
+        i18n::window_title(locale, self.time().0, name, dirty, group, status)
     }
 }
 

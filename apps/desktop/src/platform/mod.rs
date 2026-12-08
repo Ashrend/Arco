@@ -9,6 +9,7 @@ mod performance;
 mod project_commands;
 mod radial_menu;
 mod system;
+mod toast;
 mod touch;
 mod ui;
 
@@ -28,7 +29,7 @@ use arco_editor::{
 use arco_playback::Step;
 use arco_presentation::{
     playfield::{CameraMode, Playfield, Preview, SpectrumLayer, Viewport},
-    ui::Panel,
+    ui::{Panel, ToastKind},
 };
 use arco_protocol::{AgentPermissionMode, McpRouter, McpVersion, PreviewRenderer, ProtocolContext};
 use arco_script::{ExecutionMode, ScriptHost};
@@ -118,8 +119,7 @@ struct ViewportWindow {
     show_wall: bool,
     confirm_close: bool,
     ui: UiState,
-    notice: Option<String>,
-    notice_until: Option<Instant>,
+    toasts: toast::Toasts,
     next_maintenance: Instant,
     next_play_frame: Option<Instant>,
     performance: Option<PerformanceMonitor>,
@@ -183,7 +183,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                     return;
                 }
                 if viewport.chart.has_unsaved_file() {
-                    viewport.announce(
+                    viewport.announce_warning(
                         Text::SaveTheCurrentChartBeforeOpeningAnother
                             .get(viewport.preferences.ui_locale)
                             .into(),
@@ -197,7 +197,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                         return;
                     }
                 }
-                viewport.notice = None;
+                viewport.announce_success(Text::Opened.get(viewport.preferences.ui_locale).into());
                 viewport.update_status();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -249,7 +249,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                 state,
                 button: MouseButton::Left,
                 ..
-            } if !viewport.chart.editor.is_dragging_note() => {
+            } => {
                 if !state.is_pressed() {
                     viewport.ui_pointer_released();
                 }
@@ -263,6 +263,7 @@ impl ApplicationHandler<McpUserEvent> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 viewport.pointer = Some([position.x, position.y]);
+                viewport.refresh_toast_hover(Instant::now());
                 viewport.ui_motion();
                 if !viewport.ui_has_slider() {
                     viewport.update_pointer_draft();
@@ -271,6 +272,7 @@ impl ApplicationHandler<McpUserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 viewport.pointer = None;
+                viewport.refresh_toast_hover(Instant::now());
                 viewport.update_pointer_draft();
                 viewport.window.request_redraw();
             }
@@ -330,16 +332,15 @@ impl ApplicationHandler<McpUserEvent> for App {
         viewport.update_held_input(now);
         viewport.update_touch_hold(now);
         viewport.update_menu_hover(now);
-        if viewport.notice_until.is_some_and(|end| end <= now) {
-            viewport.notice = None;
-            viewport.notice_until = None;
+        if viewport.toasts.tick(now, viewport.preferences.ui_motion) {
+            viewport.refresh_toast_hover(now);
             viewport.window.request_redraw();
         }
         if viewport.obs.needs_poll() && viewport.next_obs <= now {
             viewport.next_obs = now + Duration::from_millis(40);
             let was_playing = viewport.chart.is_playing();
-            if let Some(notice) = viewport.obs.tick(now, &mut viewport.chart) {
-                viewport.announce(notice);
+            if let Some((kind, notice)) = viewport.obs.tick(now, &mut viewport.chart) {
+                viewport.show_toast(kind, notice);
             }
             if was_playing != viewport.chart.is_playing() {
                 viewport.window.request_redraw();
@@ -365,7 +366,7 @@ impl ApplicationHandler<McpUserEvent> for App {
         let maintaining = viewport.chart.has_maintenance();
         if maintaining && now >= viewport.next_maintenance {
             viewport.next_maintenance = now + Duration::from_millis(500);
-            if let Some(notice) = viewport.chart.maintain(
+            for (kind, notice) in viewport.chart.maintain(
                 now,
                 viewport.ui_blocks_input() || viewport.obs.is_recording(),
             ) {
@@ -373,7 +374,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                     viewport.playfield.reset_judgment_animation();
                     let _ = viewport.reload_skin();
                 }
-                viewport.announce(notice);
+                viewport.show_toast(kind, notice);
             }
         }
         let mut deadline = maintaining
@@ -386,7 +387,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                     .then_some(now + Duration::from_millis(25)),
             )
             .chain(viewport.obs.needs_poll().then_some(viewport.next_obs))
-            .chain(viewport.notice_until)
+            .chain(viewport.toasts.deadline())
             .chain(viewport.menu_deadline())
             .chain(viewport.touch_deadline())
             .chain(viewport.scroll_deadline())
@@ -502,8 +503,7 @@ impl ViewportWindow {
             show_wall: false,
             confirm_close: false,
             ui: UiState::default(),
-            notice: None,
-            notice_until: None,
+            toasts: Default::default(),
             next_maintenance: Instant::now(),
             next_play_frame: None,
             performance: preferences
@@ -582,15 +582,32 @@ impl ViewportWindow {
         }
     }
 
-    fn announce(&mut self, notice: String) {
+    fn announce_info(&mut self, notice: String) {
+        self.show_toast(ToastKind::Info, notice);
+    }
+
+    fn announce_success(&mut self, notice: String) {
+        self.show_toast(ToastKind::Success, notice);
+    }
+
+    fn announce_warning(&mut self, notice: String) {
+        self.show_toast(ToastKind::Warning, notice);
+    }
+
+    fn announce_error(&mut self, notice: String) {
+        self.show_toast(ToastKind::Error, notice);
+    }
+
+    fn show_toast(&mut self, kind: ToastKind, notice: String) {
         self.write_runtime_log(&notice);
         let label = i18n::builtin(&notice, self.preferences.ui_locale);
-        self.notice = Some(if label == notice {
+        let message = if label == notice {
             notice
         } else {
             label.to_owned()
-        });
-        self.notice_until = Some(Instant::now() + Duration::from_secs(4));
+        };
+        self.toasts
+            .push(kind, message, Instant::now(), self.preferences.ui_motion);
         self.update_status();
     }
 
@@ -642,7 +659,7 @@ impl ViewportWindow {
         self.reset_ui_session();
         self.confirm_close = false;
         if let Err(error) = self.reload_skin() {
-            self.announce(i18n::could_not_load_skin(locale, error));
+            self.announce_error(i18n::could_not_load_skin(locale, error));
         }
         let _ = self.reload_scripts();
     }
@@ -652,7 +669,7 @@ impl ViewportWindow {
         if self.obs.is_recording() {
             self.obs.cancel(&mut self.chart, Instant::now());
             self.close_after_obs = true;
-            self.announce(Text::WaitingForObsToStopRecording.get(locale).into());
+            self.announce_warning(Text::WaitingForObsToStopRecording.get(locale).into());
         } else if self.confirm_close {
             event_loop.exit();
         } else if self.chart.is_project() {
@@ -660,7 +677,7 @@ impl ViewportWindow {
                 Ok(()) => event_loop.exit(),
                 Err(error) => {
                     self.confirm_close = true;
-                    self.announce(i18n::could_not_save_project(locale, error));
+                    self.announce_error(i18n::could_not_save_project(locale, error));
                     self.show_ui_panel(Panel::Exit);
                 }
             }
@@ -727,7 +744,7 @@ impl ViewportWindow {
             SkinRequest::Cancelled => Ok(()),
         };
         if let Err(error) = result {
-            self.announce(i18n::could_not_load_skin(locale, error));
+            self.announce_error(i18n::could_not_load_skin(locale, error));
         }
     }
 
@@ -825,7 +842,7 @@ impl ViewportWindow {
                 self.chart.refresh_timeline();
                 self.apply_script_outcome(outcome);
             }
-            Err(error) => self.announce(error.to_string()),
+            Err(error) => self.announce_error(error.to_string()),
         }
     }
 
@@ -834,21 +851,28 @@ impl ViewportWindow {
         for line in outcome.logs {
             self.write_runtime_log(&format!("[Lua] {line}"));
         }
-        if let Some(toast) = outcome.toasts.last() {
-            self.announce(toast.text.clone());
-        } else if outcome.prompt_started {
+        for toast in outcome.toasts {
+            let kind = match toast.kind {
+                arco_script::ScriptMessageKind::Info | arco_script::ScriptMessageKind::Top => {
+                    ToastKind::Info
+                }
+                arco_script::ScriptMessageKind::Error => ToastKind::Error,
+            };
+            self.show_toast(kind, toast.text);
+        }
+        if outcome.prompt_started {
             if let Some(step) = self
                 .chart
                 .editor
                 .active_prompt()
                 .and_then(|p| p.current_step())
             {
-                self.announce(i18n::pick_a_point(locale, &step.label));
+                self.announce_info(i18n::pick_a_point(locale, &step.label));
             }
         } else if let Some(proposal) = outcome.proposal {
             self.chart.sync_staging_timeline();
             self.sync_agent_menu();
-            self.announce(i18n::script_preview_ready_right_click_to_accept(
+            self.announce_info(i18n::script_preview_ready_right_click_to_accept(
                 locale,
                 proposal.label,
             ));
@@ -1009,7 +1033,7 @@ impl ViewportWindow {
             self.update_status();
         }
         if let Some(msg) = notice {
-            self.announce(msg);
+            self.announce_info(msg);
         }
         response
     }
@@ -1063,7 +1087,7 @@ impl ViewportWindow {
         } else if self.chart.editor.is_dragging_note() {
             if self.permits_note_drag() {
                 if let Err(error) = self.chart.editor.finish_note_drag() {
-                    self.announce(
+                    self.announce_error(
                         i18n::builtin(&error.to_string(), self.preferences.ui_locale).into(),
                     );
                 }
@@ -1084,6 +1108,11 @@ impl ViewportWindow {
                     None
                 };
             self.chart.editor.set_drag_mode(mode, ground);
+            let message = match mode {
+                arco_editor::DragMode::Time => Text::DragTime,
+                arco_editor::DragMode::Position => Text::DragPosition,
+            };
+            self.announce_info(message.get(self.preferences.ui_locale).into());
         }
     }
 
@@ -1170,6 +1199,7 @@ impl ViewportWindow {
         let Some(viewport) = layout.viewport() else {
             return Ok(());
         };
+        self.refresh_toast_hover(now);
         let mut ui = self.ui_frame(&layout);
         let pointer = self.playfield_pointer(&layout, &ui);
         self.playfield.track.phase = self.chart.track_phase();

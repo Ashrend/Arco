@@ -65,18 +65,13 @@ impl ViewportWindow {
         }
     }
 }
-const PAGES: [(SettingsPage, Text, Sprite); 11] = [
+const PAGES: [(SettingsPage, Text, Sprite); 10] = [
     (SettingsPage::Appearance, Text::Appearance, Sprite::Settings),
     (SettingsPage::Video, Text::Video, Sprite::Camera),
-    (
-        SettingsPage::Editing,
-        Text::EditingPlayback,
-        Sprite::Timeline,
-    ),
+    (SettingsPage::Editing, Text::Editing, Sprite::Timeline),
     (SettingsPage::Skin, Text::Skin, Sprite::Skin),
     (SettingsPage::Volume, Text::Audio, Sprite::Volume),
     (SettingsPage::Hotkeys, Text::Shortcuts, Sprite::Hotkeys),
-    (SettingsPage::Grid, Text::Grid, Sprite::Grid),
     (
         SettingsPage::Spectrum,
         Text::SpectrumStyle,
@@ -238,94 +233,9 @@ impl ViewportWindow {
                     );
                 }
             }
-            SettingsPage::Editing => {
-                self.number_setting(
-                    frame,
-                    body,
-                    0,
-                    (
-                        Text::UndoHistory.get(locale),
-                        Text::NumberOfEditsToKeep.get(locale),
-                    ),
-                    TextField::UndoLimit,
-                    self.preferences.undo_buffer_size.to_string(),
-                );
-                let card = setting_card(
-                    frame,
-                    body,
-                    1,
-                    Text::SyncToAudio.get(locale),
-                    Text::MatchPreviewTimingToTheAudioDevice.get(locale),
-                );
-                toggle(
-                    frame,
-                    card,
-                    Action::ToggleSync,
-                    self.preferences.playback_sync,
-                );
-                self.number_setting(
-                    frame,
-                    body,
-                    2,
-                    (
-                        Text::GlobalAudioOffset.get(locale),
-                        Text::Milliseconds.get(locale),
-                    ),
-                    TextField::GlobalOffset,
-                    self.preferences.global_audio_offset.to_string(),
-                );
-                let card = setting_card(
-                    frame,
-                    body,
-                    3,
-                    Text::ArcadeCompatibilityMode.get(locale),
-                    Text::CompatibilityDescription.get(locale),
-                );
-                toggle(
-                    frame,
-                    card,
-                    Action::ToggleArcadeCompat,
-                    self.preferences.arcade_compat_mode,
-                );
-            }
+            SettingsPage::Editing => self.editing_settings(frame, body),
             SettingsPage::Volume => self.audio_settings(frame, layout, body),
             SettingsPage::Spectrum => self.spectrum_settings(frame, body),
-            SettingsPage::Grid => {
-                for (i, (label, field, value)) in [
-                    (
-                        Text::HorizontalGrid.get(locale),
-                        TextField::GridX,
-                        &self.preferences.grid_x,
-                    ),
-                    (
-                        Text::VerticalGrid.get(locale),
-                        TextField::GridY,
-                        &self.preferences.grid_y,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let card = setting_card(
-                        frame,
-                        body,
-                        i,
-                        label,
-                        if i == 0 {
-                            Text::XAxisRangeAndSpacing.get(locale)
-                        } else {
-                            Text::YAxisRangeAndSpacing.get(locale)
-                        },
-                    );
-                    self.draw_left_field(
-                        frame,
-                        Rect::new(card.right() - 422., card.y + 22., 398., 44.),
-                        field,
-                        value,
-                        true,
-                    );
-                }
-            }
             SettingsPage::Agent => {
                 let perm = frame.setting_card_reserved(
                     body,
@@ -686,9 +596,134 @@ impl ViewportWindow {
         }
     }
 
+    fn editing_settings(&self, frame: &mut Frame, body: Rect) {
+        let locale = frame.font_locale;
+        let prefs = &self.preferences;
+        let card = setting_card(
+            frame,
+            body,
+            0,
+            Text::ArcNodeEditing.get(locale),
+            Text::ArcNodeEditingDescription.get(locale),
+        );
+        toggle(
+            frame,
+            card,
+            Action::ToggleArcNodeEditing,
+            prefs.arc_node_editing,
+        );
+        let card = frame.setting_card_reserved(
+            body,
+            1,
+            Text::ArcNodeTolerance.get(locale),
+            Text::ArcNodeToleranceDescription.get(locale),
+            434.,
+        );
+        self.paired_settings(
+            frame,
+            card,
+            [
+                (
+                    Text::ArcNodeTimeTolerance.get(locale),
+                    TextField::ArcNodeTimeTolerance,
+                    prefs.arc_node_time_tolerance_ms.to_string(),
+                ),
+                (
+                    Text::ArcNodePositionTolerance.get(locale),
+                    TextField::ArcNodePositionTolerance,
+                    prefs.arc_node_position_tolerance.to_string(),
+                ),
+            ],
+        );
+        for (i, (title, description, field, value)) in [
+            (
+                Text::HorizontalGrid,
+                Text::XAxisRangeAndSpacing,
+                TextField::GridX,
+                &prefs.grid_x,
+            ),
+            (
+                Text::VerticalGrid,
+                Text::YAxisRangeAndSpacing,
+                TextField::GridY,
+                &prefs.grid_y,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = frame.setting_card_reserved(
+                body,
+                i + 2,
+                title.get(locale),
+                description.get(locale),
+                420.,
+            );
+            self.draw_left_field(
+                frame,
+                Rect::new(card.right() - 422., card.y + 26., 398., 48.),
+                field,
+                value,
+                true,
+            );
+        }
+        self.number_setting(
+            frame,
+            body,
+            4,
+            (
+                Text::UndoHistory.get(locale),
+                Text::NumberOfEditsToKeep.get(locale),
+            ),
+            TextField::UndoLimit,
+            prefs.undo_buffer_size.to_string(),
+        );
+        let card = setting_card(
+            frame,
+            body,
+            5,
+            Text::ArcadeCompatibilityMode.get(locale),
+            Text::CompatibilityDescription.get(locale),
+        );
+        toggle(
+            frame,
+            card,
+            Action::ToggleArcadeCompat,
+            prefs.arcade_compat_mode,
+        );
+    }
+
+    fn paired_settings(
+        &self,
+        frame: &mut Frame,
+        card: Rect,
+        fields: [(&str, TextField, String); 2],
+    ) {
+        let field_height = 40.;
+        let y = card.y + (card.height - 66.) * 0.5;
+        for (i, (name, field, value)) in fields.into_iter().enumerate() {
+            let x = card.right() - 432. + i as f32 * 210.;
+            frame.text(
+                Rect::new(x, y, 196., 24.),
+                name,
+                21.,
+                frame.colors.secondary,
+                Align::Left,
+            );
+            self.draw_left_field(
+                frame,
+                Rect::new(x, y + 26., 196., field_height),
+                field,
+                &value,
+                true,
+            );
+        }
+    }
+
     fn audio_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
         let locale = frame.font_locale;
         let prefs = &self.preferences;
+        let row = |index| audio_card(body, index);
         for (i, (label, description, field, value)) in [
             (
                 Text::MusicVolume.get(locale),
@@ -706,9 +741,10 @@ impl ViewportWindow {
         .into_iter()
         .enumerate()
         {
-            let card = frame.setting_card_reserved(body, i, label, description, 444.);
+            let card = row(i);
+            frame.setting_card_in(card, label, description, 444.);
             frame.slider(
-                Rect::new(card.right() - 442., card.y + 32., 284., 36.),
+                Rect::new(card.right() - 442., card.center()[1] - 18., 284., 36.),
                 Action::VolumeSlider(i as u8),
                 f32::from(value) / 100.,
                 true,
@@ -716,7 +752,7 @@ impl ViewportWindow {
             );
             self.draw_field(
                 frame,
-                Rect::new(card.right() - 142., card.y + 26., 116., 48.),
+                Rect::new(card.right() - 142., card.center()[1] - 24., 116., 48.),
                 field,
                 &volume_text(value),
                 true,
@@ -732,8 +768,9 @@ impl ViewportWindow {
                 |status| i18n::output_hz(locale, status.api, status.sample_rate),
             )
         });
-        let card = frame.setting_card_reserved(body, 2, Text::AudioApi.get(locale), &device, 368.);
-        let api = Rect::new(card.right() - 366., card.y + 26., 340., 48.);
+        let card = row(2);
+        frame.setting_card_in(card, Text::AudioApi.get(locale), &device, 368.);
+        let api = Rect::new(card.right() - 366., card.center()[1] - 24., 340., 48.);
         let selected = frame.label_value(|| prefs.audio_output.api_label(locale));
         frame.dropdown(api, Action::AudioApi, &selected, true);
 
@@ -749,51 +786,23 @@ impl ViewportWindow {
                 },
             )
         });
-        let card =
-            frame.setting_card_reserved(body, 3, Text::BufferSize.get(locale), &buffer, 434.);
-        for (i, (name, field, size)) in [
-            (
-                Text::DeviceBuffer.get(locale),
-                TextField::AudioDeviceBuffer,
-                prefs.audio_output.device_frames,
-            ),
-            (
-                Text::PcmInputBuffer.get(locale),
-                TextField::AudioInputBuffer,
-                prefs.audio_output.input_frames,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = card.right() - 432. + i as f32 * 210.;
-            frame.text(
-                Rect::new(x, card.y + 8., 196., 30.),
-                name,
-                21.,
-                frame.colors.secondary,
-                Align::Left,
-            );
-            self.draw_left_field(
-                frame,
-                Rect::new(x, card.y + 42., 196., 44.),
-                field,
-                &frame.label_value(|| size.to_string()),
-                true,
-            );
-        }
-        let force = setting_card(
+        let card = row(3);
+        frame.setting_card_in(card, Text::BufferSize.get(locale), &buffer, 434.);
+        self.paired_settings(
             frame,
-            body,
-            4,
-            Text::ForceAudioSync.get(locale),
-            Text::PauseTheClockWhileTheDeviceWaits.get(locale),
-        );
-        toggle(
-            frame,
-            force,
-            Action::ToggleForceAudioSync,
-            prefs.force_audio_sync,
+            card,
+            [
+                (
+                    Text::DeviceBuffer.get(locale),
+                    TextField::AudioDeviceBuffer,
+                    prefs.audio_output.device_frames.to_string(),
+                ),
+                (
+                    Text::PcmInputBuffer.get(locale),
+                    TextField::AudioInputBuffer,
+                    prefs.audio_output.input_frames.to_string(),
+                ),
+            ],
         );
         let latency = frame.label_value(|| {
             status
@@ -808,18 +817,46 @@ impl ViewportWindow {
                 })
                 .unwrap_or_else(|| Text::OutputTimeHint.get(locale).into())
         });
-        let card = setting_card(
-            frame,
-            body,
-            5,
-            Text::CompensateOutputLatency.get(locale),
-            &latency,
-        );
-        toggle(
-            frame,
+        for (i, (title, description, action, enabled)) in [
+            (
+                Text::SyncToAudio,
+                Text::MatchPreviewTimingToTheAudioDevice.get(locale),
+                Action::ToggleSync,
+                prefs.playback_sync,
+            ),
+            (
+                Text::ForceAudioSync,
+                Text::PauseTheClockWhileTheDeviceWaits.get(locale),
+                Action::ToggleForceAudioSync,
+                prefs.force_audio_sync,
+            ),
+            (
+                Text::CompensateOutputLatency,
+                latency.as_str(),
+                Action::ToggleAutoAudioLatency,
+                prefs.auto_audio_latency,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card = row(i + 4);
+            frame.setting_card_in(card, title.get(locale), description, 236.);
+            toggle(frame, card, action, enabled);
+        }
+        let card = row(7);
+        frame.setting_card_in(
             card,
-            Action::ToggleAutoAudioLatency,
-            prefs.auto_audio_latency,
+            Text::GlobalAudioOffset.get(locale),
+            Text::Milliseconds.get(locale),
+            236.,
+        );
+        self.draw_left_field(
+            frame,
+            value_rect(card),
+            TextField::GlobalOffset,
+            &prefs.global_audio_offset.to_string(),
+            true,
         );
 
         if self.ui.dropdown == Some(Action::AudioApi) {
@@ -836,6 +873,17 @@ impl ViewportWindow {
             );
         }
     }
+}
+
+fn audio_card(body: Rect, index: usize) -> Rect {
+    let gap = 8.;
+    let height = (body.height - gap * 7.) / 8.;
+    Rect::new(
+        body.x,
+        body.y + index as f32 * (height + gap),
+        body.width,
+        height,
+    )
 }
 fn setting_card(
     frame: &mut Frame,

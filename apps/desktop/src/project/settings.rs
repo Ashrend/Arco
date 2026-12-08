@@ -116,6 +116,9 @@ pub struct Preferences {
     pub target_frame_rate: i32,
     pub velocity: u32,
     pub undo_buffer_size: usize,
+    pub arc_node_editing: bool,
+    pub arc_node_time_tolerance_ms: u32,
+    pub arc_node_position_tolerance: f32,
     pub playback_sync: bool,
     pub force_audio_sync: bool,
     pub auto_audio_latency: bool,
@@ -160,6 +163,9 @@ impl Default for Preferences {
             target_frame_rate: -1,
             velocity: 30,
             undo_buffer_size: 200,
+            arc_node_editing: true,
+            arc_node_time_tolerance_ms: 5,
+            arc_node_position_tolerance: 0.02,
             playback_sync: false,
             force_audio_sync: false,
             auto_audio_latency: true,
@@ -198,6 +204,8 @@ impl Preferences {
             Err(error) => return Err(error.into()),
         };
         settings.velocity = settings.velocity.clamp(30, 195);
+        settings.arc_node_time_tolerance_ms = settings.arc_node_time_tolerance_ms.min(50);
+        settings.arc_node_position_tolerance = settings.arc_node_position_tolerance.clamp(0., 0.5);
         settings.music_volume = settings.music_volume.min(100);
         settings.effect_volume = settings.effect_volume.min(100);
         for (value, [min, max]) in [

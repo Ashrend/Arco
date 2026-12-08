@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, ScaleFont};
+use ab_glyph::{Font, FontRef, Glyph, ScaleFont, point};
 use arco_presentation::ui::FontLocale;
 use fontdue::Metrics;
 use std::io;
@@ -85,12 +85,29 @@ impl DesktopFonts {
         [a[0].min(b[0]), a[1].max(b[1])]
     }
 
+    pub fn kern(
+        &self,
+        locale: FontLocale,
+        left: char,
+        right: char,
+        size: u16,
+        semibold: bool,
+    ) -> f32 {
+        let face = self.face(locale, left, semibold);
+        if !std::ptr::eq(face, self.face(locale, right, semibold)) {
+            return 0.;
+        }
+        face.as_scaled(em_scale(face, size))
+            .kern(face.glyph_id(left), face.glyph_id(right))
+    }
+
     pub fn rasterize(
         &self,
         locale: FontLocale,
         character: char,
         size: u16,
         semibold: bool,
+        subpixel: u8,
     ) -> (Metrics, Vec<u8>) {
         let face = self.face(locale, character, semibold);
         let id = face.glyph_id(character);
@@ -100,11 +117,13 @@ impl DesktopFonts {
             advance_width: scaled.h_advance(id),
             ..Default::default()
         };
-        // Integrate small desktop glyphs over 2x2 samples on atlas misses. The stored tile
-        // retains its exact device-pixel dimensions and advance at every window scale.
-        let samples = if size <= 24 { 2 } else { 1 };
+        let samples = if size <= 48 { 4 } else { 2 };
         let factor = samples as f32;
-        let Some(outline) = face.outline_glyph(id.with_scale(scale * factor)) else {
+        let Some(outline) = face.outline_glyph(Glyph {
+            id,
+            scale: (scale * factor).into(),
+            position: point(f32::from(subpixel) * 0.25 * factor, 0.),
+        }) else {
             return (metrics, Vec::new());
         };
         let bounds = outline.px_bounds();
@@ -127,12 +146,29 @@ impl DesktopFonts {
             let row = (dy + y as usize) / samples;
             sums[row * metrics.width + col] += coverage.clamp(0., 1.);
         });
-        let norm = 255. / (factor * factor);
+        let cff = !std::ptr::eq(face, self.latin.weight(semibold));
+        let norm = 1. / (factor * factor);
         let coverage = sums
             .into_iter()
-            .map(|sum| (sum * norm).round() as u8)
+            .map(|sum| (stem_coverage(sum * norm, size, cff) * 255.).round() as u8)
             .collect();
         trim_ink(metrics, coverage)
+    }
+}
+
+fn stem_coverage(coverage: f32, size: u16, cff: bool) -> f32 {
+    let fade = ((32. - f32::from(size)) / 20.).clamp(0., 1.);
+    let strength = if cff { 0.28 } else { 0.18 };
+    coverage + strength * fade * fade * (3. - 2. * fade) * coverage * (1. - coverage)
+}
+
+pub(super) fn subpixel_x(x: f32) -> (f32, u8) {
+    let pixel = x.floor();
+    let phase = ((x - pixel) * 4.).round() as u8;
+    if phase == 4 {
+        (pixel + 1., 0)
+    } else {
+        (pixel, phase)
     }
 }
 
@@ -217,8 +253,8 @@ mod tests {
                 fonts.sc.weight(bold)
             ));
             assert_eq!(
-                fonts.rasterize(FontLocale::ZhHk, missing, 16, bold).1,
-                fonts.rasterize(FontLocale::ZhCn, missing, 16, bold).1
+                fonts.rasterize(FontLocale::ZhHk, missing, 16, bold, 0).1,
+                fonts.rasterize(FontLocale::ZhCn, missing, 16, bold, 0).1
             );
         }
     }
@@ -236,20 +272,23 @@ mod tests {
                 for c in sample.chars().chain("Ágj7".chars()) {
                     for bold in [false, true] {
                         assert_ne!(fonts.face(locale, c, bold).glyph_id(c).0, 0);
-                        let (m, pixels) = fonts.rasterize(locale, c, size, bold);
+                        let (m, pixels) = fonts.rasterize(locale, c, size, bold, 0);
                         assert!(pixels.iter().any(|&v| v > 0));
                         assert_eq!(pixels.len(), m.width * m.height);
                         let [top, bottom] = fonts.line_bounds(locale, size, bold);
                         assert!(-(m.ymin + m.height as i32) as f32 >= top.floor());
                         assert!(-m.ymin as f32 <= bottom.ceil());
                         if c.is_ascii() {
-                            assert_eq!(pixels, fonts.rasterize(FontLocale::EnUs, c, size, bold).1);
+                            assert_eq!(
+                                pixels,
+                                fonts.rasterize(FontLocale::EnUs, c, size, bold, 0).1
+                            );
                         }
                     }
                 }
                 for c in ['H', '直'] {
-                    let regular = fonts.rasterize(locale, c, size, false).1;
-                    let bold = fonts.rasterize(locale, c, size, true).1;
+                    let regular = fonts.rasterize(locale, c, size, false, 0).1;
+                    let bold = fonts.rasterize(locale, c, size, true, 0).1;
                     let ink = |pixels: &[u8]| pixels.iter().map(|&v| u32::from(v)).sum::<u32>();
                     assert!(ink(&bold) > ink(&regular), "{locale:?}: {c} at {size}px");
                 }

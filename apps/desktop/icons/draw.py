@@ -59,6 +59,19 @@ def tool(name):
     elif name=='Spectrum':
         for x, half in zip((4, 8, 12, 16, 20), (3, 5, 8, 5, 3)):
             stroke((x, 12-half), (x, 12+half))
+    elif name in ('ToastSuccess', 'ToastError', 'ToastInfo'):
+        arc(12, 12, 8.5, 8.5)
+        if name=='ToastSuccess':
+            stroke((7.8, 12), (10.6, 14.8), (16.3, 9.2))
+        elif name=='ToastError':
+            stroke((9, 9), (15, 15));stroke((15, 9), (9, 15))
+        else:
+            stroke((12, 8), (12, 8.1));stroke((12, 11.5), (12, 16))
+    elif name=='ToastWarning':
+        stroke((10.7, 4.5), (11.3, 3.8), (12, 3.6), (12.7, 3.8), (13.3, 4.5),
+               (21, 17.6), (21.2, 18.6), (20.7, 19.5), (19.7, 20),
+               (4.3, 20), (3.3, 19.5), (2.8, 18.6), (3, 17.6), (10.7, 4.5))
+        stroke((12, 9), (12, 13.3));stroke((12, 16.5), (12, 16.6))
     elif name=='Agent':
         # Clean dual-sparkle AI / MCP glyph using smooth quadratic Bezier four-point stars.
         def sparkle(cx, cy, r, pull=0.18):
@@ -81,7 +94,8 @@ def tool(name):
     return image.resize((96,96),Image.Resampling.LANCZOS)
 
 
-NAMES = 'Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys Check Power Refresh Swap Songlist Agent Spectrum'.split()
+NAMES = ('Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys '
+         'Check Power Refresh Swap Songlist Agent Spectrum ToastSuccess ToastError ToastWarning ToastInfo').split()
 sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')

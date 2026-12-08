@@ -70,7 +70,7 @@ impl ViewportWindow {
         match result {
             Ok(Some(profile)) => self.radial_menu.set_profile(profile),
             Ok(None) => {}
-            Err(error) => self.announce(i18n::menu_settings_error(locale, error)),
+            Err(error) => self.announce_error(i18n::menu_settings_error(locale, error)),
         }
     }
 

@@ -90,6 +90,10 @@ pub enum Sprite {
     Songlist,
     Agent,
     Spectrum,
+    ToastSuccess,
+    ToastError,
+    ToastWarning,
+    ToastInfo,
     Control,
     Knob,
     Card,
@@ -101,6 +105,23 @@ pub enum Sprite {
     CutoffBeyond,
     CutoffEternal,
     Thumb,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Success,
+    Error,
+    Warning,
+    Info,
+}
+
+pub struct ToastView<'a> {
+    pub id: u8,
+    pub kind: ToastKind,
+    pub message: &'a str,
+    pub progress: f32,
+    pub alpha: f32,
+    pub offset_y: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,7 +335,6 @@ pub enum SettingsPage {
     Skin,
     Volume,
     Hotkeys,
-    Grid,
     Spectrum,
     RadialMenu,
     Agent,
@@ -327,7 +347,6 @@ impl SettingsPage {
             Self::Skin => Panel::Skin,
             Self::Volume => Panel::Volume,
             Self::Hotkeys => Panel::Hotkeys,
-            Self::Grid => Panel::Grid,
             _ => Panel::Settings,
         }
     }
@@ -347,6 +366,8 @@ pub enum TextField {
     Timing(EventId),
     GroupAttributes(TimingGroupId),
     UndoLimit,
+    ArcNodeTimeTolerance,
+    ArcNodePositionTolerance,
     GlobalOffset,
     ObsHost,
     ObsPort,
@@ -501,6 +522,8 @@ pub enum Action {
     ToggleFullscreen,
     ToggleSync,
     ToggleSpectrum,
+    ToggleArcNodeEditing,
+    DismissToast(u8),
     ToggleSpectrumPlayback,
     SpectrumFrequency(bool),
     SpectrumFloor,
@@ -749,6 +772,7 @@ impl Frame {
         for hit in &self.hits {
             if let Some(action) = hit.action
                 && action != Action::PlayInPlayer
+                && !matches!(action, Action::DismissToast(_))
                 && self.hit(hit.rect.center()) == Some(*hit)
                 && !items.contains(&action)
             {

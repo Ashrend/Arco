@@ -493,7 +493,7 @@ impl ViewportWindow {
                 draft.check_param_edits(self.preferences.ui_locale)?;
                 let profile = draft.profile.clone();
                 self.apply_radial_menu(profile)?;
-                self.announce(Text::RadialMenuUpdated.get(locale).into());
+                self.announce_success(Text::RadialMenuUpdated.get(locale).into());
                 return Ok(());
             }
             RadialAction::Import => {
@@ -514,7 +514,7 @@ impl ViewportWindow {
                     .save_file()
                 {
                     self.export_radial_to(&path)?;
-                    self.announce(Text::RadialMenuExported.get(locale).into());
+                    self.announce_success(Text::RadialMenuExported.get(locale).into());
                 }
                 return Ok(());
             }

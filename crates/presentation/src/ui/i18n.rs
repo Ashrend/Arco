@@ -229,7 +229,14 @@ catalog! {
     Auto => "自动确定", "自動確定", "自動", "Auto";
     Appearance => "外观", "外觀", "外観", "Appearance";
     Video => "视频", "視訊", "映像", "Video";
-    EditingPlayback => "编辑与播放", "編輯與播放", "編集と再生", "Editing & playback";
+    Editing => "编辑", "編輯", "編集", "Editing";
+    ArcNodeEditing => "以节点编辑 Arc", "以節點編輯 Arc", "Arc をノード単位で編集", "Edit Arcs by node";
+    ArcNodeEditingDescription => "同步移动相连的 Arc 端点", "同步移動相連的 Arc 端點", "接続した Arc の端点を一緒に移動します", "Move connected Arc endpoints together";
+    ArcNodeTolerance => "节点连接容差", "節點連接容差", "ノード接続の許容差", "Node connection tolerance";
+    ArcNodeToleranceDescription => "用于匹配相连端点的最大差距", "用於配對相連端點的最大差距", "接続と見なす端点間の最大差", "Maximum difference between connected endpoints";
+    ArcNodeTimeTolerance => "时间 (ms)", "時間 (ms)", "時刻 (ms)", "Time (ms)";
+    ArcNodePositionTolerance => "坐标", "座標", "座標", "Position";
+    InvalidArcNodePositionTolerance => "请输入有效的坐标容差", "請輸入有效的座標容差", "有効な座標の許容差を入力してください", "Enter a valid position tolerance";
     Skin => "皮肤", "皮膚", "スキン", "Skin";
     Audio => "音频", "音訊", "オーディオ", "Audio";
     Shortcuts => "快捷键", "快捷鍵", "ショートカット", "Shortcuts";
@@ -278,8 +285,8 @@ catalog! {
     Milliseconds => "毫秒", "毫秒", "ミリ秒", "Milliseconds";
     ArcadeCompatibilityMode => "Arcade 兼容模式", "Arcade 相容模式", "Arcade 互換モード", "Arcade compatibility mode";
     CompatibilityDescription => "开启：新建与保存使用 Arcade；关闭：使用 project.arco", "開啟：新建與儲存使用 Arcade；關閉：使用 project.arco", "有効時は Arcade 形式、無効時は project.arco で作成・保存します", "Use Arcade for new projects and saves; otherwise use project.arco";
-    HorizontalGrid => "横向网格", "橫向網格", "横方向グリッド", "Horizontal grid";
-    VerticalGrid => "纵向网格", "縱向網格", "縦方向グリッド", "Vertical grid";
+    HorizontalGrid => "水平编辑网格", "水平編輯格線", "水平編集グリッド", "Horizontal editing grid";
+    VerticalGrid => "垂直编辑网格", "垂直編輯格線", "垂直編集グリッド", "Vertical editing grid";
     XAxisRangeAndSpacing => "X 轴范围与间隔", "X 軸范圍與間隔", "X 軸の範囲と間隔", "X-axis range and spacing";
     YAxisRangeAndSpacing => "Y 轴范围与间隔", "Y 軸范圍與間隔", "Y 軸の範囲と間隔", "Y-axis range and spacing";
     AiPermissions => "AI 权限模式", "AI 權限模式", "AI の権限", "AI permissions";
@@ -469,7 +476,7 @@ catalog! {
     MultiSelect => "多选", "多選", "複数選択", "Multi-select";
     RangeSelection => "段落选择", "段落選擇", "範囲選択", "Range selection";
     Selection => "选择", "選擇", "選択", "Selection";
-    EditHotkeys => "编辑", "編輯", "編集", "Edit";
+    EditHotkeys => "编辑命令", "編輯指令", "編集コマンド", "Edit commands";
     SelectionActions => "操作所选", "操作所選", "選択項目の操作", "Selection actions";
     CreationTools => "点立得", "點立得", "作成ツール", "Creation tools";
     Reselect => "重新选择", "重新選擇", "再指定", "Reselect";

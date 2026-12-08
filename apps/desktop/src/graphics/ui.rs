@@ -710,16 +710,13 @@ impl UiPass {
         ];
         for (index, line) in lines.iter().enumerate() {
             let baseline = (cy + vertical.center_offset() + index as f32 * line_height).round();
-            let mut x = line.span.origin(label.align, edges).round();
+            let mut x = line.span.origin(label.align, edges);
+            if !label.font.is_desktop() {
+                x = x.round();
+            }
             let mut caret = None;
             if let Some(edit) = label.edit {
-                let advance = |index| {
-                    line.glyphs()
-                        .take(index)
-                        .map(|glyph| glyph.metrics.advance_width)
-                        .sum::<f32>()
-                        .round()
-                };
+                let advance = |index| line.advance_at(index).round();
                 let cursor = advance(edit.cursor);
                 let right = (clip.right() * layout.scale).floor() - 1.;
                 x = x.min(right - cursor);
@@ -747,7 +744,14 @@ impl UiPass {
                 );
                 caret = Some(x + cursor);
             }
-            self.draw_text_line(layout, line, [x, baseline], 1., label.color, clip);
+            self.draw_text_line(
+                queue,
+                layout,
+                line,
+                [x, baseline, 1.],
+                (label.font, size),
+                (label.color, clip),
+            );
             if let Some(x) = caret {
                 self.quad(
                     layout,
@@ -801,10 +805,17 @@ impl UiPass {
                     anchor + offset * fitted.scale,
                     baseline + index as f32 * fitted.line_height * fitted.scale,
                 ];
-                if fitted.scale == 1. {
+                if fitted.scale == 1. && !font.is_desktop() {
                     origin = origin.map(f32::round);
                 }
-                self.draw_text_line(layout, line, origin, fitted.scale, label.color, clip);
+                self.draw_text_line(
+                    queue,
+                    layout,
+                    line,
+                    [origin[0], origin[1], fitted.scale],
+                    (font, size),
+                    (label.color, clip),
+                );
             }
             break;
         }
@@ -816,7 +827,8 @@ impl UiPass {
         label: Label<'_>,
         size: u16,
         font: Font,
-    ) -> Vec<(char, atlas::Glyph)> {
+    ) -> Vec<fit::Glyph> {
+        let mut previous = None;
         label
             .value
             .chars()
@@ -826,35 +838,57 @@ impl UiPass {
                 } else {
                     character
                 };
-                (character, self.atlas.glyph(queue, printable, size, font))
+                let desktop = font.is_desktop();
+                let kern_before = previous
+                    .replace(printable)
+                    .filter(|_| desktop)
+                    .map_or(0., |left| self.atlas.kern(left, printable, size, font));
+                fit::Glyph {
+                    character,
+                    printable,
+                    raster: self.atlas.glyph(queue, printable, size, font),
+                    kern_before,
+                    desktop,
+                }
             })
             .collect()
     }
 
     fn draw_text_line(
         &mut self,
+        queue: &gpu::Queue,
         layout: &Layout,
         line: &fit::Line<'_>,
-        [x, baseline]: [f32; 2],
-        scale: f32,
-        color: Color,
-        clip: Rect,
+        [x, baseline, scale]: [f32; 3],
+        (font, size): (Font, u16),
+        (color, clip): (Color, Rect),
     ) {
-        let mut advance = 0_f32;
-        for glyph in line.glyphs() {
-            let metrics = glyph.metrics;
-            if let Some(tile) = glyph.tile {
+        for (advance, glyph) in line.glyphs() {
+            let position = x + advance * scale;
+            let (position, baseline, raster) = if glyph.desktop && scale == 1. {
+                let (pixel, phase) = text::subpixel_x(position);
+                let raster = if phase == 0 || glyph.raster.metrics.width == 0 {
+                    glyph.raster
+                } else {
+                    self.atlas
+                        .glyph_at(queue, glyph.printable, size, font, phase)
+                };
+                (pixel, baseline.round(), raster)
+            } else {
+                (position, baseline, glyph.raster)
+            };
+            let metrics = raster.metrics;
+            if let Some(tile) = raster.tile {
                 let rect = device_rect(
                     layout,
                     [
-                        x + (advance.round() + metrics.xmin as f32) * scale,
+                        position + metrics.xmin as f32 * scale,
                         baseline - (metrics.height as f32 + metrics.ymin as f32) * scale,
                     ],
                     [tile.width as f32 * scale, tile.height as f32 * scale],
                 );
-                self.quad_uv(layout, rect, tile.edges(), color, clip);
+                self.textured_quad(layout, rect, tile.edges(), color, clip, glyph.desktop);
             }
-            advance += metrics.advance_width;
         }
     }
 
@@ -868,6 +902,18 @@ impl UiPass {
         uv_rect: [f32; 4],
         color: Color,
         clip: Rect,
+    ) {
+        self.textured_quad(layout, rect, uv_rect, color, clip, false);
+    }
+
+    fn textured_quad(
+        &mut self,
+        layout: &Layout,
+        rect: Rect,
+        uv_rect: [f32; 4],
+        color: Color,
+        clip: Rect,
+        desktop_text: bool,
     ) {
         let visible = rect.intersect(clip);
         if visible.width <= 0. || visible.height <= 0. {
@@ -884,7 +930,7 @@ impl UiPass {
         let vertex = |x, y| Vertex {
             position: clip_point(layout, [x, y]),
             uv: uv(x, y),
-            shape: [0.; 4],
+            shape: [0., 0., 0., u8::from(desktop_text) as f32],
             color,
         };
         let [left, top, right, bottom] = [visible.x, visible.y, visible.right(), visible.bottom()];

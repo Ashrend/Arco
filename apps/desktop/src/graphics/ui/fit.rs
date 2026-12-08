@@ -1,5 +1,14 @@
-use super::atlas::Glyph;
+use super::atlas;
 use arco_presentation::ui::Align;
+
+#[derive(Clone, Copy)]
+pub(super) struct Glyph {
+    pub character: char,
+    pub printable: char,
+    pub raster: atlas::Glyph,
+    pub kern_before: f32,
+    pub desktop: bool,
+}
 
 pub(super) struct FittedText<'a> {
     pub scale: f32,
@@ -15,7 +24,7 @@ impl<'a> FittedText<'a> {
 
     fn wrap_lines(
         &mut self,
-        glyphs: &'a [(char, Glyph)],
+        glyphs: &'a [Glyph],
         bounds: [f32; 2],
         scale: f32,
         blank: [f32; 2],
@@ -26,13 +35,13 @@ impl<'a> FittedText<'a> {
         for paragraph in paragraphs(glyphs) {
             let end = paragraph
                 .iter()
-                .rposition(|(character, _)| !character.is_whitespace())
+                .rposition(|glyph| !glyph.character.is_whitespace())
                 .map_or(0, |index| index + 1);
             let mut remaining = &paragraph[..end];
             loop {
                 while remaining
                     .first()
-                    .is_some_and(|(character, _)| character.is_whitespace())
+                    .is_some_and(|glyph| glyph.character.is_whitespace())
                 {
                     remaining = &remaining[1..];
                 }
@@ -57,39 +66,50 @@ impl<'a> FittedText<'a> {
     }
 }
 
-pub(super) fn paragraphs(glyphs: &[(char, Glyph)]) -> impl Iterator<Item = &[(char, Glyph)]> {
-    glyphs.split(|(character, _)| *character == '\n')
+pub(super) fn paragraphs(glyphs: &[Glyph]) -> impl Iterator<Item = &[Glyph]> {
+    glyphs.split(|glyph| glyph.character == '\n')
 }
 
 pub(super) struct Line<'a> {
-    glyphs: &'a [(char, Glyph)],
+    glyphs: &'a [Glyph],
     pub span: Span,
 }
 
 impl<'a> Line<'a> {
-    pub fn measure(glyphs: &'a [(char, Glyph)]) -> Self {
+    pub fn measure(glyphs: &'a [Glyph]) -> Self {
         let mut span = Span::default();
-        for &(character, glyph) in glyphs {
-            span = span.append(character, glyph);
+        for (index, &glyph) in glyphs.iter().enumerate() {
+            span = span.append(glyph, index == 0);
         }
         Self { glyphs, span }
     }
 
-    pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + '_ {
-        self.glyphs.iter().map(|&(_, glyph)| glyph)
+    pub fn glyphs(&self) -> impl Iterator<Item = (f32, Glyph)> + '_ {
+        let mut advance = 0.;
+        self.glyphs.iter().enumerate().map(move |(i, &glyph)| {
+            let (origin, end) = glyph.place(advance, i == 0);
+            advance = end;
+            (origin, glyph)
+        })
     }
 
-    fn fit(glyphs: &'a [(char, Glyph)], width: f32) -> Option<Self> {
+    pub fn advance_at(&self, index: usize) -> f32 {
+        self.glyphs()
+            .nth(index)
+            .map_or(self.span.advance, |(x, _)| x)
+    }
+
+    fn fit(glyphs: &'a [Glyph], width: f32) -> Option<Self> {
         let mut span = Span::default();
         let mut last_break = None;
         let mut in_space = false;
         let mut length = glyphs.len();
-        for (index, &(character, glyph)) in glyphs.iter().enumerate() {
-            if character.is_whitespace() && !in_space {
+        for (index, &glyph) in glyphs.iter().enumerate() {
+            if glyph.character.is_whitespace() && !in_space {
                 last_break = Some((index, span));
             }
-            in_space = character.is_whitespace();
-            let next = span.append(character, glyph);
+            in_space = glyph.character.is_whitespace();
+            let next = span.append(glyph, index == 0);
             if next.width(Align::Center) > width {
                 (length, span) = last_break.unwrap_or((index, span));
                 break;
@@ -103,6 +123,14 @@ impl<'a> Line<'a> {
     }
 }
 
+impl Glyph {
+    fn place(self, advance: f32, first: bool) -> (f32, f32) {
+        let x = advance + if first { 0. } else { self.kern_before };
+        let end = x + self.raster.metrics.advance_width;
+        (if self.desktop { x } else { x.round() }, end)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Span {
     advance: f32,
@@ -111,10 +139,10 @@ pub(super) struct Span {
 }
 
 impl Span {
-    fn append(mut self, character: char, glyph: Glyph) -> Self {
-        let metrics = glyph.metrics;
-        let origin = self.advance.round();
-        self.advance += metrics.advance_width;
+    fn append(mut self, glyph: Glyph, first: bool) -> Self {
+        let metrics = glyph.raster.metrics;
+        let (origin, end) = glyph.place(self.advance, first);
+        self.advance = end;
         if metrics.width > 0 && metrics.height > 0 {
             let left = origin + metrics.xmin as f32;
             self.horizontal = Some(union(self.horizontal, [left, left + metrics.width as f32]));
@@ -123,8 +151,11 @@ impl Span {
                 self.vertical,
                 [bottom - metrics.height as f32, bottom],
             ));
-        } else if character.is_whitespace() {
-            self.horizontal = Some(union(self.horizontal, [origin, self.advance.round()]));
+        } else if glyph.character.is_whitespace() {
+            self.horizontal = Some(union(
+                self.horizontal,
+                [origin, if glyph.desktop { end } else { end.round() }],
+            ));
         }
         self
     }
@@ -173,7 +204,7 @@ fn union(range: Option<[f32; 2]>, [start, end]: [f32; 2]) -> [f32; 2] {
 }
 
 pub(super) fn fit_text<'a>(
-    glyphs: &'a [(char, Glyph)],
+    glyphs: &'a [Glyph],
     em: f32,
     bounds: [f32; 2],
     blank: [f32; 2],
@@ -190,7 +221,7 @@ pub(super) fn fit_text<'a>(
         vertical: VerticalBounds::default(),
     };
     // Keep short names on one line if a modest reduction fits the available space.
-    if !glyphs.iter().any(|(character, _)| *character == '\n') {
+    if !glyphs.iter().any(|glyph| glyph.character == '\n') {
         let line = Line::measure(glyphs);
         text.vertical
             .include(line.span.vertical.unwrap_or(blank), 0.);
@@ -231,40 +262,42 @@ mod tests {
     use arco_presentation::ui::FontLocale;
     use fontdue::Metrics;
 
-    fn raster(fonts: &DesktopFonts, locale: FontLocale, c: char, semibold: bool) -> (char, Glyph) {
-        let (metrics, _) = fonts.rasterize(locale, if c == '\n' { ' ' } else { c }, 14, semibold);
-        (
-            c,
-            Glyph {
+    fn measured(character: char, metrics: Metrics) -> Glyph {
+        Glyph {
+            character,
+            printable: character,
+            raster: atlas::Glyph {
                 metrics,
                 tile: None,
             },
-        )
+            kern_before: 0.,
+            desktop: true,
+        }
+    }
+
+    fn raster(fonts: &DesktopFonts, locale: FontLocale, c: char, semibold: bool) -> Glyph {
+        let (metrics, _) =
+            fonts.rasterize(locale, if c == '\n' { ' ' } else { c }, 14, semibold, 0);
+        measured(c, metrics)
     }
 
     #[test]
     fn centers_ink_with_asymmetric_bearings_and_reserves_explicit_spaces() {
-        let sample = (
+        let sample = measured(
             'A',
-            Glyph {
-                tile: None,
-                metrics: Metrics {
-                    xmin: 2,
-                    width: 5,
-                    height: 7,
-                    advance_width: 10.,
-                    ..Metrics::default()
-                },
+            Metrics {
+                xmin: 2,
+                width: 5,
+                height: 7,
+                advance_width: 10.,
+                ..Metrics::default()
             },
         );
-        let space = (
+        let space = measured(
             ' ',
-            Glyph {
-                tile: None,
-                metrics: Metrics {
-                    advance_width: 4.,
-                    ..Metrics::default()
-                },
+            Metrics {
+                advance_width: 4.,
+                ..Metrics::default()
             },
         );
         let without_spaces = Line::measure(std::slice::from_ref(&sample)).span;
@@ -343,14 +376,8 @@ mod tests {
                         let glyphs: Vec<_> = value
                             .chars()
                             .map(|c| {
-                                let (metrics, _) = fonts.rasterize(locale, c, size, bold);
-                                (
-                                    c,
-                                    Glyph {
-                                        metrics,
-                                        tile: None,
-                                    },
-                                )
+                                let (metrics, _) = fonts.rasterize(locale, c, size, bold, 0);
+                                measured(c, metrics)
                             })
                             .collect();
                         let bounds = [rect.width * layout.scale, rect.height * layout.scale];
@@ -388,7 +415,7 @@ mod tests {
                 fitted
                     .lines
                     .iter()
-                    .flat_map(|line| line.glyphs.iter().map(|(c, _)| *c))
+                    .flat_map(|line| line.glyphs.iter().map(|glyph| glyph.character))
                     .filter(|c| !c.is_whitespace())
                     .collect::<String>(),
                 value.replace(char::is_whitespace, "")

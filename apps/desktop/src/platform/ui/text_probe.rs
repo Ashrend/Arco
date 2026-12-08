@@ -214,9 +214,9 @@ impl ApplicationHandler for Probe {
                     .unwrap()
                     .id;
                 app.chart.editor.set_selection([note]);
-                app.notice = Some("已选择谱面 · Timing 01".into());
+                app.announce_info("已选择谱面 · Timing 01".into());
                 save(app, layout, &output, "editor");
-                app.notice = None;
+                app.toasts.clear();
             }
             Case::Properties if !layout.properties_docked => {
                 app.show_ui_panel(Panel::Properties);

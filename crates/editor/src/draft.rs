@@ -3,7 +3,8 @@ use arco_chart::{
     GroundLane, Hold, LocatedNote, TimingGroupId,
 };
 
-use super::{DraftNote, GroundPoint, Pointer, ReselectField};
+use super::arc_node::{ArcNode, replacement};
+use super::{ArcEnd, DraftNote, Editor, GroundPoint, Pointer, ReselectField};
 
 pub(super) enum Draft {
     Hold(Hold),
@@ -24,8 +25,7 @@ pub(super) enum Commit {
     Arc(ArcSpec, Option<ChartTimeMs>),
     Reselect {
         selected_id: EventId,
-        event_id: EventId,
-        kind: EventKind,
+        notes: Vec<DraftNote>,
     },
 }
 
@@ -112,9 +112,7 @@ impl Draft {
                 }
             }
             Self::Reselect(edit) => {
-                if let Some(candidate) = edit.candidate(pointer) {
-                    edit.preview = candidate;
-                }
+                edit.update(pointer);
             }
         }
     }
@@ -148,19 +146,25 @@ impl Draft {
                 Some(Commit::Arc(spec.clone(), Some(spec.timing)))
             }
             Self::Reselect(edit) => {
-                let candidate = edit.candidate(pointer)?;
+                edit.update(pointer)?;
                 Some(Commit::Reselect {
                     selected_id: edit.id,
-                    event_id: edit.original.id,
-                    kind: candidate.kind,
+                    notes: std::mem::take(&mut edit.preview),
                 })
             }
             _ => None,
         }
     }
 
-    pub fn ghost(&self, group: Option<TimingGroupId>) -> DraftNote {
+    pub fn reselect_notes(&self) -> Option<&[DraftNote]> {
         match self {
+            Self::Reselect(edit) => Some(&edit.preview),
+            _ => None,
+        }
+    }
+
+    pub fn ghost(&self, group: Option<TimingGroupId>) -> Option<DraftNote> {
+        Some(match self {
             Self::Hold(note) => {
                 let mut chart = Chart::default();
                 chart.push_event(EventKind::Hold(note.clone()));
@@ -173,13 +177,8 @@ impl Draft {
             }
             Self::Arc { spec, .. } => ghost_arc(group, spec.clone(), None, false),
             Self::Standalone(spec) => ghost_arc(group, spec.clone(), Some(spec.timing), false),
-            Self::Reselect(edit) => DraftNote {
-                group: edit.location.group,
-                event: edit.preview.clone(),
-                replaces: Some(edit.original.id),
-                only_taps: false,
-            },
-        }
+            Self::Reselect(_) => return None,
+        })
     }
 }
 
@@ -230,11 +229,17 @@ pub(super) struct Reselect {
     field: ReselectField,
     location: EventLocation,
     original: Event,
-    preview: Event,
+    preview: Vec<DraftNote>,
+    node: Option<ArcNode>,
 }
 
 impl Reselect {
-    pub fn new(note: LocatedNote<'_>, id: EventId, field: ReselectField) -> Option<Self> {
+    pub fn new(
+        editor: &Editor,
+        note: LocatedNote<'_>,
+        id: EventId,
+        field: ReselectField,
+    ) -> Option<Self> {
         use ReselectField::{EndPosition, EndTiming, Lane, StartPosition, Timing};
         let supported = match &note.event.kind {
             EventKind::Tap(_) => matches!(field, Timing | Lane),
@@ -243,13 +248,52 @@ impl Reselect {
             EventKind::Arc(_) => matches!(field, Timing | EndTiming | StartPosition | EndPosition),
             _ => false,
         };
-        supported.then(|| Self {
+        if !supported {
+            return None;
+        }
+        let (node, preview) = if editor.arc_node_editing().enabled
+            && note.child.is_none()
+            && matches!(note.event.kind, EventKind::Arc(_))
+        {
+            let end = if matches!(field, Timing | StartPosition) {
+                ArcEnd::Start
+            } else {
+                ArcEnd::End
+            };
+            let (node, preview) = ArcNode::collect(editor, &note, end);
+            (Some(node), preview)
+        } else {
+            (
+                None,
+                vec![replacement(note.location.group, note.event.clone())],
+            )
+        };
+        Some(Self {
             id,
             field,
             location: note.location,
             original: note.event.clone(),
-            preview: note.event.clone(),
+            preview,
+            node,
         })
+    }
+
+    fn update(&mut self, pointer: Pointer) -> Option<()> {
+        if let Some(node) = &self.node {
+            match self.field {
+                ReselectField::Timing | ReselectField::EndTiming => {
+                    let time = pointer.ground?.time;
+                    if !node.contains(time) {
+                        return None;
+                    }
+                    node.retime(&mut self.preview, time);
+                }
+                _ => node.reposition(&mut self.preview, pointer.coordinates?),
+            }
+        } else {
+            self.preview[0] = replacement(self.location.group, self.candidate(pointer)?);
+        }
+        Some(())
     }
 
     fn wall_time(&self) -> Option<ChartTimeMs> {

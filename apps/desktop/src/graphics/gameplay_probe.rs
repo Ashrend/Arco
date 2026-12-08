@@ -376,7 +376,6 @@ fn editor_chrome_meets_playfield_pixels() {
         mcp_active: false,
         has_proposal: false,
         focused: None,
-        notice: None,
     };
     for size in [[800, 450], [1280, 720], [1600, 900]] {
         use arco_presentation::ui::{Action, Panel, TextField};
@@ -571,7 +570,6 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             mcp_active: false,
             has_proposal: false,
             focused: None,
-            notice: None,
         };
         editor_hud(&mut hud, &layout, &state);
         playfield_pass.stage(&device, &queue, &scene);
@@ -804,7 +802,6 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             mcp_active: false,
             has_proposal: false,
             focused: None,
-            notice: None,
         };
         editor_hud(&mut hud, &layout_spec, &state);
         playfield_pass.stage(&device, &queue, &scene);
@@ -1503,7 +1500,6 @@ fn measure_chart_frames(
         mcp_active: false,
         has_proposal: false,
         focused: None,
-        notice: None,
     };
     let ms = |elapsed: Duration| elapsed.as_secs_f64() * 1_000.0;
     let profile = std::env::var_os("ARCADE_PERF_PROFILE").is_some();

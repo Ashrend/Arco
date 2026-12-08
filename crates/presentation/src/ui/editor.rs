@@ -1,6 +1,6 @@
 use super::{
     Action, Align, EditMark, Elevation, Font, Frame, Layout, Paint, Panel, Rect, Sprite,
-    TextEffect, TextField,
+    TextEffect, TextField, ToastKind, ToastView,
 };
 use crate::ui::i18n::Text;
 
@@ -40,7 +40,6 @@ pub struct EditorHud<'a> {
     pub mcp_active: bool,
     pub has_proposal: bool,
     pub focused: Option<(TextField, &'a str, EditMark)>,
-    pub notice: Option<&'a str>,
 }
 
 pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
@@ -68,22 +67,117 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     frame.skin_layer(preview_scale, |frame| {
         combo_label(frame, state, combo_width, combo_height);
     });
-    if let Some(notice) = state.notice
-        && player < 1.
-    {
-        frame.slide_layer([0., -24. * player], 1. - player, false, |frame| {
-            let width = (notice.chars().count() as f32 * 25. + 80.)
-                .clamp(280., (layout.bounds.width - 120.).max(280.));
-            let toast = Rect::new((layout.bounds.width - width) * 0.5, 84., width, 60.);
-            frame.shadow(toast, Elevation::Card);
-            frame.surface(toast);
-            frame.text(
-                toast.inset(12.),
-                notice,
-                24.,
-                frame.colors.text,
-                Align::Center,
+}
+
+pub fn editor_toasts<'a>(
+    frame: &mut Frame,
+    layout: &Layout,
+    toasts: impl DoubleEndedIterator<Item = ToastView<'a>>,
+) {
+    const MARGIN: f32 = 18.;
+    const GAP: f32 = 12.;
+    const BODY: f32 = 22.;
+    const TEXT_INSET: f32 = 70.;
+    let chrome = 1. - layout.player;
+    let right = layout.bounds.right()
+        - MARGIN
+        - chrome
+            * (layout.right_rail
+                + if layout.timing_docked {
+                    Layout::TIMING
+                } else {
+                    0.
+                });
+    let left = MARGIN
+        + chrome
+            * (layout.left_rail
+                + if layout.properties_docked {
+                    Layout::PROPERTIES
+                } else {
+                    0.
+                });
+    let available = right - left;
+    if available <= TEXT_INSET {
+        return;
+    }
+    let mut bottom = layout.bounds.bottom() - MARGIN - layout.bar_height * chrome;
+    let max_height = ((bottom - MARGIN - layout.bar_height * chrome - 2. * GAP) / 3.).max(64.);
+    for toast in toasts.rev() {
+        let measure = |character: char| BODY * if character.is_ascii() { 0.58 } else { 1. };
+        let width = (toast
+            .message
+            .lines()
+            .map(|line| line.chars().map(measure).sum::<f32>())
+            .fold(0., f32::max)
+            + TEXT_INSET)
+            .clamp(340., 520.)
+            .min(available);
+        let line_width = (width - TEXT_INSET).max(1.);
+        let lines = toast
+            .message
+            .lines()
+            .map(|line| {
+                let mut lines = 1.;
+                let mut used = 0.;
+                for word in line.split_inclusive(char::is_whitespace) {
+                    let length = word.chars().map(measure).sum::<f32>();
+                    if used > 0. && used + length > line_width {
+                        lines += 1.;
+                        used = 0.;
+                    }
+                    if length > line_width {
+                        let extra = (length / line_width).ceil() - 1.;
+                        lines += extra;
+                        used = length - extra * line_width;
+                    } else {
+                        used += length;
+                    }
+                }
+                lines
+            })
+            .sum::<f32>();
+        let height = (38. + lines * 27.).clamp(65., max_height.max(65.));
+        let card = Rect::new(right - width, bottom - height, width, height);
+        bottom = card.y - GAP;
+        let (sprite, color) = match toast.kind {
+            ToastKind::Success => (Sprite::ToastSuccess, frame.colors.success),
+            ToastKind::Error => (Sprite::ToastError, frame.colors.error),
+            ToastKind::Warning => (Sprite::ToastWarning, frame.colors.warning),
+            ToastKind::Info => (Sprite::ToastInfo, frame.colors.info),
+        };
+        frame.slide_layer([0., toast.offset_y], toast.alpha, true, |frame| {
+            frame.region(card, Action::DismissToast(toast.id));
+            if !frame.paints() {
+                return;
+            }
+            frame.shadow(card, Elevation::Flyout);
+            frame.surface_fill(card, frame.colors.layer);
+            frame.tint(
+                Rect::new(card.x + 15., card.y + 14., 28., 28.),
+                sprite,
+                color,
             );
+            frame.emit(Paint::Label {
+                rect: Rect::new(card.x + 54., card.y + 11., line_width, height - 33.),
+                value: toast.message.into(),
+                size: BODY,
+                color: frame.colors.text,
+                align: Align::Left,
+                font: Font::Regular,
+                edit: None,
+                fit: true,
+            });
+            let start = [card.x + 16., card.bottom() - 11.];
+            let span = card.width - 32.;
+            frame.line(start, [start[0] + span, start[1]], 3., frame.colors.stroke);
+            if toast.progress > 0. {
+                frame.line(
+                    start,
+                    [start[0] + span * toast.progress, start[1]],
+                    3.,
+                    color,
+                );
+            }
         });
     }
 }
@@ -913,7 +1007,6 @@ mod tests {
             mcp_active: false,
             has_proposal: false,
             focused: None,
-            notice: None,
         };
         let mut frame = Frame::default();
         editor_bars(&mut frame, &layout, &hud);

@@ -156,7 +156,12 @@ impl ObsSession {
         Ok(message.into())
     }
 
-    pub fn tick(&mut self, now: Instant, chart: &mut ChartView) -> Option<String> {
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        chart: &mut ChartView,
+    ) -> Option<(arco_presentation::ui::ToastKind, String)> {
+        use arco_presentation::ui::ToastKind;
         let locale = chart.locale();
         let mut notice = None;
         while let Some(event) = self.worker.as_ref().and_then(ObsWorker::next) {
@@ -165,7 +170,7 @@ impl ObsSession {
                     self.online = true;
                     self.connecting = false;
                     self.busy = active;
-                    notice = Some(Text::ObsConnected.get(locale).into());
+                    notice = Some((ToastKind::Success, Text::ObsConnected.get(locale).into()));
                 }
                 ObsEvent::Offline => {
                     self.online = false;
@@ -173,7 +178,10 @@ impl ObsSession {
                     self.busy = false;
                     self.reset_capture(chart, now);
                     if notice.is_none() {
-                        notice = Some(Text::ObsDisconnectedObsSession.get(locale).into());
+                        notice = Some((
+                            ToastKind::Info,
+                            Text::ObsDisconnectedObsSession.get(locale).into(),
+                        ));
                     }
                 }
                 ObsEvent::Status(active) => {
@@ -182,27 +190,39 @@ impl ObsSession {
                         && matches!(self.capture, Capture::Lead(_) | Capture::PlayingUntil(_))
                     {
                         self.reset_capture(chart, now);
-                        notice = Some(Text::ObsStoppedRecording.get(locale).into());
+                        notice = Some((
+                            ToastKind::Warning,
+                            Text::ObsStoppedRecording.get(locale).into(),
+                        ));
                     }
                 }
                 ObsEvent::Started => {
                     self.busy = true;
                     if self.capture == Capture::Starting {
                         self.capture = Capture::Lead(now + Duration::from_millis(500));
-                        notice = Some(Text::ObsStartedRecording.get(locale).into());
+                        notice = Some((
+                            ToastKind::Success,
+                            Text::ObsStartedRecording.get(locale).into(),
+                        ));
                     }
                 }
                 ObsEvent::Stopped => {
                     self.busy = false;
                     self.reset_capture(chart, now);
-                    notice = Some(Text::QuickRecordingFinished.get(locale).into());
+                    notice = Some((
+                        ToastKind::Success,
+                        Text::QuickRecordingFinished.get(locale).into(),
+                    ));
                 }
                 ObsEvent::Error(context, error) => {
                     self.reset_capture(chart, now);
-                    notice = Some(format!(
-                        "{} · {}",
-                        context.get(locale),
-                        arco_presentation::ui::i18n::builtin(&error, locale)
+                    notice = Some((
+                        ToastKind::Error,
+                        format!(
+                            "{} · {}",
+                            context.get(locale),
+                            arco_presentation::ui::i18n::builtin(&error, locale)
+                        ),
                     ));
                 }
             }

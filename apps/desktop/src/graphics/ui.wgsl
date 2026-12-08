@@ -76,7 +76,20 @@ fn fragment_main(vertex: Vertex) -> @location(0) vec4<f32> {
         let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x,q.y),0.0) - radius;
         return shape_color(vertex.color, distance, vertex.shape.w);
     }
-    return vertex.color * textureSampleLevel(atlas, atlas_sampler, vertex.uv, 0.0);
+    let sample_color = textureSampleLevel(atlas, atlas_sampler, vertex.uv, 0.0);
+    if vertex.shape.w == 1.0 {
+        let cov = sample_color.a;
+        let luma = dot(vertex.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let dark_ink = srgb_encode(cov);
+        let light_ink = 1.0 - srgb_encode(1.0 - cov);
+        let adjusted = mix(dark_ink, light_ink, smoothstep(0.18, 0.82, luma));
+        return vec4<f32>(vertex.color.rgb, vertex.color.a * mix(cov, adjusted, 0.35));
+    }
+    return vertex.color * sample_color;
+}
+
+fn srgb_encode(linear: f32) -> f32 {
+    return select(1.055 * pow(linear, 1.0 / 2.4) - 0.055, 12.92 * linear, linear <= 0.0031308);
 }
 
 fn shape_color(color: vec4<f32>, distance: f32, thickness: f32) -> vec4<f32> {

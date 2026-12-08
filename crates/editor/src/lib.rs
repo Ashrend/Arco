@@ -1,4 +1,5 @@
 mod actions;
+mod arc_node;
 mod batch;
 mod commands;
 mod draft;
@@ -12,6 +13,7 @@ mod timing;
 use std::collections::HashSet;
 
 pub use actions::NoteAction;
+pub use arc_node::ArcNodeEditingConfig;
 use arco_chart::{
     ArcCurve, ArcLineType, ArcSpec, Chart, ChartTimeMs, EntityLocator, Event, EventId, EventKind,
     GroundLane, Tap, TimingGroupId,
@@ -116,6 +118,7 @@ pub struct Editor {
     ghost: Option<DraftNote>,
     note_drag: Option<NoteDrag>,
     drag_mode: DragMode,
+    arc_node_editing: ArcNodeEditingConfig,
     transfer: Option<Transfer>,
     prompt: Option<InteractivePrompt>,
     completed_prompt: Option<CompletedPrompt>,
@@ -138,6 +141,7 @@ impl Editor {
             ghost: None,
             note_drag: None,
             drag_mode: DragMode::default(),
+            arc_node_editing: ArcNodeEditingConfig::default(),
             transfer: None,
             prompt: None,
             completed_prompt: None,
@@ -400,14 +404,15 @@ impl Editor {
         if let Some(transfer) = &self.transfer {
             return Some(transfer.preview());
         }
-        if let Some(ghost) = self
+        if let Some(notes) = self
             .note_drag
             .as_ref()
-            .map(NoteDrag::draft)
-            .or(self.ghost.as_ref())
+            .map(NoteDrag::drafts)
+            .or_else(|| self.draft.as_ref().and_then(Draft::reselect_notes))
+            .or_else(|| self.ghost.as_ref().map(std::slice::from_ref))
         {
             return Some(DraftPreview {
-                notes: std::slice::from_ref(ghost),
+                notes,
                 hidden: None,
                 chart: None,
             });
@@ -437,6 +442,7 @@ impl Editor {
     pub fn inherit_creation_settings(&mut self, previous: &Self) {
         self.enabled = previous.enabled;
         self.drag_mode = previous.drag_mode;
+        self.arc_node_editing = previous.arc_node_editing;
         self.tool = previous.tool;
         self.single_arc_tap = previous.single_arc_tap;
         self.arc_void = previous.arc_void;
@@ -570,10 +576,10 @@ impl Editor {
         }
         if let [id] = self.selection.as_slice()
             && let Some(note) = self.chart().locate_note(*id)
-            && let Some(reselect) = Reselect::new(note, *id, field)
+            && let Some(reselect) = Reselect::new(self, note, *id, field)
         {
             let draft = Draft::Reselect(reselect);
-            self.ghost = Some(draft.ghost(self.group));
+            self.ghost = None;
             self.draft = Some(draft);
             self.selection.clear();
             self.range_anchor = None;
@@ -588,7 +594,7 @@ impl Editor {
             }
         } else if let Some(draft) = &mut self.draft {
             draft.update(pointer);
-            self.ghost = Some(draft.ghost(self.group));
+            self.ghost = draft.ghost(self.group);
         } else {
             self.ghost = self
                 .attached_target(pointer)
@@ -621,7 +627,7 @@ impl Editor {
                 self.ghost = None;
                 self.commit(commit);
             } else {
-                self.ghost = Some(draft.ghost(self.group));
+                self.ghost = draft.ghost(self.group);
                 self.draft = Some(draft);
             }
             return;
@@ -789,14 +795,10 @@ impl Editor {
                 };
                 tx.create_arc(self.group, spec, tap.into_iter().collect());
             }
-            draft::Commit::Reselect {
-                selected_id,
-                event_id,
-                kind,
-            } => {
+            draft::Commit::Reselect { selected_id, notes } => {
                 self.selection.push(selected_id);
                 tx.label = "重选音符属性".into();
-                tx.replace_event(event_id, kind);
+                self.replace_drafts(&mut tx, notes);
                 let _ = self.commit_user_tx(tx);
                 return;
             }
@@ -813,6 +815,18 @@ impl Editor {
         };
         if !self.selection.contains(&selected) {
             self.selection.push(selected);
+        }
+    }
+
+    fn replace_drafts(&self, tx: &mut Transaction, notes: Vec<DraftNote>) {
+        for DraftNote { event, .. } in notes {
+            if self
+                .chart()
+                .locate_note(event.id)
+                .is_some_and(|note| *note.event != event)
+            {
+                tx.replace_event(event.id, event.kind);
+            }
         }
     }
 

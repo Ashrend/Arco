@@ -1,3 +1,4 @@
+use super::arc_node::ArcNode;
 use super::{DraftNote, Editor, GroundPoint, Pointer, Transaction};
 use arco_chart::{ArcLineType, ChartTimeMs, EventId, EventKind, GroundLane, TimingGroupId};
 
@@ -16,14 +17,14 @@ pub enum ArcEnd {
 
 enum Target {
     Ground { anchor: i64 },
-    Arc(ArcEnd),
+    Arc(ArcEnd, ArcNode),
     Attached(EventId),
     Single(EventId),
 }
 
 pub(crate) struct NoteDrag {
     target: Target,
-    draft: DraftNote,
+    drafts: Vec<DraftNote>,
 }
 
 const MIN_TIME: i64 = i32::MIN as i64;
@@ -43,7 +44,7 @@ impl Editor {
             .note_drag
             .as_ref()
             .filter(|_| self.drag_mode == DragMode::Position)?;
-        Some((drag.wall_time()?, drag.draft.group))
+        Some((drag.wall_time()?, drag.drafts[0].group))
     }
 
     pub fn set_drag_mode(&mut self, mode: DragMode, ground: Option<GroundPoint>) {
@@ -53,7 +54,7 @@ impl Editor {
         if mode == DragMode::Time
             && let Some(drag) = &mut self.note_drag
             && let Target::Ground { anchor } = &mut drag.target
-            && let EventKind::Hold(hold) = &drag.draft.event.kind
+            && let EventKind::Hold(hold) = &drag.drafts[0].event.kind
         {
             *anchor = hold_anchor(ground, hold.timing);
         }
@@ -83,7 +84,13 @@ impl Editor {
             (EventKind::Arc(_), Some(tap)) => Target::Attached(tap.id),
             (EventKind::Arc(_), None) => {
                 let Some(end) = arc_end else { return false };
-                Target::Arc(end)
+                let (node, drafts) = ArcNode::collect(self, &located, end);
+                self.note_drag = Some(NoteDrag {
+                    target: Target::Arc(end, node),
+                    drafts,
+                });
+                self.ghost = None;
+                return true;
             }
             _ => return false,
         };
@@ -98,7 +105,7 @@ impl Editor {
         };
         self.note_drag = Some(NoteDrag {
             target,
-            draft: DraftNote {
+            drafts: vec![DraftNote {
                 group: located.location.group,
                 replaces: if attached {
                     pointer.note
@@ -107,7 +114,7 @@ impl Editor {
                 },
                 event,
                 only_taps: attached,
-            },
+            }],
         });
         self.ghost = None;
         true
@@ -123,13 +130,12 @@ impl Editor {
         let Some(drag) = self.note_drag.take() else {
             return Ok(());
         };
-        let event = drag.draft.event;
         let mut tx = Transaction::new("拖动音符");
         if let Target::Attached(id) = drag.target {
             let Some(before) = self.chart().locate_note(id).and_then(|note| note.child) else {
                 return Ok(());
             };
-            let EventKind::Arc(arc) = event.kind else {
+            let EventKind::Arc(arc) = &drag.drafts[0].event.kind else {
                 unreachable!()
             };
             let time = arc.taps()[0].timing;
@@ -138,14 +144,7 @@ impl Editor {
             }
             tx.retime_arc_tap(id, time);
         } else {
-            if self
-                .chart()
-                .locate_note(event.id)
-                .is_none_or(|note| *note.event == event)
-            {
-                return Ok(());
-            }
-            tx.replace_event(event.id, event.kind);
+            self.replace_drafts(&mut tx, drag.drafts);
         }
         self.commit_user_tx(tx).map(|_| ())
     }
@@ -160,17 +159,17 @@ fn hold_anchor(ground: Option<GroundPoint>, start: ChartTimeMs) -> i64 {
 }
 
 impl NoteDrag {
-    pub(crate) fn draft(&self) -> &DraftNote {
-        &self.draft
+    pub(crate) fn drafts(&self) -> &[DraftNote] {
+        &self.drafts
     }
 
     pub(crate) fn wall_time(&self) -> Option<ChartTimeMs> {
-        let EventKind::Arc(arc) = &self.draft.event.kind else {
+        let EventKind::Arc(arc) = &self.drafts[0].event.kind else {
             return None;
         };
         match self.target {
-            Target::Arc(ArcEnd::Start) => Some(arc.spec.timing),
-            Target::Arc(ArcEnd::End) => Some(arc.spec.end_timing),
+            Target::Arc(ArcEnd::Start, _) => Some(arc.spec.timing),
+            Target::Arc(ArcEnd::End, _) => Some(arc.spec.end_timing),
             Target::Single(_) => Some(arc.taps()[0].timing),
             _ => None,
         }
@@ -178,6 +177,21 @@ impl NoteDrag {
 
     fn update(&mut self, mode: DragMode, pointer: Pointer, wide: bool) {
         let time = pointer.ground.map(|point| point.time);
+        if let Target::Arc(_, node) = &self.target {
+            match mode {
+                DragMode::Time => {
+                    if let Some(time) = time {
+                        node.retime(&mut self.drafts, time);
+                    }
+                }
+                DragMode::Position => {
+                    if let Some(position) = pointer.coordinates {
+                        node.reposition(&mut self.drafts, position);
+                    }
+                }
+            }
+            return;
+        }
         let lane = pointer.ground.map(|point| {
             GroundLane::Number(if wide {
                 point.lane
@@ -186,7 +200,7 @@ impl NoteDrag {
             })
         });
         let position = pointer.coordinates;
-        let event = &mut self.draft.event;
+        let event = &mut self.drafts[0].event;
         match (&mut event.kind, &self.target, mode) {
             (EventKind::Tap(tap), _, DragMode::Time) => {
                 if let Some(time) = time {
@@ -213,40 +227,6 @@ impl NoteDrag {
             (EventKind::Hold(hold), _, DragMode::Position) => {
                 if let Some(lane) = lane {
                     hold.lane = lane;
-                }
-            }
-            (EventKind::Arc(arc), Target::Arc(end), DragMode::Time) => {
-                if let Some(time) = time {
-                    match end {
-                        ArcEnd::Start => {
-                            let limit = arc
-                                .taps()
-                                .iter()
-                                .map(|tap| tap.timing)
-                                .fold(arc.spec.end_timing, ChartTimeMs::min);
-                            if limit.0 >= MIN_TIME {
-                                arc.spec.timing = time.min(limit);
-                            }
-                        }
-                        ArcEnd::End => {
-                            let limit = arc
-                                .taps()
-                                .iter()
-                                .map(|tap| tap.timing)
-                                .fold(arc.spec.timing, ChartTimeMs::max);
-                            if limit.0 <= MAX_TIME {
-                                arc.spec.end_timing = time.max(limit);
-                            }
-                        }
-                    }
-                }
-            }
-            (EventKind::Arc(arc), Target::Arc(end), DragMode::Position) => {
-                if let Some(position) = position {
-                    match end {
-                        ArcEnd::Start => arc.spec.start_position = position,
-                        ArcEnd::End => arc.spec.end_position = position,
-                    }
                 }
             }
             (EventKind::Arc(arc), Target::Attached(id), DragMode::Time) => {

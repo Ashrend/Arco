@@ -8,7 +8,7 @@ use winit::window::Window;
 
 use super::super::ImageJob;
 
-const COMMAND_COUNT: u32 = Sprite::Spectrum as u32 - Sprite::Save as u32 + 1;
+const COMMAND_COUNT: u32 = Sprite::ToastInfo as u32 - Sprite::Save as u32 + 1;
 const COMMAND_SHEET: &[u8] = include_bytes!("../../../icons/commands.png");
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
@@ -87,7 +87,7 @@ struct PreparedThumbnail {
 
 struct GlyphCache {
     skin: HashMap<(usize, u16, u16), Glyph>,
-    fallback: HashMap<(char, u16, u8), Glyph>,
+    fallback: HashMap<(char, u16, u8, u8), Glyph>,
     outline: HashMap<(u8, char, u16, u16), Glyph>,
     shelf: Shelf,
     full: bool,
@@ -441,6 +441,17 @@ impl Atlas {
     }
 
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
+        self.glyph_at(queue, character, size, face, 0)
+    }
+
+    pub fn glyph_at(
+        &mut self,
+        queue: &gpu::Queue,
+        character: char,
+        size: u16,
+        face: Font,
+        subpixel: u8,
+    ) -> Glyph {
         let preferred = Self::skin_face(face);
         let index = if face.is_desktop() {
             0
@@ -450,11 +461,12 @@ impl Atlas {
                 .map_or(0, |font| font.lookup_glyph_index(character))
         };
         if face.is_desktop() || index == 0 {
-            let key = (character, size, face as u8);
+            let subpixel = if face.is_desktop() { subpixel } else { 0 };
+            let key = (character, size, face as u8, subpixel);
             if let Some(glyph) = self.glyphs.fallback.get(&key) {
                 return *glyph;
             }
-            let (metrics, coverage) = self.fallback_mask(face, character, size);
+            let (metrics, coverage) = self.fallback_mask(face, character, size, subpixel);
             let glyph = self.upload_glyph(queue, metrics, coverage);
             if glyph.can_cache() {
                 self.glyphs.fallback.insert(key, glyph);
@@ -477,8 +489,13 @@ impl Atlas {
         glyph
     }
 
-    /// Returns the skin font's pair adjustment in device pixels.
+    /// Returns the font's pair adjustment in device pixels.
     pub fn kern(&self, left: char, right: char, size: u16, face: Font) -> f32 {
+        if face.is_desktop() {
+            return self
+                .desktop_fonts
+                .kern(self.locale, left, right, size, face == Font::Semibold);
+        }
         Self::skin_kern(&self.fonts, left, right, size, face)
     }
 
@@ -527,7 +544,7 @@ impl Atlas {
                 .map_or(0, |font| font.lookup_glyph_index(character))
         };
         let (metrics, coverage) = if face.is_desktop() || index == 0 {
-            self.fallback_mask(face, character, size)
+            self.fallback_mask(face, character, size, 0)
         } else {
             let (metrics, coverage) = self.fonts[preferred]
                 .as_ref()
@@ -551,10 +568,21 @@ impl Atlas {
         glyph
     }
 
-    fn fallback_mask(&self, face: Font, character: char, size: u16) -> (Metrics, Vec<u8>) {
+    fn fallback_mask(
+        &self,
+        face: Font,
+        character: char,
+        size: u16,
+        subpixel: u8,
+    ) -> (Metrics, Vec<u8>) {
         if face.is_desktop() {
-            self.desktop_fonts
-                .rasterize(self.locale, character, size, face == Font::Semibold)
+            self.desktop_fonts.rasterize(
+                self.locale,
+                character,
+                size,
+                face == Font::Semibold,
+                subpixel,
+            )
         } else {
             self.hud_fallback
                 .rasterize(character, size, face == Font::SkinSemibold)
@@ -791,7 +819,9 @@ mod tests {
         };
         assert!(first.can_cache());
         cache.skin.insert((0, 1, 20), first);
-        cache.fallback.insert(('a', 20, Font::Regular as u8), first);
+        cache
+            .fallback
+            .insert(('a', 20, Font::Regular as u8, 0), first);
         cache.outline.insert((0, 'a', 20, 10), first);
         let missed = Glyph {
             metrics,
@@ -1143,11 +1173,22 @@ mod spectrum_icon_tests {
     use super::*;
 
     #[test]
-    fn spectrum_fills_the_last_command_cell_and_keeps_five_distinct_bars() {
+    fn spectrum_and_toast_icons_fill_command_sheet_and_spectrum_keeps_five_bars() {
         let sheet = decode(COMMAND_SHEET).unwrap();
         let cell = Sprite::Spectrum as u32 - Sprite::Save as u32;
+        let last_cell = Sprite::ToastInfo as u32 - Sprite::Save as u32;
         assert_eq!(Sprite::Spectrum as u32, Sprite::Agent as u32 + 1);
-        assert_eq!(sheet.dimensions(), ((cell + 1) * 96, 96));
+        assert_eq!(sheet.dimensions(), ((last_cell + 1) * 96, 96));
+        for sprite in [
+            Sprite::ToastSuccess,
+            Sprite::ToastError,
+            Sprite::ToastWarning,
+            Sprite::ToastInfo,
+        ] {
+            let offset = (sprite as u32 - Sprite::Save as u32) * 96;
+            let tile = image::imageops::crop_imm(&sheet, offset, 0, 96, 96).to_image();
+            assert!(tile.pixels().any(|p| p[3] >= 128), "{sprite:?}");
+        }
         let icon = image::imageops::crop_imm(&sheet, cell * 96, 0, 96, 96).to_image();
         for size in COMMAND_SIZES {
             let small = image::imageops::resize(&icon, size, size, FilterType::Lanczos3);
