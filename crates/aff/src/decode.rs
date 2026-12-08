@@ -113,23 +113,29 @@ fn read_header<'source>(
             break;
         }
         let Some((key, value)) = header.split_once(':') else {
-            diagnostics.push(Diagnostic::warning(
-                DiagnosticKind::MalformedHeader,
-                position,
-                format!("{header} 元信息格式错误，此行会被忽略"),
-            ));
+            diagnostics.push(Diagnostic {
+                header: Some(header.to_owned()),
+                ..Diagnostic::warning(
+                    DiagnosticKind::MalformedHeader,
+                    position,
+                    format!("{header} 元信息格式错误，此行会被忽略"),
+                )
+            });
             continue;
         };
         if accepted_keys.contains(key) {
-            diagnostics.push(Diagnostic::warning(
-                DiagnosticKind::DuplicateHeader,
-                position,
-                if matches!(key, "AudioOffset" | "TimingPointDensityFactor") {
-                    format!("{key} 被重复设置为 {value}，此行会被忽略")
-                } else {
-                    format!("{key}被重复设置为{value}，此行会被忽略")
-                },
-            ));
+            diagnostics.push(Diagnostic {
+                header: Some(header.to_owned()),
+                ..Diagnostic::warning(
+                    DiagnosticKind::DuplicateHeader,
+                    position,
+                    if matches!(key, "AudioOffset" | "TimingPointDensityFactor") {
+                        format!("{key} 被重复设置为 {value}，此行会被忽略")
+                    } else {
+                        format!("{key}被重复设置为{value}，此行会被忽略")
+                    },
+                )
+            });
             continue;
         }
         let accepted = match key {
@@ -161,15 +167,18 @@ fn read_header<'source>(
         if accepted {
             accepted_keys.insert(key);
         } else {
-            diagnostics.push(Diagnostic::warning(
-                DiagnosticKind::InvalidHeaderValue,
-                position,
-                if key == "AudioOffset" {
-                    "AudioOffset 的值不是整数，此行会被忽略"
-                } else {
-                    "TimingPointDensityFactor 的值不是有限浮点数，此行会被忽略"
-                },
-            ));
+            diagnostics.push(Diagnostic {
+                header: Some(header.to_owned()),
+                ..Diagnostic::warning(
+                    DiagnosticKind::InvalidHeaderValue,
+                    position,
+                    if key == "AudioOffset" {
+                        "AudioOffset 的值不是整数，此行会被忽略"
+                    } else {
+                        "TimingPointDensityFactor 的值不是有限浮点数，此行会被忽略"
+                    },
+                )
+            });
         }
     }
     (text, line)

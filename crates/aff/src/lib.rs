@@ -60,6 +60,8 @@ pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub position: SourcePosition,
     pub message: String,
+    /// The offending metadata line, when the diagnostic describes an AFF header.
+    pub header: Option<String>,
 }
 
 impl Diagnostic {
@@ -69,6 +71,7 @@ impl Diagnostic {
             kind,
             position,
             message: message.into(),
+            header: None,
         }
     }
 
@@ -78,6 +81,7 @@ impl Diagnostic {
             kind,
             position,
             message: message.into(),
+            header: None,
         }
     }
 }
