@@ -1232,7 +1232,8 @@ impl ViewportWindow {
         };
         if self.chart.document.is_some() && layout.player == 0. && !player_mode && pointer.is_some()
         {
-            ui::cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
+            self.ui
+                .draw_cursor_information(&mut ui, &frame, &self.chart.editor, &layout);
         }
         let overlay_start = self.performance.as_mut().and_then(|monitor| {
             (!self.obs.is_recording() && !self.occluded)

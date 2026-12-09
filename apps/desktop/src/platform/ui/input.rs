@@ -49,6 +49,10 @@ fn clipboard_handle(slot: &mut Option<arboard::Clipboard>) -> Option<&mut arboar
 }
 
 impl TextInput {
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     fn new(field: TextField, text: String) -> Self {
         Self {
             field,
@@ -592,6 +596,13 @@ impl ViewportWindow {
             return self.ui_layout(Instant::now()).zip(self.pointer).is_none_or(
                 |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
             );
+        }
+        if self.ui.panel == Some(Panel::Settings)
+            && self.ui.settings_page == arco_presentation::ui::SettingsPage::RadialMenu
+            && self.scroll_radial_picker(steps)
+        {
+            self.window.request_redraw();
+            return true;
         }
         if matches!(self.ui.panel, Some(Panel::Timing | Panel::ExternalTools))
             && self.ui.dropdown.is_none()

@@ -1,16 +1,21 @@
 use arco_editor::{Availability, MenuCondition, MenuLayout, MenuNode};
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
-    Action, Align, Font, Frame, RadialAction as R, RadialField, Rect, SegmentedItem, TextField,
+    Action, Align, FluentColumn, Font, Frame, RadialAction as R, RadialField, Rect, SegmentedItem,
+    TextField,
 };
 
 use super::{
-    CONDITIONS, DIRECTIONS, ITEM_ROWS, PARAM_ROWS, PICKER_ROWS, Picker, RadialDraft,
-    ViewportWindow, child, entry_label, parameter_choices,
+    CONDITIONS, DIRECTIONS, PARAM_ROWS, PICKER_ROWS, Picker, PickerCategory, RadialDraft,
+    ViewportWindow, child, enum_parameters, page_title,
 };
 use crate::platform::ui::panels::wheel::Wheel;
 
-const ENTRY_LABELS: [Text; 3] = [Text::Normal, Text::CreationTools, Text::Busy];
+const SCENES: [Text; 3] = [
+    Text::NormalMenuScene,
+    Text::CreationMenuScene,
+    Text::OperationMenuScene,
+];
 
 impl ViewportWindow {
     pub(in crate::platform::ui) fn radial_settings(&self, frame: &mut Frame, body: Rect) {
@@ -21,686 +26,643 @@ impl ViewportWindow {
             return;
         }
 
-        // Top bar: entry-mode segmented control + all-pages button.
-        let top_h = 44.;
-        let entry_w = (body.width * 0.42).clamp(320., 440.);
+        let scene_width = body.width - 318.;
+        let scene_page = draft.parents.first().unwrap_or(&draft.page);
         frame.segmented_control(
-            Rect::new(body.x, body.y, entry_w, top_h),
-            &[0, 1, 2].map(|index| {
+            Rect::new(body.x, body.y, scene_width, 42.),
+            &std::array::from_fn::<_, 3, _>(|index| {
                 SegmentedItem::new(
                     Action::Radial(R::Entry(index as u8)),
-                    ENTRY_LABELS[index].get(locale),
-                    draft.profile.entries[index] == draft.page,
+                    SCENES[index].get(locale),
+                    &draft.profile.entries[index] == scene_page,
                 )
             }),
             20.,
         );
-        let pages_w = 138.;
-        if !draft.parents.is_empty() {
-            let trail_x = body.x + entry_w + 16.;
-            let trail_w = (body.right() - pages_w - 16. - trail_x).max(0.);
-            if trail_w > 40. {
-                frame.fitted_text(
-                    Rect::new(trail_x, body.y, trail_w, top_h),
-                    i18n::submenu(
-                        locale,
-                        super::page_title(&draft.page, &draft.page().title, locale),
-                    ),
-                    19.,
-                    frame.colors.secondary,
-                    Font::Regular,
-                );
-            }
-        }
         fitted_btn(
             frame,
-            Rect::new(body.right() - pages_w, body.y, pages_w, top_h),
+            Rect::new(body.right() - 308., body.y, 144., 42.),
             R::OpenPages,
             Text::AllPages.get(locale),
             true,
             false,
         );
+        fitted_btn(
+            frame,
+            Rect::new(body.right() - 154., body.y, 154., 42.),
+            R::NewPage,
+            Text::NewSubmenu.get(locale),
+            draft.can_add(),
+            false,
+        );
+        self.draw_page_path(
+            frame,
+            Rect::new(body.x, body.y + 52., body.width, 38.),
+            draft,
+        );
 
-        // Two-column Fluent 2 workbench cards.
-        let footer_h = 44.;
-        let work_top = body.y + top_h + 14.;
-        let work_h = (body.bottom() - footer_h - 14. - work_top).max(320.);
-        let col_gap = 16.;
-        let left_w = ((body.width - col_gap) * 0.53).floor();
-        let right_w = (body.width - col_gap - left_w).max(200.);
+        let work_top = body.y + 102.;
+        let footer_y = body.bottom() - 44.;
+        let work_h = footer_y - 12. - work_top;
+        let left_w = (body.width - 14.) * 0.49;
         let left_card = Rect::new(body.x, work_top, left_w, work_h);
-        let right_card = Rect::new(left_card.right() + col_gap, work_top, right_w, work_h);
-
+        let right_card = Rect::new(
+            left_card.right() + 14.,
+            work_top,
+            body.width - left_w - 14.,
+            work_h,
+        );
         frame.surface(left_card);
         frame.surface(right_card);
         self.draw_radial_preview(frame, left_card.inset(14.), draft);
-        self.draw_radial_editor(frame, right_card.inset(16.), draft);
+        self.draw_radial_inspector(frame, right_card.inset(14.), draft);
 
-        // Footer bar: secondary profile actions on the left, primary Apply on the right.
-        let footer_y = body.bottom() - footer_h;
-        let secondary_w = 132.;
-        let secondary_gap = 10.;
         for (index, (action, title)) in [
-            (R::Import, Text::ImportJson.get(locale)),
-            (R::Export, Text::ExportJson.get(locale)),
-            (R::Reset, Text::ResetToDefault.get(locale)),
+            (R::Import, Text::ImportJson),
+            (R::Export, Text::ExportJson),
+            (R::Reset, Text::ResetToDefault),
         ]
         .into_iter()
         .enumerate()
         {
             fitted_btn(
                 frame,
-                Rect::new(
-                    body.x + index as f32 * (secondary_w + secondary_gap),
-                    footer_y,
-                    secondary_w,
-                    footer_h,
-                ),
+                Rect::new(body.x + index as f32 * 126., footer_y, 118., 44.),
                 action,
-                title,
+                title.get(locale),
                 true,
                 false,
             );
         }
-        let dirty = draft.profile != *self.radial_menu.profile();
-        let apply_w = 168.;
-        fitted_btn(
+        let editing = self.ui.focus.as_ref().is_some_and(|input| {
+            matches!(input.field, TextField::Radial(field) if field != RadialField::Search)
+                && input.is_dirty()
+        });
+        let dirty = editing
+            || draft.profile != *self.radial_menu.profile()
+            || !draft.invalid_params.is_empty();
+        if dirty {
+            frame.fitted_text(
+                Rect::new(body.right() - 376., footer_y, 186., 44.),
+                Text::UnsavedChanges.get(locale),
+                18.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+        }
+        primary_button(
             frame,
-            Rect::new(body.right() - apply_w, footer_y, apply_w, footer_h),
+            Rect::new(body.right() - 182., footer_y, 182., 44.),
             R::Apply,
-            Text::ApplyChanges.get(locale),
-            dirty,
+            Text::SaveAndApply.get(locale),
             dirty,
         );
     }
 
+    fn draw_page_path(&self, frame: &mut Frame, row: Rect, draft: &RadialDraft) {
+        let locale = frame.font_locale;
+        let is_scene = draft.profile.entries.contains(&draft.page);
+        let delete_width = if is_scene { 0. } else { 130. };
+        let trail_width = if draft.parents.is_empty() {
+            90.
+        } else {
+            row.width * 0.55
+        };
+        if draft.parents.is_empty() {
+            frame.text(
+                Rect::new(row.x, row.y, trail_width, row.height),
+                Text::ThisPage.get(locale),
+                19.,
+                frame.colors.secondary,
+                Align::Left,
+            );
+        } else {
+            let pitch = (trail_width / draft.parents.len() as f32).min(160.);
+            for (level, id) in draft.parents.iter().enumerate() {
+                let title = draft
+                    .profile
+                    .entries
+                    .iter()
+                    .position(|entry| entry == id)
+                    .map_or_else(
+                        || page_title(id, &draft.profile.pages[id].title, locale),
+                        |scene| SCENES[scene].get(locale),
+                    );
+                let rect = Rect::new(row.x + pitch * level as f32, row.y, pitch - 4., row.height);
+                if let Ok(level) = u8::try_from(level) {
+                    fitted_btn(
+                        frame,
+                        rect,
+                        R::Breadcrumb(level),
+                        &format!("{title} ›"),
+                        true,
+                        false,
+                    );
+                }
+            }
+        }
+        let title_x = row.x
+            + if draft.parents.is_empty() {
+                trail_width
+            } else {
+                trail_width.min(draft.parents.len() as f32 * 160.)
+            };
+        self.radial_input(
+            frame,
+            Rect::new(
+                title_x,
+                row.y,
+                row.right() - title_x - delete_width,
+                row.height,
+            ),
+            RadialField::Title,
+        );
+        if !is_scene {
+            fitted_btn(
+                frame,
+                Rect::new(
+                    row.right() - delete_width + 8.,
+                    row.y,
+                    delete_width - 8.,
+                    row.height,
+                ),
+                R::RemovePage,
+                Text::DeletePage.get(locale),
+                draft.can_remove_page(),
+                false,
+            );
+        }
+    }
+
     fn draw_radial_preview(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
         let locale = frame.font_locale;
-        // Two spacious rows for preview mode & editor context so labels never truncate even at 800x450.
+        let fixed = draft.page().layout == MenuLayout::Fixed;
+        let fits_fixed = draft.page().entries.len() <= 8;
         frame.segmented_control(
-            Rect::new(area.x, area.y, area.width, 34.),
+            Rect::new(area.x, area.y, area.width - 126., 36.),
             &[
                 SegmentedItem::new(
-                    Action::Radial(R::PreviewActual(false)),
-                    Text::EditLayout.get(locale),
-                    !draft.preview_actual,
-                ),
+                    Action::Radial(R::Layout(true)),
+                    Text::FixedEightDirections.get(locale),
+                    fixed,
+                )
+                .enabled(fits_fixed),
                 SegmentedItem::new(
-                    Action::Radial(R::PreviewActual(true)),
-                    Text::LivePreview.get(locale),
-                    draft.preview_actual,
+                    Action::Radial(R::Layout(false)),
+                    Text::EvenSpacing.get(locale),
+                    !fixed,
                 ),
             ],
             19.,
         );
-        frame.segmented_control(
-            Rect::new(area.x, area.y + 39., area.width, 32.),
-            &[
-                SegmentedItem::new(
-                    Action::Radial(R::PreviewState(0)),
-                    Text::NoSelection.get(locale),
-                    draft.preview_state == 0,
-                ),
-                SegmentedItem::new(
-                    Action::Radial(R::PreviewState(1)),
-                    Text::WithSelection.get(locale),
-                    draft.preview_state == 1,
-                ),
-                SegmentedItem::new(
-                    Action::Radial(R::PreviewState(2)),
-                    Text::Busy.get(locale),
-                    draft.preview_state == 2,
-                ),
-            ],
-            18.,
-        );
-
-        let bottom_reserve = if draft.preview_actual { 52. } else { 88. };
-        let caption_h = 24.;
-        let canvas_top = area.y + 75.;
-        let canvas_h = (area.bottom() - bottom_reserve - caption_h - 4. - canvas_top).max(160.);
-        let canvas = Rect::new(area.x, canvas_top, area.width, canvas_h);
-
-        let items = self.radial_preview(draft);
-        let wheel = Wheel::for_preview(&items, canvas);
-        let hovered = self
-            .pointer
-            .zip(self.ui_layout(std::time::Instant::now()))
-            .and_then(|(pointer, layout)| wheel.item_at(layout.logical_point(pointer)));
-        let selected = (!draft.preview_actual).then(|| draft.item()).flatten();
-        let selection =
-            selected.and_then(|entry| items.iter().position(|item| entry.id == item.item.id));
-        wheel.draw(frame, &items, selection, hovered, 255, |index| {
-            Action::Radial(R::Preview(index as u8))
-        });
-        let active = hovered.or(selection).map(|index| &items[index]);
-        let title = active.map_or(
-            if items.is_empty() {
-                Text::NoVisibleItems.get(locale)
-            } else {
-                Text::RadialPreview.get(locale)
-            },
-            |item| item.item.label.as_str(),
-        );
-        wheel.hub_text(
+        fitted_btn(
             frame,
-            title,
-            if draft.preview_actual {
-                Text::LivePreview.get(locale)
-            } else {
-                Text::ClickASectorToSelectIt.get(locale)
-            },
-            255,
+            Rect::new(area.right() - 118., area.y, 118., 36.),
+            R::PreviewActual(!draft.preview_actual),
+            Text::TryMenu.get(locale),
+            true,
+            draft.preview_actual,
         );
 
-        let caption = active
-            .map(|item| match &item.availability {
-                Availability::Disabled(reason) => i18n::builtin(reason, locale),
-                _ => item.item.label.as_str(),
-            })
-            .or((!draft.preview_actual).then_some(Text::UnavailableSectorsHint.get(locale)));
-        if let Some(caption) = caption {
+        let mut canvas_top = area.y + 42.;
+        if draft.preview_actual {
+            frame.segmented_control(
+                Rect::new(area.x, canvas_top, area.width, 33.),
+                &std::array::from_fn::<_, 3, _>(|index| {
+                    let text = [Text::NoSelection, Text::WithSelection, Text::Busy][index];
+                    SegmentedItem::new(
+                        Action::Radial(R::PreviewState(index as u8)),
+                        text.get(locale),
+                        draft.preview_state == index,
+                    )
+                }),
+                18.,
+            );
+            canvas_top += 39.;
+        } else if !fits_fixed {
             frame.fitted_text(
-                Rect::new(area.x, canvas.bottom() + 2., area.width, caption_h),
+                Rect::new(area.x, canvas_top, area.width, 24.),
+                Text::UseAutoLayoutForMoreThan8.get(locale),
+                17.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+            canvas_top += 25.;
+        }
+
+        let controls_y = area.bottom() - 36.;
+        let canvas = Rect::new(
+            area.x,
+            canvas_top,
+            area.width,
+            controls_y - 30. - canvas_top,
+        );
+        let items = self.radial_preview(draft);
+        let wheel = if draft.preview_actual {
+            Wheel::for_preview(&items, canvas)
+        } else {
+            Wheel::for_editor(&items, canvas, fixed)
+        };
+        let hovered = frame.pointer().and_then(|point| wheel.item_at(point));
+        let empty_slot = frame
+            .pointer()
+            .and_then(|point| wheel.add_direction_at(point));
+        let selected = (!draft.preview_actual && draft.item().is_some()).then_some(draft.selected);
+        wheel.draw(frame, &items, selected, hovered, 255, |index| {
+            Action::Radial(if draft.preview_actual {
+                R::Preview(index as u8)
+            } else {
+                R::Item(index as u8)
+            })
+        });
+        wheel.draw_add_targets(frame, empty_slot);
+
+        let item = hovered.and_then(|index| items.get(index));
+        let entry = (!draft.preview_actual)
+            .then(|| hovered.and_then(|index| draft.page().entries.get(index)))
+            .flatten();
+        let descriptor = entry.and_then(|entry| self.radial_descriptor(entry));
+        let description = descriptor.as_ref().map_or("", |command| {
+            command.display_label(&command.description, locale)
+        });
+        let can_append = !draft.preview_actual && !fixed && draft.can_add();
+        if can_append {
+            wheel.hub_action(frame, Action::Radial(R::AddCommand));
+        } else if draft.preview_actual && !draft.preview_path.is_empty() {
+            wheel.hub_action(frame, Action::Radial(R::PreviewBack));
+        }
+        let (title, detail, caption) = if empty_slot.is_some() {
+            ("+", Text::AddToDirection.get(locale), "")
+        } else if let Some(item) = item {
+            let detail = if entry.and_then(child).is_some() {
+                Text::SelectOrOpenChild.get(locale)
+            } else {
+                description
+            };
+            let caption = if draft.preview_actual {
+                match &item.availability {
+                    Availability::Disabled(reason) => i18n::builtin(reason, locale),
+                    _ => "",
+                }
+            } else {
+                ""
+            };
+            (item.item.label.as_str(), detail, caption)
+        } else if can_append {
+            (
+                "+",
+                Text::AddWheelAction.get(locale).trim_start_matches("+ "),
+                "",
+            )
+        } else if draft.preview_actual && items.is_empty() {
+            (Text::NoVisibleItems.get(locale), "", "")
+        } else {
+            ("", "", "")
+        };
+        wheel.hub_text(frame, title, detail, 255);
+        if !caption.is_empty() {
+            frame.fitted_text(
+                Rect::new(area.x, canvas.bottom(), area.width, 27.),
                 caption,
                 18.,
                 frame.colors.secondary,
                 Font::Regular,
             );
         }
-
-        let controls_top = area.bottom() - bottom_reserve;
-        frame.fill(
-            Rect::new(area.x, controls_top, area.width, 1.),
-            frame.colors.stroke,
-        );
+        let controls = Rect::new(area.x, controls_y, area.width, 36.);
         if draft.preview_actual {
-            if !draft.preview_path.is_empty() {
-                wheel.hub_action(frame, Action::Radial(R::PreviewBack));
-            }
             fitted_btn(
                 frame,
-                Rect::new(area.x, controls_top + 14., area.width, 40.),
+                controls,
                 R::PreviewBack,
                 Text::BackOneLevel.get(locale),
                 !draft.preview_path.is_empty(),
                 false,
             );
-        } else {
-            self.draw_directions(
-                frame,
-                Rect::new(area.x, controls_top + 10., area.width, bottom_reserve - 10.),
-                draft,
-            );
-        }
-    }
-
-    fn draw_directions(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
-        let locale = frame.font_locale;
-        let fits = draft.page().entries.len() <= 8;
-        let fixed = draft.page().layout == MenuLayout::Fixed;
-        let enabled = fits && draft.item().is_some();
-        let current = draft
-            .item()
-            .and_then(|item| item.direction)
-            .filter(|_| fixed);
-
-        // Row 1: layout mode toggle + concise contextual hint.
-        let toggle_w = 184.;
-        fitted_btn(
-            frame,
-            Rect::new(area.x, area.y, toggle_w, 34.),
-            R::Layout,
-            if fixed {
-                Text::FixedDirections.get(locale)
-            } else {
-                Text::AutoLayout.get(locale)
-            },
-            fixed || fits,
-            fixed,
-        );
-        let hint = if !fits {
-            Text::UseAutoLayoutForMoreThan8.get(locale)
-        } else if enabled {
-            Text::ClickADirectionToAssignOrSwap.get(locale)
-        } else {
-            Text::AddAnItemToAssignADirection.get(locale)
-        };
-        let hint_x = area.x + toggle_w + 10.;
-        frame.fitted_text(
-            Rect::new(hint_x, area.y, (area.right() - hint_x).max(0.), 34.),
-            hint,
-            17.,
-            frame.colors.secondary,
-            Font::Regular,
-        );
-
-        // Row 2: single compact row of 8 directional buttons leaving maximum space for the wheel.
-        let row_y = area.y + 40.;
-        let gap_x = 5.;
-        let cell_w = (area.width - gap_x * 7.) / 8.;
-        let cell_h = (area.height - 40.).clamp(30., 36.);
-        let order: [u8; 8] = [7, 0, 1, 2, 3, 4, 5, 6];
-        for (index, slot) in order.into_iter().enumerate() {
-            let rect = Rect::new(
-                area.x + index as f32 * (cell_w + gap_x),
-                row_y,
-                cell_w,
-                cell_h,
-            );
-            let label = i18n::builtin(DIRECTIONS[usize::from(slot)], locale);
-            let occupied = fixed
-                && draft
-                    .page()
-                    .entries
-                    .iter()
-                    .any(|entry| entry.direction == Some(slot));
-            let text = if occupied && current != Some(slot) {
-                format!("{label}•")
-            } else {
-                label.to_owned()
-            };
+        } else if can_append {
             fitted_btn(
                 frame,
-                rect,
-                R::Direction(slot),
-                &text,
-                enabled,
-                current == Some(slot),
+                controls,
+                R::AddCommand,
+                Text::AddWheelAction.get(locale),
+                true,
+                false,
             );
         }
     }
 
-    fn draw_radial_editor(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+    fn draw_radial_inspector(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
         let locale = frame.font_locale;
-        // Section 1: Current page header & 2-column item grid.
-        let label_w = 64.;
-        let nav_btn_w = 96.;
-        let gap = 8.;
-        let title_w = (area.width - label_w - nav_btn_w * 2. - gap * 3.).max(100.);
+        let Some(item) = draft.item() else {
+            frame.fitted_text(
+                Rect::new(area.x, area.y + 24., area.width, 36.),
+                Text::NoItemsYetAddOneBelow.get(locale),
+                19.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+            return;
+        };
+        let mut column = FluentColumn::new(area, 6.);
+        let page = draft.page();
+        let fixed = page.layout == MenuLayout::Fixed;
+        let position = item.direction.filter(|_| fixed).map_or_else(
+            || i18n::radial_item_index(locale, draft.selected + 1),
+            |slot| i18n::builtin(DIRECTIONS[usize::from(slot)], locale).into(),
+        );
+        let row = column.next(34.);
+        let mut right = row.right();
+        for (action, label, width, enabled, visible) in [
+            (R::Remove, Text::Delete, 70., draft.can_remove_item(), true),
+            (
+                R::Move(1),
+                Text::MoveDown,
+                78.,
+                draft.selected + 1 < page.entries.len(),
+                !fixed,
+            ),
+            (R::Move(-1), Text::MoveUp, 78., draft.selected > 0, !fixed),
+            (
+                R::AddCommand,
+                Text::AddWheelAction,
+                110.,
+                true,
+                !fixed && draft.can_add(),
+            ),
+        ] {
+            if visible {
+                fitted_btn(
+                    frame,
+                    Rect::new(right - width, row.y, width, row.height),
+                    action,
+                    label.get(locale),
+                    enabled,
+                    false,
+                );
+                right -= width + 5.;
+            }
+        }
         frame.fitted_text(
-            Rect::new(area.x, area.y, label_w, 38.),
-            Text::ThisPage.get(locale),
-            19.,
+            Rect::new(row.x, row.y, right - row.x, row.height),
+            &position,
+            20.,
+            frame.colors.text,
+            Font::Semibold,
+        );
+        if page.entries.len() > 8 {
+            let nav = column.next(30.);
+            fitted_btn(
+                frame,
+                cell(nav, 0, 2),
+                R::SelectAdjacent(-1),
+                Text::PreviousSector.get(locale),
+                draft.selected > 0,
+                false,
+            );
+            fitted_btn(
+                frame,
+                cell(nav, 1, 2),
+                R::SelectAdjacent(1),
+                Text::NextSector.get(locale),
+                draft.selected + 1 < page.entries.len(),
+                false,
+            );
+        }
+
+        let row = column.next(36.);
+        frame.fitted_text(
+            Rect::new(row.x, row.y, 104., row.height),
+            Text::DisplayName.get(locale),
+            18.,
             frame.colors.secondary,
             Font::Regular,
         );
         self.radial_input(
             frame,
-            Rect::new(area.x + label_w + gap, area.y, title_w, 38.),
-            RadialField::Title,
-        );
-        let back_x = area.x + label_w + gap + title_w + gap;
-        fitted_btn(
-            frame,
-            Rect::new(back_x, area.y, nav_btn_w, 38.),
-            R::Back,
-            Text::Parent.get(locale),
-            !draft.parents.is_empty(),
-            false,
-        );
-        fitted_btn(
-            frame,
-            Rect::new(back_x + nav_btn_w + gap, area.y, nav_btn_w, 38.),
-            R::RemovePage,
-            Text::DeletePage.get(locale),
-            draft.can_remove_page(),
-            false,
+            Rect::new(row.x + 112., row.y, row.width - 112., row.height),
+            RadialField::Label,
         );
 
-        let page = draft.page();
-        let start = draft.item_page * ITEM_ROWS;
-        let list_y = area.y + 48.;
-        let item_gap_x = 8.;
-        let item_gap_y = 6.;
-        let item_w = (area.width - item_gap_x) * 0.5;
-        let item_h = 36.;
-        let rows_shown = ITEM_ROWS.div_ceil(2);
-        for (offset, entry) in page
-            .entries
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(ITEM_ROWS)
-            .enumerate()
-        {
-            let (slot, (index, entry)) = (offset, entry);
-            let col = (slot % 2) as f32;
-            let row = (slot / 2) as f32;
-            let rect = Rect::new(
-                area.x + col * (item_w + item_gap_x),
-                list_y + row * (item_h + item_gap_y),
-                item_w,
-                item_h,
-            );
-            let display = super::menu_label(&entry.id, entry_label(entry), locale);
-            let label = if child(entry).is_some() {
-                format!("{display} ›")
-            } else {
-                display.to_owned()
-            };
-            frame.fitted_button(
-                rect,
-                Action::Radial(R::Item(index as u8)),
-                &label,
-                19.,
-                true,
-                draft.selected == index,
-            );
-        }
-        if page.entries.is_empty() {
-            frame.text(
-                Rect::new(area.x, list_y + 20., area.width, 40.),
-                Text::NoItemsYetAddOneBelow.get(locale),
-                19.,
-                frame.colors.secondary,
-                Align::Center,
-            );
-        }
-
-        let mut cursor_y = list_y + rows_shown as f32 * (item_h + item_gap_y) + 2.;
-        if page.entries.len() > ITEM_ROWS {
-            let page_btn_w = 104.;
-            fitted_btn(
+        let descriptor = self.radial_descriptor(item);
+        let binding = column.next(54.);
+        frame.card(binding, frame.colors.surface, frame.colors.stroke);
+        let binding = binding.inset(5.);
+        if child(item).is_some() {
+            primary_button(
                 frame,
-                Rect::new(area.x, cursor_y, page_btn_w, 32.),
-                R::ItemPage(-1),
-                Text::Previous.get(locale),
-                draft.item_page > 0,
-                false,
+                binding,
+                R::OpenChild,
+                Text::OpenChildMenu.get(locale),
+                true,
             );
-            let total_pages = page.entries.len().div_ceil(ITEM_ROWS);
+        } else if matches!(item.node, MenuNode::ExtensionSlot { .. }) {
+            frame.fitted_text(
+                binding,
+                Text::ExtensionSlotDetail.get(locale),
+                18.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+        } else {
+            let title = descriptor.as_ref().map_or(
+                if item.script.is_some() {
+                    Text::ScriptUnavailable.get(locale)
+                } else {
+                    Text::NoCommandAssigned.get(locale)
+                },
+                |command| command.display_label(&command.label, locale),
+            );
+            let detail = descriptor.as_ref().map_or("", |command| {
+                command.display_label(&command.description, locale)
+            });
+            let text_width = binding.width - 148.;
+            frame.fitted_text(
+                Rect::new(binding.x, binding.y, text_width, 22.),
+                title,
+                19.,
+                frame.colors.text,
+                Font::Semibold,
+            );
+            frame.fitted_text(
+                Rect::new(binding.x, binding.y + 22., text_width, 22.),
+                detail,
+                16.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+            primary_button(
+                frame,
+                Rect::new(binding.right() - 138., binding.y, 138., binding.height),
+                R::ChangeCommand,
+                Text::ChangeWheelAction.get(locale),
+                draft.can_remove_item(),
+            );
+        }
+
+        if let Some(command) = &descriptor {
+            let offset = draft.param_page * PARAM_ROWS;
+            for (index, spec) in command
+                .params
+                .iter()
+                .enumerate()
+                .skip(offset)
+                .take(PARAM_ROWS)
+            {
+                let row = column.next(34.);
+                frame.fitted_text(
+                    Rect::new(row.x, row.y, 96., row.height),
+                    command.display_label(&spec.label, locale),
+                    17.,
+                    frame.colors.secondary,
+                    Font::Regular,
+                );
+                let options = Rect::new(row.x + 101., row.y, row.width - 101., row.height);
+                let field = RadialField::Param(index as u8);
+                let choices = enum_parameters(command, spec);
+                if choices.is_empty() {
+                    self.radial_input(frame, options, field);
+                } else {
+                    let selected = self.radial_field(field);
+                    let segments: Vec<_> = choices
+                        .iter()
+                        .enumerate()
+                        .map(|(choice, &value)| {
+                            SegmentedItem::new(
+                                Action::Radial(R::ParamChoice(index as u8, choice as u8)),
+                                parameter_label(command.key(), value, locale),
+                                selected == value,
+                            )
+                        })
+                        .collect();
+                    frame.segmented_control(options, &segments, 17.);
+                }
+            }
+            if command.params.len() > PARAM_ROWS {
+                let nav = column.next(29.);
+                fitted_btn(
+                    frame,
+                    cell(nav, 0, 2),
+                    R::ParamPage(-1),
+                    Text::PreviousParameters.get(locale),
+                    draft.param_page > 0,
+                    false,
+                );
+                fitted_btn(
+                    frame,
+                    cell(nav, 1, 2),
+                    R::ParamPage(1),
+                    Text::NextParameters.get(locale),
+                    offset + PARAM_ROWS < command.params.len(),
+                    false,
+                );
+            }
+        }
+
+        if page.entries.len() <= 8 {
+            draw_compass(frame, column.next(94.), draft);
+        }
+        let arrow = if draft.advanced_open { "▾" } else { "▸" };
+        fitted_btn(
+            frame,
+            column.next(31.),
+            R::ToggleAdvanced,
+            &format!("{arrow} {}", Text::AdvancedOptions.get(locale)),
+            true,
+            draft.advanced_open,
+        );
+        if draft.advanced_open {
+            self.draw_advanced_options(frame, &mut column, draft);
+        }
+    }
+
+    fn draw_advanced_options(
+        &self,
+        frame: &mut Frame,
+        column: &mut FluentColumn,
+        draft: &RadialDraft,
+    ) {
+        let locale = frame.font_locale;
+        if let Some(MenuNode::Item {
+            command,
+            submenu,
+            when,
+            ..
+        }) = draft.item().map(|item| &item.node)
+        {
+            let mut visibility = Text::Visibility.get(locale).to_owned();
+            if !matches!(when, MenuCondition::CommandAvailable(_))
+                && !CONDITIONS.iter().any(|(_, condition)| condition == when)
+            {
+                visibility.push_str(" · ");
+                visibility.push_str(Text::CustomRule.get(locale));
+            }
             frame.text(
-                Rect::new(
-                    area.x + page_btn_w,
-                    cursor_y,
-                    area.width - page_btn_w * 2.,
-                    32.,
-                ),
-                i18n::page_of(locale, draft.item_page + 1, total_pages),
+                column.next(18.),
+                visibility,
                 17.,
                 frame.colors.secondary,
-                Align::Center,
+                Align::Left,
             );
-            fitted_btn(
-                frame,
-                Rect::new(area.right() - page_btn_w, cursor_y, page_btn_w, 32.),
-                R::ItemPage(1),
-                Text::Next.get(locale),
-                start + ITEM_ROWS < page.entries.len(),
-                false,
+            let mut conditions = vec![
+                SegmentedItem::new(
+                    Action::Radial(R::Condition(0)),
+                    Text::WhenAvailable.get(locale),
+                    matches!(when, MenuCondition::CommandAvailable(_)),
+                )
+                .enabled(command.is_some() && draft.can_remove_item()),
+            ];
+            conditions.extend(
+                CONDITIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (label, condition))| {
+                        SegmentedItem::new(
+                            Action::Radial(R::Condition(index as u8 + 1)),
+                            label.get(locale),
+                            condition == when,
+                        )
+                        .enabled(draft.can_remove_item())
+                    }),
             );
-            cursor_y += 40.;
+            for choices in conditions.chunks(3) {
+                frame.segmented_control(column.next(28.), choices, 16.);
+            }
+            if submenu.is_some() {
+                let row = column.next(30.);
+                fitted_btn(
+                    frame,
+                    cell(row, 0, 2),
+                    R::EnterCommand,
+                    Text::SetEntryAction.get(locale),
+                    true,
+                    false,
+                );
+                fitted_btn(
+                    frame,
+                    cell(row, 1, 2),
+                    R::ClearEnter,
+                    Text::ClearEntryAction.get(locale),
+                    command.is_some(),
+                    false,
+                );
+            }
         }
-
-        let ready = draft.can_add();
-        let add_gap = 8.;
-        let add_w = (area.width - add_gap * 3.) / 4.;
-        for (index, (action, title)) in [
-            (R::AddCommand, Text::AddCommand.get(locale)),
-            (R::NewPage, Text::NewSubmenu.get(locale)),
-            (R::Link, Text::LinkSubmenu.get(locale)),
-            (R::AddSlot, Text::AddSlot.get(locale)),
+        let row = column.next(32.);
+        for (index, (action, title, enabled)) in [
+            (R::MoveToPage, Text::MoveToPage, draft.can_remove_item()),
+            (R::NewPage, Text::NewSubmenu, draft.can_add()),
+            (R::Link, Text::LinkSubmenu, draft.can_add()),
+            (R::AddSlot, Text::AddSlot, draft.can_add()),
         ]
         .into_iter()
         .enumerate()
         {
             fitted_btn(
                 frame,
-                Rect::new(
-                    area.x + index as f32 * (add_w + add_gap),
-                    cursor_y,
-                    add_w,
-                    36.,
-                ),
+                cell(row, index, 4),
                 action,
-                title,
-                ready,
-                false,
-            );
-        }
-
-        // Divider between item list and selected item inspector.
-        let divider_y = cursor_y + 46.;
-        frame.fill(
-            Rect::new(area.x, divider_y, area.width, 1.),
-            frame.colors.stroke,
-        );
-        let detail = Rect::new(
-            area.x,
-            divider_y + 12.,
-            area.width,
-            (area.bottom() - divider_y - 12.).max(0.),
-        );
-        self.draw_radial_item(frame, detail, draft);
-    }
-
-    fn draw_radial_item(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
-        let locale = frame.font_locale;
-        let Some(item) = draft.item() else {
-            frame.text(
-                Rect::new(area.x, area.y + 36., area.width, 40.),
-                Text::SelectASectorOrListItemTo.get(locale),
-                19.,
-                frame.colors.secondary,
-                Align::Center,
-            );
-            return;
-        };
-
-        // Row 1: Item label + Move Up / Move Down.
-        let label_w = 64.;
-        let move_w = 78.;
-        let gap = 8.;
-        let input_w = (area.width - label_w - move_w * 2. - gap * 3.).max(100.);
-        frame.fitted_text(
-            Rect::new(area.x, area.y, label_w, 38.),
-            Text::Name.get(locale),
-            19.,
-            frame.colors.secondary,
-            Font::Regular,
-        );
-        self.radial_input(
-            frame,
-            Rect::new(area.x + label_w + gap, area.y, input_w, 38.),
-            RadialField::Label,
-        );
-        let move_x = area.x + label_w + gap + input_w + gap;
-        fitted_btn(
-            frame,
-            Rect::new(move_x, area.y, move_w, 38.),
-            R::Move(-1),
-            Text::MoveUp.get(locale),
-            draft.selected > 0,
-            false,
-        );
-        fitted_btn(
-            frame,
-            Rect::new(move_x + move_w + gap, area.y, move_w, 38.),
-            R::Move(1),
-            Text::MoveDown.get(locale),
-            draft.selected + 1 < draft.page().entries.len(),
-            false,
-        );
-
-        let row2_y = area.y + 46.;
-        let half_w = (area.width - gap) * 0.5;
-        let MenuNode::Item {
-            command,
-            submenu,
-            when,
-            ..
-        } = &item.node
-        else {
-            fitted_btn(
-                frame,
-                Rect::new(area.x, row2_y, half_w, 38.),
-                R::MoveToPage,
-                Text::MoveToPage.get(locale),
-                draft.can_remove_item(),
-                false,
-            );
-            fitted_btn(
-                frame,
-                Rect::new(area.x + half_w + gap, row2_y, half_w, 38.),
-                R::Remove,
-                Text::RemoveItem.get(locale),
-                draft.can_remove_item(),
-                false,
-            );
-            return;
-        };
-
-        // Row 2: Visibility condition + Move to page + Delete.
-        let condition = CONDITIONS.iter().find(|(_, option)| option == when).map_or(
-            if matches!(when, MenuCondition::CommandAvailable(_)) {
-                Text::Available.get(locale)
-            } else {
-                Text::CustomRule.get(locale)
-            },
-            |(label, _)| i18n::builtin(label, locale),
-        );
-        let condition_text = i18n::show(locale, condition);
-        let move_page_w = 118.;
-        let delete_w = 96.;
-        let cond_w = (area.width - move_page_w - delete_w - gap * 2.).max(140.);
-        fitted_btn(
-            frame,
-            Rect::new(area.x, row2_y, cond_w, 38.),
-            R::Condition,
-            &condition_text,
-            draft.can_remove_item(),
-            false,
-        );
-        fitted_btn(
-            frame,
-            Rect::new(area.x + cond_w + gap, row2_y, move_page_w, 38.),
-            R::MoveToPage,
-            Text::MoveToPage.get(locale),
-            draft.can_remove_item(),
-            false,
-        );
-        fitted_btn(
-            frame,
-            Rect::new(area.right() - delete_w, row2_y, delete_w, 38.),
-            R::Remove,
-            Text::Delete.get(locale),
-            draft.can_remove_item(),
-            false,
-        );
-
-        // Row 3: Submenu controls or bound command summary + Change Command.
-        let row3_y = row2_y + 46.;
-        let descriptor = self.radial_descriptor(item);
-        if submenu.is_some() {
-            fitted_btn(
-                frame,
-                Rect::new(area.x, row3_y, half_w, 38.),
-                R::OpenChild,
-                Text::EditSubmenu.get(locale),
-                true,
-                false,
-            );
-            let (action, title) = if command.is_some() {
-                (R::ClearEnter, Text::ClearEntryAction.get(locale))
-            } else {
-                (R::EnterCommand, Text::SetEntryAction.get(locale))
-            };
-            fitted_btn(
-                frame,
-                Rect::new(area.x + half_w + gap, row3_y, half_w, 38.),
-                action,
-                title,
-                true,
-                false,
-            );
-        } else {
-            let change_w = 136.;
-            let summary_w = (area.width - change_w - gap).max(120.);
-            let summary = descriptor
-                .as_ref()
-                .map(|cmd| i18n::action(locale, cmd.display_label(&cmd.label, locale)))
-                .unwrap_or_else(|| {
-                    if item.script.is_some() {
-                        Text::ScriptUnavailable.get(locale).into()
-                    } else {
-                        Text::NoCommandAssigned.get(locale).into()
-                    }
-                });
-            frame.fitted_text(
-                Rect::new(area.x, row3_y, summary_w, 38.),
-                summary,
-                18.,
-                frame.colors.secondary,
-                Font::Regular,
-            );
-            fitted_btn(
-                frame,
-                Rect::new(area.right() - change_w, row3_y, change_w, 38.),
-                R::ChangeCommand,
-                Text::ChangeCommand.get(locale),
-                draft.can_remove_item(),
-                false,
-            );
-        }
-
-        // Row 4+: Command parameters (if any).
-        let Some(descriptor) = descriptor else {
-            return;
-        };
-        if descriptor.params.is_empty() {
-            return;
-        }
-        let command = &descriptor.detail;
-        let offset = draft.param_page * PARAM_ROWS;
-        let params_y = row3_y + 48.;
-        for (index, spec) in descriptor
-            .params
-            .iter()
-            .enumerate()
-            .skip(offset)
-            .take(PARAM_ROWS)
-        {
-            let row = params_y + (index - offset) as f32 * 60.;
-            let choices = parameter_choices(command, &spec.name);
-            let label = if choices.is_empty() {
-                descriptor.display_label(&spec.label, locale).to_owned()
-            } else {
-                format!(
-                    "{} · {}",
-                    descriptor.display_label(&spec.label, locale),
-                    choices.join("/")
-                )
-            };
-            frame.fitted_text(
-                Rect::new(area.x, row, area.width, 22.),
-                label,
-                16.,
-                frame.colors.secondary,
-                Font::Regular,
-            );
-            self.radial_input(
-                frame,
-                Rect::new(area.x, row + 24., area.width, 32.),
-                RadialField::Param(index as u8),
-            );
-        }
-        if descriptor.params.len() > PARAM_ROWS {
-            let nav_y = (area.bottom() - 34.).max(params_y + PARAM_ROWS as f32 * 60.);
-            fitted_btn(
-                frame,
-                Rect::new(area.x, nav_y, half_w, 34.),
-                R::ParamPage(-1),
-                Text::PreviousParameters.get(locale),
-                draft.param_page > 0,
-                false,
-            );
-            fitted_btn(
-                frame,
-                Rect::new(area.x + half_w + gap, nav_y, half_w, 34.),
-                R::ParamPage(1),
-                Text::NextParameters.get(locale),
-                offset + PARAM_ROWS < descriptor.params.len(),
+                title.get(locale),
+                enabled,
                 false,
             );
         }
@@ -714,92 +676,112 @@ impl ViewportWindow {
         picker: Picker,
     ) {
         let locale = frame.font_locale;
-        let back_w = 136.;
-        let gap = 12.;
         self.radial_input(
             frame,
-            Rect::new(body.x, body.y, (body.width - back_w - gap).max(160.), 44.),
+            Rect::new(body.x, body.y, body.width - 148., 42.),
             RadialField::Search,
         );
         fitted_btn(
             frame,
-            Rect::new(body.right() - back_w, body.y, back_w, 44.),
+            Rect::new(body.right() - 136., body.y, 136., 42.),
             R::ClosePicker,
             Text::Back.get(locale),
             true,
             false,
         );
 
-        let list_card = Rect::new(
-            body.x,
-            body.y + 56.,
-            body.width,
-            (body.height - 114.).max(200.),
-        );
-        frame.surface(list_card);
-        let inner = list_card.inset(14.);
-        let options = self.radial_choices(draft, picker);
-        let offset = draft.picker_page * PICKER_ROWS;
-        let row_pitch = (inner.height / PICKER_ROWS as f32).clamp(44., 58.);
-        let row_h = (row_pitch - 6.).max(38.);
-        for (index, option) in options.iter().enumerate().skip(offset).take(PICKER_ROWS) {
-            let (title, detail) = option.text(draft, locale);
-            let text = if detail.is_empty() {
-                title.to_owned()
-            } else {
-                format!("{title}  ·  {detail}")
-            };
-            let index_on_page = index - offset;
-            frame.fitted_button(
-                Rect::new(
-                    inner.x,
-                    inner.y + index_on_page as f32 * row_pitch,
-                    inner.width,
-                    row_h,
-                ),
-                Action::Radial(R::Pick(index as u16)),
-                &text,
-                21.,
-                true,
-                false,
-            );
-        }
-        if options.is_empty() {
-            frame.text(
-                Rect::new(inner.x, inner.y + 40., inner.width, 44.),
-                Text::NoMatches.get(locale),
-                21.,
-                frame.colors.secondary,
-                Align::Center,
-            );
+        let mut top = body.y + 53.;
+        if let Picker::Commands { replace, .. } = picker {
+            let segments: Vec<_> = PickerCategory::ALL
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(category, title))| {
+                    (!replace || category != PickerCategory::Submenus).then_some(
+                        SegmentedItem::new(
+                            Action::Radial(R::PickerCategory(index as u8)),
+                            title.get(locale),
+                            draft.picker_category == category,
+                        ),
+                    )
+                })
+                .collect();
+            frame.segmented_control(Rect::new(body.x, top, body.width, 36.), &segments, 19.);
+            top += 47.;
         }
 
         let footer_y = body.bottom() - 44.;
-        let page_btn_w = 160.;
-        fitted_btn(
-            frame,
-            Rect::new(body.x, footer_y, page_btn_w, 44.),
-            R::PickerPage(-1),
-            Text::Previous.get(locale),
-            draft.picker_page > 0,
-            false,
-        );
-        let total_pages = options.len().div_ceil(PICKER_ROWS).max(1);
+        let list = Rect::new(body.x, top, body.width, footer_y - top - 12.);
+        frame.surface(list);
+        let inner = list.inset(12.);
+        let row_pitch = inner.height / PICKER_ROWS as f32;
+        let options = self.radial_choices(draft, picker);
+        let offset = draft.picker_page * PICKER_ROWS;
+        for (index, option) in options.iter().enumerate().skip(offset).take(PICKER_ROWS) {
+            let (title, detail) = option.text(draft, locale);
+            let row = Rect::new(
+                inner.x,
+                inner.y + (index - offset) as f32 * row_pitch,
+                inner.width,
+                row_pitch - 5.,
+            );
+            frame.tool_button(row, Action::Radial(R::Pick(index as u16)), false, true);
+            let label = row.inset(10.);
+            let title_width = if detail.is_empty() {
+                label.width
+            } else {
+                label.width * 0.36
+            };
+            frame.fitted_text(
+                Rect::new(label.x, label.y, title_width, label.height),
+                title,
+                21.,
+                frame.colors.text,
+                Font::Semibold,
+            );
+            if !detail.is_empty() {
+                frame.fitted_text(
+                    Rect::new(
+                        label.x + title_width + 10.,
+                        label.y,
+                        label.width - title_width - 10.,
+                        label.height,
+                    ),
+                    detail,
+                    18.,
+                    frame.colors.secondary,
+                    Font::Regular,
+                );
+            }
+        }
+        if options.is_empty() {
+            frame.fitted_text(
+                inner,
+                Text::NoMatches.get(locale),
+                21.,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+        }
+
+        let total = options.len().div_ceil(PICKER_ROWS).max(1);
         frame.text(
-            Rect::new(
-                body.x + page_btn_w,
-                footer_y,
-                body.width - page_btn_w * 2.,
-                44.,
-            ),
-            i18n::page_of(locale, draft.picker_page + 1, total_pages),
+            Rect::new(body.x + 160., footer_y, body.width - 320., 44.),
+            i18n::page_of(locale, draft.picker_page + 1, total),
             19.,
             frame.colors.secondary,
             Align::Center,
         );
         fitted_btn(
             frame,
-            Rect::new(body.right() - page_btn_w, footer_y, page_btn_w, 44.),
+            Rect::new(body.x, footer_y, 160., 44.),
+            R::PickerPage(-1),
+            Text::Previous.get(locale),
+            draft.picker_page > 0,
+            false,
+        );
+        fitted_btn(
+            frame,
+            Rect::new(body.right() - 160., footer_y, 160., 44.),
             R::PickerPage(1),
             Text::Next.get(locale),
             offset + PICKER_ROWS < options.len(),
@@ -829,4 +811,134 @@ impl ViewportWindow {
 
 fn fitted_btn(frame: &mut Frame, rect: Rect, action: R, title: &str, enabled: bool, active: bool) {
     frame.fitted_button(rect, Action::Radial(action), title, 19., enabled, active);
+}
+
+fn primary_button(frame: &mut Frame, rect: Rect, action: R, title: &str, enabled: bool) {
+    frame.fitted_button(rect, Action::Radial(action), title, 20., enabled, true);
+}
+
+fn cell(row: Rect, index: usize, columns: usize) -> Rect {
+    let pitch = (row.width + 5.) / columns as f32;
+    Rect::new(row.x + pitch * index as f32, row.y, pitch - 5., row.height)
+}
+
+fn draw_compass(frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+    let locale = frame.font_locale;
+    let fixed = draft.page().layout == MenuLayout::Fixed;
+    let current = draft
+        .item()
+        .and_then(|item| item.direction)
+        .filter(|_| fixed);
+    let mut swap_hovered = false;
+    for (index, direction) in [
+        Some(7),
+        Some(0),
+        Some(1),
+        Some(6),
+        None,
+        Some(2),
+        Some(5),
+        Some(4),
+        Some(3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = Rect::new(area.x, area.y + (index / 3) as f32 * 32., area.width, 30.);
+        let rect = cell(row, index % 3, 3);
+        if let Some(slot) = direction {
+            let label = i18n::builtin(DIRECTIONS[usize::from(slot)], locale);
+            let occupied = fixed && current != Some(slot) && !draft.direction_is_free(slot);
+            let title = if occupied {
+                format!("{label}  •")
+            } else {
+                label.into()
+            };
+            swap_hovered |= occupied && frame.pointer().is_some_and(|point| rect.contains(point));
+            fitted_btn(
+                frame,
+                rect,
+                R::Direction(slot),
+                &title,
+                !draft.preview_actual,
+                current == Some(slot),
+            );
+        }
+    }
+    let label = if swap_hovered {
+        Text::SwapWithDirection
+    } else {
+        Text::ChangeDirection
+    };
+    frame.fitted_text(
+        cell(Rect::new(area.x, area.y + 32., area.width, 30.), 1, 3),
+        label.get(locale),
+        16.,
+        frame.colors.secondary,
+        Font::Regular,
+    );
+}
+
+fn parameter_label(
+    command: &str,
+    value: &'static str,
+    locale: arco_presentation::ui::FontLocale,
+) -> &'static str {
+    let label = match (command, value) {
+        ("tool.arc.set_color", "0") => Text::Blue,
+        ("tool.arc.set_color", "1") => Text::Red,
+        ("tool.arc.set_color", "2") => Text::Green,
+        ("tool.arc.set_color", "3") => Text::Gray,
+        ("tool.arc.set_line", "false") => Text::Solid,
+        ("tool.arc.set_line", "true") => Text::Trace,
+        ("tool.arctap.set_standalone", "false") => Text::Attached,
+        ("tool.arctap.set_standalone", "true") => Text::Standalone,
+        ("tool.select_mode", "select") => Text::Selection,
+        ("tool.select_mode", "tap") => return "Tap",
+        ("tool.select_mode", "hold") => return "Hold",
+        ("tool.select_mode", "arc") => return "Arc",
+        ("tool.select_mode", "arctap") => return "ArcTap",
+        ("tool.reselect", "timing") => Text::Time,
+        ("tool.reselect", "end_timing") => Text::ReselectEndTime,
+        ("tool.reselect", "start_position") => Text::StartPosition,
+        ("tool.reselect", "end_position") => Text::EndPosition,
+        ("tool.reselect", "lane") => Text::Lane,
+        (_, "false") => Text::No,
+        (_, "true") => Text::Yes,
+        _ => return value,
+    };
+    label.get(locale)
+}
+
+#[cfg(test)]
+#[test]
+fn compass_places_and_swaps_items_in_the_shown_directions() {
+    use super::change_direction;
+    use arco_editor::RadialMenuModel;
+
+    let mut draft = RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone());
+    draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
+    let mut frame = Frame::new(None, None);
+    draw_compass(&mut frame, Rect::new(0., 0., 305., 94.), &draft);
+    for (point, slot) in [
+        ([50., 15.], 7),
+        ([150., 15.], 0),
+        ([250., 15.], 1),
+        ([50., 47.], 6),
+        ([250., 47.], 2),
+        ([50., 79.], 5),
+        ([150., 79.], 4),
+        ([250., 79.], 3),
+    ] {
+        assert_eq!(
+            frame.hit(point).and_then(|hit| hit.action),
+            Some(Action::Radial(R::Direction(slot)))
+        );
+    }
+    change_direction(&mut draft, 4).unwrap();
+    assert_eq!(draft.page().layout, MenuLayout::Fixed);
+    assert_eq!(draft.item().unwrap().direction, Some(4));
+    change_direction(&mut draft, 1).unwrap();
+    assert_eq!(draft.item().unwrap().direction, Some(1));
+    assert_eq!(draft.page().entries[1].direction, Some(4));
 }

@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use arco_presentation::ui::{Action, Color, Font, Frame, Rect, Sector};
+use arco_presentation::ui::{Action, Color, Font, Frame, RadialAction, Rect, Sector};
 
 use crate::platform::radial_menu::MenuItem;
 
@@ -12,6 +12,7 @@ pub(in crate::platform::ui) struct Wheel {
     pub ring: Sector,
     pub hub: Sector,
     pub slices: Vec<WheelSlice>,
+    fixed_editor: bool,
 }
 
 pub(in crate::platform::ui) struct WheelSlice {
@@ -26,14 +27,36 @@ impl Wheel {
         } else {
             MENU_RADIUS_COMPACT
         };
-        Self::layout(items, origin, bounds, radius)
+        Self::layout(items, origin, bounds, radius, false)
     }
 
     pub fn for_preview(items: &[MenuItem], canvas: Rect) -> Self {
-        Self::layout(items, canvas.center(), canvas.inset(4.), PREVIEW_RADIUS)
+        Self::layout(
+            items,
+            canvas.center(),
+            canvas.inset(4.),
+            PREVIEW_RADIUS,
+            false,
+        )
     }
 
-    fn layout(items: &[MenuItem], origin: [f32; 2], bounds: Rect, radius: f32) -> Self {
+    pub fn for_editor(items: &[MenuItem], canvas: Rect, fixed: bool) -> Self {
+        Self::layout(
+            items,
+            canvas.center(),
+            canvas.inset(4.),
+            PREVIEW_RADIUS,
+            fixed,
+        )
+    }
+
+    fn layout(
+        items: &[MenuItem],
+        origin: [f32; 2],
+        bounds: Rect,
+        radius: f32,
+        fixed_editor: bool,
+    ) -> Self {
         let margin = 8.;
         let radius = radius
             .min(bounds.width.min(bounds.height) * 0.5 - margin)
@@ -65,7 +88,7 @@ impl Wheel {
             angle: 0.,
             half_angle: PI,
         };
-        let fixed = items.iter().any(|item| item.item.direction.is_some());
+        let fixed = fixed_editor || items.iter().any(|item| item.item.direction.is_some());
         let count = items.len();
         let (start, mut slots) = if fixed {
             (-PI / 2., vec![None; 8])
@@ -97,7 +120,12 @@ impl Wheel {
                 item,
             })
             .collect();
-        Self { ring, hub, slices }
+        Self {
+            ring,
+            hub,
+            slices,
+            fixed_editor,
+        }
     }
 
     pub fn item_at(&self, point: [f32; 2]) -> Option<usize> {
@@ -105,6 +133,57 @@ impl Wheel {
             .iter()
             .find(|slice| slice.sector.contains(point))
             .and_then(|slice| slice.item)
+    }
+
+    pub fn add_direction_at(&self, point: [f32; 2]) -> Option<u8> {
+        self.fixed_editor
+            .then(|| {
+                self.slices
+                    .iter()
+                    .position(|slice| slice.item.is_none() && slice.sector.contains(point))
+                    .map(|slot| slot as u8)
+            })
+            .flatten()
+    }
+
+    pub fn draw_add_targets(&self, frame: &mut Frame, hovered: Option<u8>) {
+        if !self.fixed_editor {
+            return;
+        }
+        for (slot, slice) in self
+            .slices
+            .iter()
+            .enumerate()
+            .filter(|(_, slice)| slice.item.is_none())
+        {
+            let slot = slot as u8;
+            let sector = slice.sector;
+            let [x, y] = sector.midpoint();
+            let anchor = Rect::new(x - 15., y - 15., 30., 30.);
+            frame.sector_region(
+                sector,
+                anchor,
+                Action::Radial(RadialAction::AddAtDirection(slot)),
+            );
+            if frame.paints() {
+                let active = hovered == Some(slot);
+                let color = if active {
+                    frame.colors.accent
+                } else {
+                    frame.colors.secondary
+                };
+                let stroke = if active {
+                    color
+                } else {
+                    with_opacity(color, 128)
+                };
+                if active {
+                    frame.sector(sector, 0., frame.colors.selected);
+                }
+                dashed_outline(frame, sector, stroke);
+                frame.fitted_text(anchor, "+", 27., color, Font::Semibold);
+            }
+        }
     }
 
     pub fn draw(
@@ -180,12 +259,14 @@ impl Wheel {
 
         for slice in &self.slices {
             let Some(index) = slice.item else {
-                let empty_stroke = if dark {
-                    [255, 255, 255, 22]
-                } else {
-                    [170, 168, 180, 64]
-                };
-                frame.sector(slice.sector, 1., with_opacity(empty_stroke, opacity));
+                if !self.fixed_editor {
+                    let empty_stroke = if dark {
+                        [255, 255, 255, 22]
+                    } else {
+                        [170, 168, 180, 64]
+                    };
+                    frame.sector(slice.sector, 1., with_opacity(empty_stroke, opacity));
+                }
                 continue;
             };
             let item = &items[index];
@@ -289,6 +370,42 @@ impl Wheel {
         let radius = self.hub.outer * 0.60;
         let anchor = Rect::new(x - radius, y - radius, radius * 2., radius * 2.);
         frame.sector_region(self.hub, anchor, action);
+    }
+}
+
+fn dashed_outline(frame: &mut Frame, sector: Sector, color: Color) {
+    let start = sector.angle - sector.half_angle;
+    let end = sector.angle + sector.half_angle;
+    let point = |angle: f32, radius: f32| {
+        let (sin, cos) = angle.sin_cos();
+        [
+            sector.center[0] + cos * radius,
+            sector.center[1] + sin * radius,
+        ]
+    };
+    for radius in [sector.inner + 1., sector.outer - 1.] {
+        let step = (end - start) / 10.;
+        for dash in 0..10 {
+            let angle = start + step * dash as f32;
+            frame.line(
+                point(angle, radius),
+                point(angle + step * 0.6, radius),
+                1.4,
+                color,
+            );
+        }
+    }
+    for angle in [start + 0.009, end - 0.009] {
+        let step = (sector.outer - sector.inner) / 7.;
+        for dash in 0..7 {
+            let radius = sector.inner + step * dash as f32;
+            frame.line(
+                point(angle, radius),
+                point(angle, radius + step * 0.6),
+                1.4,
+                color,
+            );
+        }
     }
 }
 

@@ -412,13 +412,14 @@ pub enum RadialAction {
     PreviewState(u8),
     PreviewActual(bool),
     PreviewBack,
-    Back,
+    Breadcrumb(u8),
     OpenChild,
     OpenPages,
     NewPage,
     Link,
     RemovePage,
     AddCommand,
+    AddAtDirection(u8),
     ChangeCommand,
     AddSlot,
     EnterCommand,
@@ -426,14 +427,17 @@ pub enum RadialAction {
     Remove,
     Move(i8),
     MoveToPage,
-    Layout,
+    Layout(bool),
     Direction(u8),
-    Condition,
+    ToggleAdvanced,
+    Condition(u8),
     Pick(u16),
     PickerPage(i8),
+    PickerCategory(u8),
     ClosePicker,
-    ItemPage(i8),
+    SelectAdjacent(i8),
     ParamPage(i8),
+    ParamChoice(u8, u8),
     Apply,
     Reset,
     Import,
@@ -665,6 +669,10 @@ fn transformed_layers_scale_text_and_hit_regions_together() {
 }
 
 impl Frame {
+    pub fn pointer(&self) -> Option<[f32; 2]> {
+        self.pointer
+    }
+
     pub fn new(pointer: Option<[f32; 2]>, down: Option<Action>) -> Self {
         Self::with_capacity(pointer, down, false)
     }
@@ -1582,6 +1590,10 @@ impl Frame {
         }
     }
     pub fn surface_fill(&mut self, rect: Rect, fill: Color) {
+        self.card(rect, fill, self.colors.stroke);
+    }
+
+    pub fn card(&mut self, rect: Rect, fill: Color, stroke: Color) {
         if !self.paints() {
             return;
         }
@@ -1589,7 +1601,7 @@ impl Frame {
             rect,
             sprite: Sprite::Card,
             fill,
-            stroke: self.colors.stroke,
+            stroke,
         });
     }
     pub fn fade_from(&mut self, first: usize, opacity: f32) {

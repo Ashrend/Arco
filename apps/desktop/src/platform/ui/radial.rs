@@ -3,15 +3,19 @@ use arco_presentation::ui::i18n::{self, Text};
 mod probe;
 mod view;
 
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+};
 
 use arco_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
 use arco_editor::{
-    Availability, CommandArgs, CommandExecContext, CommandInvocation, CommandReadContext, Editor,
-    MenuCondition, MenuEntry, MenuLayout, MenuNode, MenuPage, MenuScript, ParamSpec, ParamType,
-    ParamValue, RadialMenuModel, RadialMenuProfile, ResolvedMenuItem, Tool, TransferMode,
+    Availability, CommandArgs, CommandCategory, CommandExecContext, CommandInvocation,
+    CommandReadContext, Editor, MenuCondition, MenuEntry, MenuLayout, MenuNode, MenuPage,
+    MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel, RadialMenuProfile,
+    ResolvedMenuItem, Tool, TransferMode,
 };
-use arco_presentation::ui::{RadialAction, RadialField};
+use arco_presentation::ui::{FontLocale, RadialAction, RadialField};
 
 use super::ViewportWindow;
 use crate::{
@@ -30,17 +34,46 @@ const SLOT_CHOICES: [(&str, &str); 3] = [
     ("AI ·", RadialMenuModel::SLOT_ROOT_AGENT),
     ("创建工具 ·", RadialMenuModel::SLOT_CREATION_TOOLS),
 ];
-const CONDITIONS: [(&str, MenuCondition); 5] = [
-    ("始终", MenuCondition::Always),
-    ("有选区", MenuCondition::HasSelection),
-    ("无选区", MenuCondition::NoSelection),
-    ("网格开启", MenuCondition::GridEnabled),
-    ("有待审提议", MenuCondition::HasProposal),
+const CONDITIONS: [(Text, MenuCondition); 5] = [
+    (Text::Always, MenuCondition::Always),
+    (Text::WithSelection, MenuCondition::HasSelection),
+    (Text::NoSelection, MenuCondition::NoSelection),
+    (Text::GridEnabled, MenuCondition::GridEnabled),
+    (Text::PendingProposal, MenuCondition::HasProposal),
 ];
 const DIRECTIONS: [&str; 8] = ["上", "右上", "右", "右下", "下", "左下", "左", "左上"];
-const PICKER_ROWS: usize = 10;
-const ITEM_ROWS: usize = 8;
+const PICKER_ROWS: usize = 8;
 const PARAM_ROWS: usize = 2;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PickerCategory {
+    #[default]
+    All,
+    Editing,
+    Creation,
+    External,
+    Submenus,
+}
+
+impl PickerCategory {
+    const ALL: [(Self, Text); 5] = [
+        (Self::All, Text::AllFunctions),
+        (Self::Editing, Text::CommonEditing),
+        (Self::Creation, Text::CreationAndTools),
+        (Self::External, Text::ExternalTools),
+        (Self::Submenus, Text::SubmenusAndExtensions),
+    ];
+
+    fn accepts(self, category: CommandCategory) -> bool {
+        self == Self::All
+            || self
+                == match category {
+                    CommandCategory::Create | CommandCategory::Tool => Self::Creation,
+                    CommandCategory::Script => Self::External,
+                    _ => Self::Editing,
+                }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Picker {
@@ -54,21 +87,30 @@ enum Choice {
     Command(MenuCommand),
     Page(String),
     Slot(usize),
+    NewPage,
+    Link,
 }
 
 impl Choice {
-    fn text<'a>(
-        &'a self,
-        draft: &'a RadialDraft,
-        locale: arco_presentation::ui::FontLocale,
-    ) -> (&'a str, &'a str) {
+    fn text<'a>(&'a self, draft: &'a RadialDraft, locale: FontLocale) -> (&'a str, &'a str) {
         match self {
             Self::Command(command) => (
                 command.display_label(&command.label, locale),
-                &command.detail,
+                command.display_label(&command.description, locale),
             ),
             Self::Page(id) => (page_title(id, &draft.profile.pages[id].title, locale), ""),
-            Self::Slot(index) => (i18n::builtin(SLOT_CHOICES[*index].0, locale), ""),
+            Self::Slot(index) => (
+                i18n::builtin(SLOT_CHOICES[*index].0, locale),
+                Text::ExtensionSlotDetail.get(locale),
+            ),
+            Self::NewPage => (
+                Text::CreateEmptySubmenu.get(locale),
+                Text::CreateEmptySubmenuDetail.get(locale),
+            ),
+            Self::Link => (
+                Text::LinkSubmenu.get(locale),
+                Text::LinkSubmenuDetail.get(locale),
+            ),
         }
     }
 }
@@ -78,10 +120,13 @@ pub(super) struct RadialDraft {
     page: String,
     parents: Vec<String>,
     selected: usize,
-    item_page: usize,
     param_page: usize,
     picker: Option<Picker>,
     picker_page: usize,
+    picker_category: PickerCategory,
+    add_direction: Option<u8>,
+    link_from_commands: bool,
+    advanced_open: bool,
     search: String,
     invalid_params: BTreeMap<(String, String), String>,
     preview: [Editor; 3],
@@ -115,10 +160,13 @@ impl RadialDraft {
             page,
             parents: Vec::new(),
             selected: 0,
-            item_page: 0,
             param_page: 0,
             picker: None,
             picker_page: 0,
+            picker_category: PickerCategory::All,
+            add_direction: None,
+            link_from_commands: false,
+            advanced_open: false,
             search: String::new(),
             invalid_params: BTreeMap::new(),
             preview,
@@ -150,28 +198,146 @@ impl RadialDraft {
 
     fn select(&mut self, index: usize) {
         self.selected = index.min(self.page().entries.len().saturating_sub(1));
-        self.item_page = self.selected / ITEM_ROWS;
         self.param_page = 0;
+    }
+
+    fn select_sector(&mut self, index: usize) {
+        if index == self.selected
+            && let Some(page) = self.item().and_then(child).cloned()
+        {
+            self.parents.push(self.page.clone());
+            self.open_page(page);
+        } else {
+            self.select(index);
+        }
+    }
+
+    fn breadcrumb(&mut self, level: u8) {
+        let level = usize::from(level);
+        if let Some(page) = self.parents.get(level).cloned() {
+            self.parents.truncate(level);
+            self.open_page(page);
+        }
+    }
+
+    fn toggle_advanced(&mut self) {
+        self.advanced_open = !self.advanced_open;
+    }
+
+    fn reaches(&self, start: &str, target: &str) -> bool {
+        let mut pending = vec![start];
+        let mut seen = BTreeSet::new();
+        while let Some(page) = pending.pop() {
+            if page == target {
+                return true;
+            }
+            if seen.insert(page) {
+                pending.extend(
+                    self.profile.pages[page]
+                        .entries
+                        .iter()
+                        .filter_map(child)
+                        .map(String::as_str),
+                );
+            }
+        }
+        false
+    }
+
+    fn set_condition(&mut self, index: u8) {
+        if self.can_remove_item()
+            && let Some(MenuEntry {
+                node: MenuNode::Item { command, when, .. },
+                ..
+            }) = self.item_mut()
+        {
+            if index == 0 {
+                if let Some(command) = command {
+                    *when = MenuCondition::CommandAvailable(command.id.clone());
+                }
+            } else if let Some((_, condition)) = CONDITIONS.get(usize::from(index - 1)) {
+                *when = condition.clone();
+            }
+        }
+    }
+
+    fn set_parameter(
+        &mut self,
+        locale: FontLocale,
+        spec: &ParamSpec,
+        value: &str,
+    ) -> ProjectResult<()> {
+        let Some(item) = self.item() else {
+            return Ok(());
+        };
+        let key = (item.id.clone(), spec.name.clone());
+        let parsed = if value.is_empty() && spec.param_type != ParamType::String {
+            Ok(None)
+        } else {
+            read_value(locale, spec, value).map(Some)
+        };
+        match parsed {
+            Ok(parsed) => {
+                self.invalid_params.remove(&key);
+                if let Some(args) = self.item_mut().and_then(entry_args_mut) {
+                    if let Some(value) = parsed {
+                        args.insert(spec.name.clone(), value);
+                    } else {
+                        args.remove(&spec.name);
+                    }
+                }
+            }
+            Err(error) => {
+                self.invalid_params.insert(key, value.into());
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn choose_parameter(
+        &mut self,
+        locale: FontLocale,
+        command: &MenuCommand,
+        index: u8,
+        choice: u8,
+    ) -> ProjectResult<()> {
+        if let Some(spec) = command.params.get(usize::from(index))
+            && let Some(value) = enum_parameters(command, spec).get(usize::from(choice))
+        {
+            self.set_parameter(locale, spec, value)?;
+        }
+        Ok(())
     }
 
     fn open_page(&mut self, page: String) {
         self.page = page;
         self.select(0);
         self.reset_preview_path();
+        let scene = self.parents.first().unwrap_or(&self.page);
         for editor in &mut self.preview[..2] {
             match self.page.as_str() {
                 RadialMenuModel::PAGE_ARC | RadialMenuModel::PAGE_MORE_CURVES => {
                     editor.activate(Tool::Arc)
                 }
                 RadialMenuModel::PAGE_ARCTAP => editor.activate(Tool::ArcTap),
-                _ if self.page == self.profile.entries[1] && !editor.creation_enabled() => {
+                _ if scene == &self.profile.entries[1] && !editor.creation_enabled() => {
                     editor.toggle_creation()
                 }
-                _ if self.page == self.profile.entries[0] && editor.creation_enabled() => {
+                _ if scene == &self.profile.entries[0] && editor.creation_enabled() => {
                     editor.toggle_creation()
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn select_preview_scene(&mut self) {
+        let scene = self.parents.first().unwrap_or(&self.page);
+        if scene == &self.profile.entries[2] {
+            self.preview_state = 2;
+        } else if self.preview_state == 2 {
+            self.preview_state = 0;
         }
     }
 
@@ -185,16 +351,33 @@ impl RadialDraft {
     fn start_picker(&mut self, picker: Picker) {
         self.picker = Some(picker);
         self.picker_page = 0;
+        self.picker_category = PickerCategory::All;
+        self.add_direction = None;
+        self.link_from_commands = false;
         self.search.clear();
     }
 
-    fn free_direction(&self) -> Option<u8> {
-        (0..8).find(|slot| {
-            self.page()
+    fn add_at_direction(&mut self, direction: u8) {
+        if self.page().layout == MenuLayout::Fixed && self.direction_is_free(direction) {
+            self.start_picker(Picker::Commands {
+                replace: false,
+                enter: false,
+            });
+            self.add_direction = Some(direction);
+        }
+    }
+
+    fn direction_is_free(&self, direction: u8) -> bool {
+        direction < 8
+            && self
+                .page()
                 .entries
                 .iter()
-                .all(|entry| entry.direction != Some(*slot))
-        })
+                .all(|entry| entry.direction != Some(direction))
+    }
+
+    fn free_direction(&self) -> Option<u8> {
+        (0..8).find(|slot| self.direction_is_free(*slot))
     }
 
     fn can_add(&self) -> bool {
@@ -215,9 +398,16 @@ impl RadialDraft {
                     .all(|page| page.entries.iter().all(|item| item.id != *id))
             })
             .expect("finite profile");
-        let direction = (self.page().layout == MenuLayout::Fixed)
-            .then(|| self.free_direction())
-            .flatten();
+        let direction = if let Some(slot) = self.add_direction {
+            if self.page().layout != MenuLayout::Fixed || !self.direction_is_free(slot) {
+                return Err(invalid("需要一个未占用的方向"));
+            }
+            Some(slot)
+        } else if self.page().layout == MenuLayout::Fixed {
+            self.free_direction()
+        } else {
+            None
+        };
         let index = self.page().entries.len();
         self.page_mut().entries.push(MenuEntry {
             id,
@@ -227,6 +417,79 @@ impl RadialDraft {
         });
         self.select(index);
         Ok(())
+    }
+
+    fn create_submenu(&mut self, locale: FontLocale) -> ProjectResult<()> {
+        let title = Text::NewSubmenuRadial.get(locale);
+        let id = (1..)
+            .map(|n| format!("page-{n}"))
+            .find(|id| !self.profile.pages.contains_key(id))
+            .expect("finite profile");
+        self.add(
+            MenuNode::submenu(title, &id, None, MenuCondition::Always),
+            None,
+        )?;
+        self.profile.pages.insert(
+            id.clone(),
+            MenuPage {
+                title: title.into(),
+                ..MenuPage::default()
+            },
+        );
+        self.parents.push(self.page.clone());
+        self.open_page(id);
+        Ok(())
+    }
+
+    fn open_listed_page(&mut self, target: String) {
+        // Show the route from a scene when the page is reachable from one.
+        let mut queue: VecDeque<_> = self
+            .profile
+            .entries
+            .iter()
+            .map(|id| (id, Vec::new()))
+            .collect();
+        let mut seen = BTreeSet::new();
+        let parents = loop {
+            let Some((page, path)) = queue.pop_front() else {
+                break Vec::new();
+            };
+            if !seen.insert(page) {
+                continue;
+            }
+            if *page == target {
+                break path;
+            }
+            for child in self.profile.pages[page].entries.iter().filter_map(child) {
+                let mut path = path.clone();
+                path.push(page.clone());
+                queue.push_back((child, path));
+            }
+        };
+        self.parents = parents;
+        self.open_page(target);
+        self.select_preview_scene();
+    }
+
+    fn close_picker(&mut self) {
+        if self.link_from_commands {
+            self.picker = Some(Picker::Commands {
+                replace: false,
+                enter: false,
+            });
+            self.picker_category = PickerCategory::Submenus;
+            self.picker_page = 0;
+            self.search.clear();
+            self.link_from_commands = false;
+        } else {
+            self.finish_picker();
+        }
+    }
+
+    fn finish_picker(&mut self) {
+        self.picker = None;
+        self.add_direction = None;
+        self.link_from_commands = false;
     }
 
     fn can_remove_item(&self) -> bool {
@@ -266,13 +529,33 @@ impl ViewportWindow {
     }
 
     fn radial_choices(&self, draft: &RadialDraft, picker: Picker) -> Vec<Choice> {
-        let choices: Vec<_> = match picker {
-            Picker::Commands { enter, .. } => self.menu_command_catalog().into_iter().filter(|command| {
-                !enter || matches!(&command.binding, MenuBinding::Native(id) if id.is_creation_choice())
-            }).map(Choice::Command).collect(),
-            Picker::Pages { .. } | Picker::MoveItem => draft.profile.pages.keys().filter(|id| {
-                !matches!(picker, Picker::Pages { link: true } | Picker::MoveItem) || **id != draft.page
-            }).cloned().map(Choice::Page).collect(),
+        let choices = match picker {
+            Picker::Commands { replace, enter } => {
+                let commands = if draft.picker_category == PickerCategory::Submenus {
+                    Vec::new()
+                } else {
+                    self.menu_command_catalog()
+                };
+                command_choices(commands, draft.picker_category, replace, enter)
+            }
+            Picker::Pages { .. } | Picker::MoveItem => draft
+                .profile
+                .pages
+                .keys()
+                .filter(|id| match picker {
+                    Picker::Pages { link: true } => !draft.reaches(id, &draft.page),
+                    Picker::MoveItem => {
+                        **id != draft.page
+                            && draft
+                                .item()
+                                .and_then(child)
+                                .is_none_or(|child| !draft.reaches(child, id))
+                    }
+                    _ => true,
+                })
+                .cloned()
+                .map(Choice::Page)
+                .collect(),
             Picker::Slots => (0..SLOT_CHOICES.len()).map(Choice::Slot).collect(),
         };
         let search = draft.search.to_lowercase();
@@ -280,7 +563,9 @@ impl ViewportWindow {
             .into_iter()
             .filter(|choice| {
                 let (title, detail) = choice.text(draft, self.preferences.ui_locale);
-                title.to_lowercase().contains(&search) || detail.to_lowercase().contains(&search)
+                title.to_lowercase().contains(&search)
+                    || detail.to_lowercase().contains(&search)
+                    || matches!(choice, Choice::Command(command) if command.key().to_lowercase().contains(&search))
             })
             .collect()
     }
@@ -348,7 +633,7 @@ impl ViewportWindow {
                             },
                             label: menu_label(&entry.id, entry_label(entry), locale).into(),
                             command: None,
-                            submenu: None,
+                            submenu: child(entry).cloned(),
                             script: None,
                         },
                         availability: Availability::Disabled(reason.into()),
@@ -367,6 +652,22 @@ impl ViewportWindow {
                 .binding
                 .matches(command.as_ref(), item.script.as_ref())
         })
+    }
+
+    pub(super) fn scroll_radial_picker(&mut self, steps: i32) -> bool {
+        let Some(draft) = self.ui.radial.as_ref() else {
+            return false;
+        };
+        let Some(picker) = draft.picker else {
+            return false;
+        };
+        let last = self.radial_choices(draft, picker).len().saturating_sub(1) / PICKER_ROWS;
+        let draft = self.ui.radial.as_mut().expect("active radial draft");
+        draft.picker_page = draft
+            .picker_page
+            .saturating_add_signed(-(steps as isize))
+            .min(last);
+        true
     }
 
     pub(super) fn radial_field(&self, field: RadialField) -> String {
@@ -453,33 +754,11 @@ impl ViewportWindow {
             }
             RadialField::Search => self.search_radial(value),
             RadialField::Param(index) => {
-                if let Some((spec, item)) = descriptor
+                if let Some(spec) = descriptor
                     .as_ref()
                     .and_then(|command| command.params.get(usize::from(index)))
-                    .zip(draft.item())
                 {
-                    let key = (item.id.clone(), spec.name.clone());
-                    let parsed = if value.is_empty() && spec.param_type != ParamType::String {
-                        Ok(None)
-                    } else {
-                        read_value(self.preferences.ui_locale, spec, value).map(Some)
-                    };
-                    match parsed {
-                        Ok(parsed) => {
-                            draft.invalid_params.remove(&key);
-                            if let Some(args) = draft.item_mut().and_then(entry_args_mut) {
-                                if let Some(value) = parsed {
-                                    args.insert(spec.name.clone(), value);
-                                } else {
-                                    args.remove(&spec.name);
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            draft.invalid_params.insert(key, value.into());
-                            return Err(error);
-                        }
-                    }
+                    draft.set_parameter(self.preferences.ui_locale, spec, value)?;
                 }
             }
         }
@@ -492,6 +771,17 @@ impl ViewportWindow {
             return Ok(());
         };
         match action {
+            RadialAction::ParamChoice(index, choice) => {
+                let descriptor = draft.item().and_then(|item| self.radial_descriptor(item));
+                if let Some(command) = descriptor {
+                    self.ui
+                        .radial
+                        .as_mut()
+                        .expect("active radial draft")
+                        .choose_parameter(locale, &command, index, choice)?;
+                }
+                return Ok(());
+            }
             RadialAction::Apply => {
                 draft.check_param_edits(self.preferences.ui_locale)?;
                 let profile = draft.profile.clone();
@@ -562,43 +852,30 @@ impl ViewportWindow {
                 if let Some(page) = draft.profile.entries.get(usize::from(index)).cloned() {
                     draft.parents.clear();
                     draft.open_page(page);
-                    if index == 2 {
-                        draft.preview_state = 2;
-                    } else if draft.preview_state == 2 {
-                        draft.preview_state = 0;
-                    }
+                    draft.select_preview_scene();
                 }
             }
-            RadialAction::Item(index) => draft.select(usize::from(index)),
+            RadialAction::Item(index) => draft.select_sector(usize::from(index)),
             RadialAction::Preview(_) => {
-                if let Some(preview) = preview_item {
-                    if !draft.preview_actual {
-                        if let Some(index) = draft
-                            .page()
-                            .entries
-                            .iter()
-                            .position(|entry| entry.id == preview.item.id)
-                        {
-                            draft.select(index);
-                        }
-                    } else if preview.availability.is_enabled()
-                        && let Some(page) = preview.item.submenu
-                    {
-                        let editor = &mut draft.preview[draft.preview_state];
-                        let mut previous = Editor::new(Chart::default());
-                        previous.inherit_creation_settings(editor);
-                        if let Some(command) = preview.item.command {
-                            let mut context = CommandExecContext {
-                                editor,
-                                timeline: None,
-                                grid_enabled: self.chart.show_grid,
-                                grid_density: self.chart.grid_density,
-                                current_time: ChartTimeMs(0),
-                            };
-                            self.commands.execute(&command, &mut context)?;
-                        }
-                        draft.preview_path.push((page, previous));
+                if draft.preview_actual
+                    && let Some(preview) = preview_item
+                    && preview.availability.is_enabled()
+                    && let Some(page) = preview.item.submenu
+                {
+                    let editor = &mut draft.preview[draft.preview_state];
+                    let mut previous = Editor::new(Chart::default());
+                    previous.inherit_creation_settings(editor);
+                    if let Some(command) = preview.item.command {
+                        let mut context = CommandExecContext {
+                            editor,
+                            timeline: None,
+                            grid_enabled: self.chart.show_grid,
+                            grid_density: self.chart.grid_density,
+                            current_time: ChartTimeMs(0),
+                        };
+                        self.commands.execute(&command, &mut context)?;
                     }
+                    draft.preview_path.push((page, previous));
                 }
             }
             RadialAction::PreviewBack => {
@@ -614,11 +891,7 @@ impl ViewportWindow {
                 draft.reset_preview_path();
                 draft.preview_actual = actual;
             }
-            RadialAction::Back => {
-                if let Some(page) = draft.parents.pop() {
-                    draft.open_page(page);
-                }
-            }
+            RadialAction::Breadcrumb(level) => draft.breadcrumb(level),
             RadialAction::OpenChild => {
                 if let Some(page) = draft.item().and_then(child).cloned() {
                     draft.parents.push(draft.page.clone());
@@ -626,24 +899,7 @@ impl ViewportWindow {
                 }
             }
             RadialAction::NewPage if draft.can_add() => {
-                let title = Text::NewSubmenuRadial.get(locale);
-                let id = (1..)
-                    .map(|n| format!("page-{n}"))
-                    .find(|id| !draft.profile.pages.contains_key(id))
-                    .expect("finite profile");
-                draft.add(
-                    MenuNode::submenu(title, &id, None, MenuCondition::Always),
-                    None,
-                )?;
-                draft.profile.pages.insert(
-                    id.clone(),
-                    MenuPage {
-                        title: title.into(),
-                        ..MenuPage::default()
-                    },
-                );
-                draft.parents.push(draft.page.clone());
-                draft.open_page(id);
+                draft.create_submenu(locale)?;
             }
             RadialAction::RemovePage if draft.can_remove_page() => {
                 draft.profile.pages.remove(&draft.page);
@@ -659,6 +915,7 @@ impl ViewportWindow {
                 replace: false,
                 enter: false,
             }),
+            RadialAction::AddAtDirection(direction) => draft.add_at_direction(direction),
             RadialAction::ChangeCommand => draft.start_picker(Picker::Commands {
                 replace: true,
                 enter: false,
@@ -669,16 +926,24 @@ impl ViewportWindow {
             }),
             RadialAction::ClearEnter => {
                 if let Some(MenuEntry {
+                    id,
                     node:
                         MenuNode::Item {
                             command,
                             submenu: Some(_),
+                            when,
                             ..
                         },
                     ..
                 }) = draft.item_mut()
                 {
+                    let id = id.clone();
+                    if matches!(when, MenuCondition::CommandAvailable(id) if command.as_ref().is_some_and(|cmd| cmd.id == *id))
+                    {
+                        *when = MenuCondition::Always;
+                    }
                     *command = None;
+                    draft.invalid_params.retain(|(entry, _), _| entry != &id);
                 }
             }
             RadialAction::AddSlot => draft.start_picker(Picker::Slots),
@@ -698,10 +963,7 @@ impl ViewportWindow {
                         Choice::Page(id) if matches!(draft.picker, Some(Picker::MoveItem)) => {
                             move_to_page(draft, &id)?;
                         }
-                        Choice::Page(id) => {
-                            draft.parents.clear();
-                            draft.open_page(id);
-                        }
+                        Choice::Page(id) => draft.open_listed_page(id),
                         Choice::Slot(index) => {
                             let (label, id) = SLOT_CHOICES[index];
                             draft.add(
@@ -712,20 +974,33 @@ impl ViewportWindow {
                                 None,
                             )?;
                         }
+                        Choice::NewPage => draft.create_submenu(locale)?,
+                        Choice::Link => {
+                            draft.picker = Some(Picker::Pages { link: true });
+                            draft.link_from_commands = true;
+                            draft.picker_page = 0;
+                            draft.search.clear();
+                            return Ok(());
+                        }
                     }
-                    draft.picker = None;
+                    draft.finish_picker();
                 }
             }
-            RadialAction::ClosePicker => draft.picker = None,
+            RadialAction::ClosePicker => draft.close_picker(),
+            RadialAction::PickerCategory(index) => {
+                if let Some((category, _)) = PickerCategory::ALL.get(usize::from(index)) {
+                    draft.picker_category = *category;
+                    draft.picker_page = 0;
+                }
+            }
             RadialAction::PickerPage(delta) => {
                 draft.picker_page = draft
                     .picker_page
                     .saturating_add_signed(isize::from(delta))
                     .min(picker_pages)
             }
-            RadialAction::ItemPage(delta) => {
-                let page = draft.item_page.saturating_add_signed(isize::from(delta));
-                draft.select(page * ITEM_ROWS);
+            RadialAction::SelectAdjacent(delta) => {
+                draft.select(draft.selected.saturating_add_signed(isize::from(delta)))
             }
             RadialAction::ParamPage(delta) => {
                 draft.param_page = draft
@@ -747,21 +1022,16 @@ impl ViewportWindow {
                     draft.select(to);
                 }
             }
-            RadialAction::Layout => toggle_layout(draft)?,
-            RadialAction::Direction(slot) => change_direction(draft, slot)?,
-            RadialAction::Condition => {
-                if let Some(MenuEntry {
-                    node: MenuNode::Item { when, .. },
-                    ..
-                }) = draft.item_mut()
-                {
-                    let next = CONDITIONS
-                        .iter()
-                        .position(|(_, condition)| condition == when)
-                        .map_or(0, |index| (index + 1) % CONDITIONS.len());
-                    *when = CONDITIONS[next].1.clone();
+            RadialAction::Layout(fixed) => {
+                if fixed {
+                    set_fixed_layout(draft.page_mut())?;
+                } else {
+                    draft.page_mut().layout = MenuLayout::Automatic;
                 }
             }
+            RadialAction::Direction(slot) => change_direction(draft, slot)?,
+            RadialAction::ToggleAdvanced => draft.toggle_advanced(),
+            RadialAction::Condition(index) => draft.set_condition(index),
             RadialAction::Reset => {
                 *draft = RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone())
             }
@@ -877,6 +1147,36 @@ fn entry_args_mut(entry: &mut MenuEntry) -> Option<&mut CommandArgs> {
     }
 }
 
+fn command_choices(
+    commands: Vec<MenuCommand>,
+    category: PickerCategory,
+    replace: bool,
+    enter: bool,
+) -> Vec<Choice> {
+    let mut choices: Vec<_> = commands
+        .into_iter()
+        .filter(|command| {
+            category.accepts(command.category)
+                && (!enter || matches!(&command.binding, MenuBinding::Native(id) if id.is_creation_choice()))
+        })
+        .map(Choice::Command)
+        .collect();
+    if !replace && matches!(category, PickerCategory::All | PickerCategory::Submenus) {
+        choices.extend([Choice::NewPage, Choice::Link]);
+        choices.extend((0..SLOT_CHOICES.len()).map(Choice::Slot));
+    }
+    choices
+}
+
+fn enum_parameters(command: &MenuCommand, spec: &ParamSpec) -> &'static [&'static str] {
+    let choices = parameter_choices(command.key(), &spec.name);
+    if choices.is_empty() && spec.param_type == ParamType::Bool {
+        &["false", "true"]
+    } else {
+        choices
+    }
+}
+
 fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<()> {
     let args = command
         .params
@@ -906,9 +1206,10 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
                 label,
                 command: current,
                 submenu,
-                ..
+                when,
             } = &mut entry.node
         {
+            let follow_binding = matches!(when, MenuCondition::CommandAvailable(id) if current.as_ref().is_some_and(|cmd| cmd.id == *id));
             if enter {
                 *current = invocation.map(|cmd| {
                     if cmd.id.as_str() == "tool.select_mode" && !cmd.args.contains_key("tool") {
@@ -921,6 +1222,11 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
                 *label = command.label;
                 *current = invocation;
                 entry.script = script;
+            }
+            if follow_binding {
+                *when = current.as_ref().map_or(MenuCondition::Always, |cmd| {
+                    MenuCondition::CommandAvailable(cmd.id.clone())
+                });
             }
         }
     } else {
@@ -935,16 +1241,6 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
         )?;
     }
     draft.param_page = 0;
-    Ok(())
-}
-
-fn toggle_layout(draft: &mut RadialDraft) -> ProjectResult<()> {
-    let page = draft.page_mut();
-    if page.layout == MenuLayout::Fixed {
-        page.layout = MenuLayout::Automatic;
-    } else {
-        set_fixed_layout(page)?;
-    }
     Ok(())
 }
 
@@ -1139,4 +1435,135 @@ pub(super) fn read_value(
             }),
     };
     parsed.ok_or_else(bad_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::ui::panels::wheel::Wheel;
+    use arco_editor::{CommandId, CommandRegistry};
+    use arco_presentation::ui::{Action, Frame, Rect};
+
+    fn draft() -> RadialDraft {
+        RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone())
+    }
+
+    fn command(id: &str) -> MenuCommand {
+        let registry = CommandRegistry::with_builtins();
+        let descriptor = registry.descriptor(&CommandId::new(id)).unwrap();
+        MenuCommand {
+            label: descriptor.title.clone(),
+            description: descriptor.description.clone(),
+            category: descriptor.category,
+            binding: MenuBinding::Native(descriptor.id.clone()),
+            params: descriptor.params.clone(),
+        }
+    }
+
+    #[test]
+    fn empty_fixed_sector_adds_a_command_to_the_clicked_direction() {
+        let mut draft = draft();
+        draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
+        draft.page_mut().entries.clear();
+        set_fixed_layout(draft.page_mut()).unwrap();
+        let mut frame = Frame::new(None, None);
+        let wheel = Wheel::for_editor(&[], Rect::new(0., 0., 400., 400.), true);
+        wheel.draw_add_targets(&mut frame, None);
+        let slots: Vec<_> = wheel
+            .slices
+            .iter()
+            .map(|slice| {
+                frame
+                    .hit(slice.sector.midpoint())
+                    .and_then(|hit| hit.action)
+            })
+            .collect();
+        assert_eq!(
+            slots,
+            (0..8)
+                .map(|slot| Some(Action::Radial(RadialAction::AddAtDirection(slot))))
+                .collect::<Vec<_>>()
+        );
+        let Some(Action::Radial(RadialAction::AddAtDirection(direction))) = slots[5] else {
+            panic!("expected an add target");
+        };
+        draft.add_at_direction(direction);
+        bind_command(&mut draft, command("edit.cancel")).unwrap();
+        assert_eq!(draft.item().unwrap().direction, Some(5));
+    }
+
+    #[test]
+    fn submenu_category_uses_the_pending_slot_and_keeps_breadcrumbs() {
+        let mut draft = draft();
+        draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
+        assert!(!draft.advanced_open);
+        draft.toggle_advanced();
+        assert!(draft.advanced_open);
+
+        set_fixed_layout(draft.page_mut()).unwrap();
+        draft.add_at_direction(7);
+        let choices = command_choices(
+            vec![command("edit.mirror"), command("tool.arc.set_color")],
+            PickerCategory::Submenus,
+            false,
+            false,
+        );
+        assert!(matches!(
+            choices.as_slice(),
+            [
+                Choice::NewPage,
+                Choice::Link,
+                Choice::Slot(0),
+                Choice::Slot(1),
+                Choice::Slot(2)
+            ]
+        ));
+        let editing = command_choices(
+            vec![command("edit.mirror"), command("tool.arc.set_color")],
+            PickerCategory::Editing,
+            false,
+            false,
+        );
+        assert!(
+            matches!(editing.as_slice(), [Choice::Command(command)] if command.key() == "edit.mirror")
+        );
+
+        draft.create_submenu(FontLocale::EnUs).unwrap();
+        let submenu = draft.page.clone();
+        draft.finish_picker();
+        draft.create_submenu(FontLocale::EnUs).unwrap();
+        draft.breadcrumb(1);
+        assert_eq!(draft.page, submenu);
+        draft.breadcrumb(0);
+        assert_eq!(draft.page, RadialMenuModel::PAGE_OPERATION);
+        assert!(draft.parents.is_empty());
+        let entry = draft
+            .page()
+            .entries
+            .iter()
+            .find(|entry| child(entry) == Some(&submenu))
+            .unwrap();
+        assert_eq!(entry.direction, Some(7));
+        draft.toggle_advanced();
+        assert!(!draft.advanced_open);
+        draft.profile.validate().unwrap();
+    }
+
+    #[test]
+    fn choosing_an_enum_writes_the_typed_value_to_the_binding() {
+        let mut draft = draft();
+        draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
+        draft.start_picker(Picker::Commands {
+            replace: false,
+            enter: false,
+        });
+        bind_command(&mut draft, command("tool.arc.set_color")).unwrap();
+        draft
+            .choose_parameter(FontLocale::EnUs, &command("tool.arc.set_color"), 0, 2)
+            .unwrap();
+        assert_eq!(
+            entry_args(draft.item().unwrap()).unwrap().get("color"),
+            Some(&ParamValue::Int(2))
+        );
+    }
 }

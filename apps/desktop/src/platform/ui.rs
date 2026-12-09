@@ -9,8 +9,8 @@ use arco_editor::{CommandArgs, Editor, ParamSpec, ParamType, Tool};
 use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
-        Action, Align, EditMark, EditorHud, Frame, Layout, Panel, Rect, Sprite, TextField,
-        TimingPanelTab, editor_hud,
+        Action, Align, EditMark, EditorHud, Elevation, Font, Frame, Layout, Panel, Rect, Sprite,
+        TextEffect, TextField, TimingPanelTab, editor_hud,
     },
 };
 use winit::keyboard::KeyCode;
@@ -931,11 +931,30 @@ impl ViewportWindow {
     }
 }
 
-pub(super) fn cursor_information(
+impl UiState {
+    pub(super) fn draw_cursor_information(
+        &self,
+        ui: &mut Frame,
+        viewport: &PlayfieldFrame<'_>,
+        editor: &Editor,
+        layout: &Layout,
+    ) {
+        let right_panel_width = match self.panel {
+            Some(Panel::Timing | Panel::Groups | Panel::AgentMcp | Panel::ExternalTools) => {
+                Layout::TIMING
+            }
+            _ => 0.,
+        };
+        cursor_information(ui, viewport, editor, layout, right_panel_width);
+    }
+}
+
+fn cursor_information(
     ui: &mut Frame,
     viewport: &PlayfieldFrame<'_>,
     editor: &Editor,
     layout: &Layout,
+    right_panel_width: f32,
 ) {
     let locale = ui.font_locale;
     let time = if viewport.wall_hit.is_some() {
@@ -948,53 +967,43 @@ pub(super) fn cursor_information(
     if time.is_none() && viewport.wall_hit.is_none() {
         return;
     }
-    let mut lines = time.map_or_else(String::new, |time| {
-        i18n::audio_nchart(locale, time.0 + editor.chart().audio_offset.0, time.0)
-    });
-    if let Some(hit) = viewport.wall_hit {
-        let [x, y] = hit.coordinates;
-        lines.push_str(&i18n::nposition(locale, x, y));
-    }
-    if editor.is_dragging_note() {
-        lines.push('\n');
-        lines.push_str(i18n::drag_status(editor).get(locale));
-    }
     let tool = editor.active_tool();
-    if tool != Tool::Select {
-        use std::fmt::Write;
-
-        let _ = write!(lines, "{}", i18n::ntool(locale, tool));
-        match tool {
-            Tool::Arc => {
-                let (color, line, curve) = editor.creation_arc_options();
-                let color = if color == 0 {
-                    Text::Blue.get(locale)
-                } else {
-                    Text::Red.get(locale)
-                };
-                let line = if line == ArcLineType::Normal {
-                    Text::Solid.get(locale)
-                } else {
-                    Text::Trace.get(locale)
-                };
-                let _ = write!(lines, "\n{color}/{line}/{curve:?}");
-            }
-            Tool::ArcTap => lines.push_str(if editor.arc_tap_standalone() {
-                Text::Nstandalone.get(locale)
+    let title = if editor.is_dragging_note() {
+        Some(i18n::drag_status(editor).get(locale).into())
+    } else if editor.has_operation() {
+        Some(i18n::builtin(editor.status(), locale).to_owned())
+    } else {
+        (tool != Tool::Select).then(|| format!("{} · {tool:?}", Text::CreationTools.get(locale)))
+    };
+    let details = title.as_ref().and_then(|_| match tool {
+        Tool::Arc => {
+            let (color, line, curve) = editor.creation_arc_options();
+            let (color, swatch) = cursor_arc_color(color);
+            let line = if line == ArcLineType::Normal {
+                Text::Solid
             } else {
-                Text::NonArc.get(locale)
-            }),
-            _ => {}
+                Text::Trace
+            };
+            Some((
+                format!("{} · {} · {curve:?}", color.get(locale), line.get(locale)),
+                Some(swatch),
+            ))
         }
-    }
-    if editor.has_operation() && !editor.is_dragging_note() {
-        lines.push('\n');
-        lines.push_str(i18n::builtin(editor.status(), locale));
-    }
-    if let Some(anchor) = editor.range_anchor() {
-        lines.push_str(&i18n::nrange_starts_at(locale, anchor.0));
-    }
-    if let Some(time) = time
+        Tool::ArcTap => {
+            let label = if editor.arc_tap_standalone() {
+                Text::Standalone
+            } else {
+                Text::Attached
+            };
+            Some((label.get(locale).into(), None))
+        }
+        _ => None,
+    });
+    let position = viewport.wall_hit.map(|hit| {
+        let [x, y] = hit.coordinates;
+        format!("({x:.2}, {y:.2})")
+    });
+    let sample = if let Some(time) = time
         && let [id] = editor.selection()
         && let Some(note) = editor.chart().locate_note(*id)
         && note.child.is_none()
@@ -1004,14 +1013,166 @@ pub(super) fn cursor_information(
     {
         let fraction = arc.spec.fraction_at(time);
         let [x, y] = arc.spec.coordinates_at(fraction);
-        lines.push_str(&format!("\nArc: {:.2}%, {x:.2}, {y:.2}", fraction * 100.));
+        Some(format!("{:.1}% · ({x:.2}, {y:.2})", fraction * 100.))
+    } else {
+        None
+    };
+    let anchor = editor.range_anchor().map(|time| format!("{} ms", time.0));
+    let auxiliary = [
+        (Text::Position, position, 21.),
+        (Text::ArcSample, sample, 17.),
+        (Text::RangeStart, anchor, 21.),
+    ];
+    let auxiliary_rows = auxiliary
+        .iter()
+        .filter(|(_, value, _)| value.is_some())
+        .count();
+    let separator = time.is_some() && auxiliary_rows > 0;
+    let height = 28.
+        + if title.is_some() { 36. } else { 0. }
+        + if time.is_some() { 56. } else { 0. }
+        + auxiliary_rows as f32 * 28.
+        + if separator { 11. } else { 0. };
+    let Some(rect) = cursor_information_rect(layout, height, right_panel_width) else {
+        return;
+    };
+    let (fill, stroke) = if ui.colors.surface[0] < 128 {
+        ([32, 32, 38, 224], [255, 255, 255, 28])
+    } else {
+        ([250, 250, 252, 232], [212, 212, 222, 220])
+    };
+    ui.shadow(rect, Elevation::Flyout);
+    ui.card(rect, fill, stroke);
+    let content = rect.inset(14.);
+    let mut y = content.y;
+    if let Some(title) = title {
+        let badge_width = if details.is_some() {
+            content.width * 0.55
+        } else {
+            content.width
+        };
+        let badge = Rect::new(content.x, y, badge_width, 29.);
+        let accent = if editor.has_operation() || editor.is_dragging_note() {
+            ui.colors.accent
+        } else {
+            ui.colors.selected
+        };
+        let mut badge_fill = ui.colors.selected;
+        badge_fill[3] = 160;
+        ui.card(badge, badge_fill, [0; 4]);
+        ui.tint(
+            Rect::new(badge.x + 3., badge.y + 5., 3., 19.),
+            Sprite::Card,
+            accent,
+        );
+        ui.fitted_text(
+            badge.inset(5.),
+            title,
+            19.,
+            ui.colors.accent,
+            Font::Semibold,
+        );
+        if let Some((detail, swatch)) = details {
+            let mut chip = Rect::new(
+                badge.right() + 6.,
+                y,
+                content.right() - badge.right() - 6.,
+                29.,
+            );
+            if let Some(color) = swatch {
+                let dot = Rect::new(chip.x, y + 10., 9., 9.);
+                ui.tint(dot, Sprite::Card, color);
+                chip.x += 12.;
+                chip.width -= 12.;
+            }
+            ui.fitted_text(chip, detail, 17., ui.colors.secondary, Font::Semibold);
+        }
+        y += 36.;
     }
-    let lines = lines.trim_start_matches('\n');
-    let height = lines.lines().count() as f32 * 27. + 18.;
-    let x = layout.bounds.width - 640.;
-    let rect = Rect::new(x, 80., 268., height);
-    ui.surface(rect);
-    ui.text(rect.inset(8.), lines, 23., ui.colors.text, Align::Left);
+    if let Some(time) = time {
+        for (label, ms) in [
+            (Text::MusicTime, time.0 + editor.chart().audio_offset.0),
+            (Text::ChartTime, time.0),
+        ] {
+            cursor_value(
+                ui,
+                Rect::new(content.x, y, content.width, 28.),
+                label,
+                format!("{ms} ms"),
+                21.,
+            );
+            y += 28.;
+        }
+    }
+    if separator {
+        ui.fill(Rect::new(content.x, y + 5., content.width, 1.), stroke);
+        y += 11.;
+    }
+    for (label, value, size) in auxiliary {
+        if let Some(value) = value {
+            cursor_value(
+                ui,
+                Rect::new(content.x, y, content.width, 28.),
+                label,
+                value,
+                size,
+            );
+            y += 28.;
+        }
+    }
+}
+
+fn cursor_information_rect(layout: &Layout, height: f32, right_panel_width: f32) -> Option<Rect> {
+    let left = layout.left_rail
+        + if layout.properties_docked {
+            Layout::PROPERTIES
+        } else {
+            0.
+        }
+        + 14.;
+    let song_left = layout.bounds.width * (1509.3334 / 1920.);
+    let right = song_left.min(layout.bounds.width - layout.right_rail - right_panel_width) - 18.;
+    let width = (right - left).min(292.);
+    let y = layout.bar_height + 14.;
+    (width >= 240. && y + height <= layout.bounds.bottom() - layout.bar_height)
+        .then(|| Rect::new(right - width, y, width, height))
+}
+
+fn cursor_arc_color(color: i32) -> (Text, [u8; 4]) {
+    match color {
+        0 => (Text::Blue, [72, 168, 255, 255]),
+        1 => (Text::Red, [240, 96, 132, 255]),
+        2 => (Text::Green, [76, 196, 128, 255]),
+        _ => (Text::Gray, [168, 174, 186, 255]),
+    }
+}
+
+fn cursor_value(ui: &mut Frame, row: Rect, label: Text, value: String, size: f32) {
+    let label_width = if label == Text::ArcSample {
+        34.
+    } else {
+        row.width * 0.43
+    };
+    ui.text(
+        Rect::new(row.x, row.y, label_width, row.height),
+        label.get(ui.font_locale),
+        19.,
+        ui.colors.secondary,
+        Align::Left,
+    );
+    let value_x = row.x + label_width + 5.;
+    let value_width = row.right() - value_x;
+    let size = size.min(value_width / (value.len() as f32 * 0.64));
+    ui.hud_label(
+        Rect::new(value_x, row.y, value_width, row.height),
+        value,
+        size,
+        ui.colors.text,
+        TextEffect::None,
+        Align::Right,
+        Font::Semibold,
+        true,
+    );
 }
 
 #[cfg(test)]
@@ -1021,6 +1182,103 @@ mod tests {
     use arco_editor::ParamValue;
     use arco_presentation::ui::FontLocale;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn cursor_card_draws_tabular_values_and_four_arc_colors_inside_the_rails() {
+        use super::{
+            Align, Editor, Font, Frame, Layout, Sprite, TextEffect, Tool, cursor_information,
+        };
+        use arco_presentation::{
+            playfield::{Playfield, WallHit},
+            ui::{Paint, Palette},
+        };
+
+        let mut editor = Editor::new(arco_chart::Chart::default());
+        editor.activate(Tool::Arc);
+        for (size, dark, right_panel, color, name, swatch) in [
+            ([800, 450], false, 0., 0, "Blue", [72, 168, 255, 255]),
+            (
+                [960, 720],
+                true,
+                Layout::TIMING,
+                1,
+                "Red",
+                [240, 96, 132, 255],
+            ),
+            ([1920, 1080], false, 0., 2, "Green", [76, 196, 128, 255]),
+            ([2560, 1080], true, 0., 3, "Gray", [168, 174, 186, 255]),
+        ] {
+            let layout = Layout::desktop(size, 0., 1., true).unwrap();
+            let mut playfield = Playfield::default();
+            let mut viewport = playfield.prepare_frame(layout.viewport().unwrap(), None);
+            viewport.track_time = Some(ChartTimeMs(-125));
+            viewport.wall_hit = Some(WallHit {
+                position: [0.; 3],
+                coordinates: [0.51, 0.79],
+            });
+            editor.set_creation_arc_color(color);
+            let mut ui = Frame::new(None, None);
+            ui.font_locale = FontLocale::EnUs;
+            ui.colors = if dark { Palette::DARK } else { Palette::LIGHT };
+            cursor_information(&mut ui, &viewport, &editor, &layout, right_panel);
+
+            let [
+                Paint::Shadow { color: shadow, .. },
+                Paint::Surface {
+                    rect,
+                    sprite: Sprite::Card,
+                    fill,
+                    ..
+                },
+                ..,
+            ] = ui.paint.as_slice()
+            else {
+                panic!("expected a shadow followed by the acrylic card");
+            };
+            assert_eq!(*shadow, ui.colors.shadow_flyout);
+            assert_eq!(
+                *fill,
+                if dark {
+                    [32, 32, 38, 224]
+                } else {
+                    [250, 250, 252, 232]
+                }
+            );
+            assert_eq!(rect.y, layout.bar_height + 14.);
+            assert!(rect.x >= layout.left_rail + 14.);
+            assert!(
+                rect.right()
+                    <= (layout.bounds.width * (1509.3334 / 1920.))
+                        .min(layout.bounds.width - layout.right_rail - right_panel)
+                        - 18.
+            );
+            assert!(ui.hit(rect.center()).is_none());
+            assert!(
+                ui.paint
+                    .iter()
+                    .any(|paint| matches!(paint, Paint::Image { color, .. } if *color == swatch))
+            );
+            assert!(ui.paint.iter().any(
+                |paint| matches!(paint, Paint::Label { value, .. } if value.starts_with(name))
+            ));
+            let values: Vec<_> = ui
+                .paint
+                .iter()
+                .filter_map(|paint| match paint {
+                    Paint::HudLabel {
+                        value,
+                        align: Align::Right,
+                        effect: TextEffect::None,
+                        font: Font::Semibold,
+                        tabular: true,
+                        ..
+                    } => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(values, ["-125 ms", "-125 ms", "(0.51, 0.79)"]);
+        }
+    }
 
     #[test]
     fn external_tool_parameter_draft_parses_defaults_and_edited_values() {

@@ -85,6 +85,13 @@ impl ViewportWindow {
         let locale = self.preferences.ui_locale;
         match action {
             Action::SettingsPage(page) => {
+                if page == arco_presentation::ui::SettingsPage::RadialMenu
+                    && self.ui.panel == Some(Panel::Settings)
+                    && self.ui.settings_page == page
+                    && self.ui.radial.is_some()
+                {
+                    return Ok(());
+                }
                 self.show_ui_panel(page.panel());
                 self.ui.panel_opened = None;
                 self.ui.settings_page = page;

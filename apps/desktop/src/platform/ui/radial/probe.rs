@@ -254,7 +254,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
         &editor.preview().unwrap().notes[0].event.kind,
         EventKind::Tap(tap) if tap.lane == GroundLane::Number(4)
     ));
-    let before = aim(app, Action::Radial(R::Preview(2))).center();
+    let before = aim(app, Action::Radial(R::Item(2))).center();
 
     for slot in 0..8 {
         aim(app, Action::Radial(R::Direction(slot)));
@@ -263,7 +263,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     let draft = app.ui.radial.as_ref().unwrap();
     assert_eq!(draft.page().layout, arco_editor::MenuLayout::Fixed);
     assert_eq!(draft.item().and_then(|item| item.direction), Some(4));
-    let after = aim(app, Action::Radial(R::Preview(2))).center();
+    let after = aim(app, Action::Radial(R::Item(2))).center();
     assert_ne!(before, after);
     let layout = app.ui_layout(Instant::now()).unwrap();
     let frame = app.ui_frame(&layout);
@@ -275,7 +275,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
         .save(root.join("wheel-settings.png"))
         .unwrap();
 
-    press(app, R::Preview(0));
+    press(app, R::Item(0));
     assert_eq!(
         app.ui
             .radial
@@ -329,14 +329,13 @@ fn check_fitted_wheel(app: &mut ViewportWindow, root: &Path) {
     field(app, F::Label, chinese);
     press(app, R::Item(5));
     field(app, F::Label, mixed);
-    press(app, R::PreviewState(1));
     let _ = app.window.request_inner_size(PhysicalSize::new(800, 450));
     app.draw().unwrap();
     let layout = app.ui_layout(Instant::now()).unwrap();
     let frame = app.ui_frame(&layout);
     assert_eq!(app.window.inner_size(), PhysicalSize::new(800, 450));
     assert_fitted_wheel(&frame, chinese, mixed, 186.);
-    assert_eq!(fitted_label_copies(&frame, mixed), 4);
+    assert_eq!(fitted_label_copies(&frame, mixed), 1);
     let scene =
         app.playfield
             .prepare_preview(layout.viewport().unwrap(), None, app.chart.preview());
@@ -408,23 +407,24 @@ fn configure_menu(app: &mut ViewportWindow, root: &Path) -> arco_editor::RadialM
     field(app, F::Title, "常用工具");
     press(app, R::NewPage);
     field(app, F::Title, "工具动作");
-    press(app, R::Layout);
+    press(app, R::Layout(true));
     add_command(app, "tool.arc.set_curve");
-    field(app, F::Param(0), "si");
+    press(app, R::ParamChoice(0, 2));
     field(app, F::Label, "曲线 Si");
     add_command(app, "tool.arc.set_curve");
-    field(app, F::Param(0), "so");
+    press(app, R::ParamChoice(0, 3));
     field(app, F::Label, "曲线 So");
     press(app, R::Direction(3));
     add_command(app, "edit.mirror");
     add_command(app, "place.lua");
-    press(app, R::PreviewState(1));
     let initial = app.chart.editor.chart().events().len();
-    click(app, Action::Radial(R::Preview(3)));
+    press(app, R::Item(3));
     assert_eq!(app.chart.editor.chart().events().len(), initial);
     assert!(app.chart.editor.active_prompt().is_none());
     press(app, R::Entry(1));
-    press(app, R::Link);
+    press(app, R::AddCommand);
+    press(app, R::PickerCategory(4));
+    press(app, R::Pick(1));
     field(app, F::Search, "常用工具");
     press(app, R::Pick(0));
     let exported = root.join("exported.json");
@@ -585,7 +585,13 @@ fn show_settings(app: &mut ViewportWindow) {
 }
 
 fn add_command(app: &mut ViewportWindow, search: &str) {
-    press(app, R::AddCommand);
+    let draft = app.ui.radial.as_ref().unwrap();
+    let add = if draft.page().layout == arco_editor::MenuLayout::Fixed {
+        R::AddAtDirection(draft.free_direction().unwrap())
+    } else {
+        R::AddCommand
+    };
+    press(app, add);
     field(app, F::Search, search);
     press(app, R::Pick(0));
 }

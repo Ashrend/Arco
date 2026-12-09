@@ -23,6 +23,43 @@ macro_rules! catalog {
 
 #[rustfmt::skip]
 catalog! {
+    MusicTime => "音乐时间", "音樂時間", "音楽時刻", "Audio time";
+    Position => "空间坐标", "空間座標", "空間座標", "Position";
+    RangeStart => "段落起点", "段落起點", "範囲の始点", "Range start";
+    ArcSample => "Arc", "Arc", "Arc", "Arc";
+    Standalone => "单独", "單獨", "単独", "Standalone";
+    Attached => "附着", "附着", "接続", "Attached";
+    NormalMenuScene => "常规右键", "一般右鍵", "通常メニュー", "Standard menu";
+    CreationMenuScene => "点立得右键", "點立得右鍵", "作成メニュー", "Creation menu";
+    OperationMenuScene => "操作中右键", "操作中右鍵", "操作中メニュー", "During operations";
+    FixedEightDirections => "8 方向固定", "8 方向固定", "8 方向固定", "8 fixed directions";
+    EvenSpacing => "自动均分", "自動均分", "等間隔", "Even spacing";
+    TryMenu => "试用菜单", "試用選單", "メニューを試す", "Try menu";
+    AddToDirection => "点击添加到此方向", "點擊新增到此方向", "この方向に追加", "Add here";
+    SelectOrOpenChild => "点击选中 · 进入子菜单", "點擊選取 · 進入子選單", "クリックで選択・展開", "Select · Open submenu";
+    OpenChildMenu => "进入子菜单编辑 ›", "進入子選單編輯 ›", "サブメニューを編集 ›", "Edit submenu ›";
+    DisplayName => "显示名称", "顯示名稱", "表示名", "Display name";
+    AdvancedOptions => "高级选项", "進階選項", "詳細オプション", "Advanced options";
+    Visibility => "显示条件", "顯示條件", "表示条件", "Visibility";
+    WhenAvailable => "自动（可用时显示）", "自動（可用時顯示）", "自動（利用できる時）", "Auto (when available)";
+    ChangeDirection => "点击换位", "點擊換位", "方向を変更", "Click to swap";
+    SwapWithDirection => "点击与该方向互换", "點擊與此方向互換", "この方向と入れ替え", "Swap with this direction";
+    CommonEditing => "常用编辑", "常用編輯", "よく使う編集", "Common editing";
+    AllFunctions => "全部", "全部", "すべて", "All";
+    CreationAndTools => "创建与工具", "建立與工具", "作成・ツール", "Creation & tools";
+    SubmenusAndExtensions => "子菜单与扩展", "子選單與擴充", "サブメニュー・拡張", "Submenus & extensions";
+    CreateEmptySubmenu => "+ 新建空白子菜单", "+ 新建空白子選單", "+ 空のサブメニューを作成", "+ New empty submenu";
+    CreateEmptySubmenuDetail => "添加一个可继续编辑的新页面", "新增可繼續編輯的新頁面", "項目を追加できる新しいページを作ります", "Add a new page you can customize";
+    LinkSubmenuDetail => "在这里打开一个现有页面", "在這裡開啟現有頁面", "既存のページをここから開きます", "Open an existing page from this menu";
+    ExtensionSlotDetail => "打开菜单时自动列出可用的功能", "開啟選單時自動列出可用功能", "メニューを開くと利用可能な機能が並びます", "Lists available actions when the menu opens";
+    ExternalToolDetail => "运行已安装的外置工具", "執行已安裝的外置工具", "インストール済みの外部ツールを実行します", "Run an installed external tool";
+    ToggleGridDetail => "显示或隐藏编辑网格", "顯示或隱藏編輯格線", "編集グリッドの表示を切り替えます", "Show or hide the editing grid";
+    SaveAndApply => "保存并应用", "儲存並套用", "保存して適用", "Save and apply";
+    UnsavedChanges => "有未保存的更改", "有未儲存的變更", "未保存の変更", "Unsaved changes";
+    AddWheelAction => "+ 添加功能", "+ 新增功能", "+ 機能を追加", "+ Add action";
+    ChangeWheelAction => "更换功能", "更換功能", "機能を変更", "Change action";
+    PreviousSector => "上一项", "上一項", "前の項目", "Previous item";
+    NextSector => "下一项", "下一項", "次の項目", "Next item";
     McpBind => "无法启动 MCP 服务", "無法啟動 MCP 服務", "MCP サーバーを起動できません", "Could not start the MCP server";
     McpLocalPort => "读取本地监听端口失败", "無法讀取本機連接埠", "ローカルポートを取得できません", "Could not read the local port";
     McpSocket => "配置监听套接字失败", "無法設定監聽通訊端", "待ち受けソケットを設定できません", "Could not configure the listening socket";
@@ -535,9 +572,9 @@ catalog! {
     Export => "生成…", "生成…", "出力…", "Export…";
     Normal => "普通", "普通", "通常", "Normal";
     Busy => "操作中", "操作中", "操作中", "Busy";
-    AllPages => "所有页面", "所有頁面", "全ページ", "All pages";
-    ImportJson => "导入 JSON", "導入 JSON", "JSON 読込", "Import JSON";
-    ExportJson => "导出 JSON", "導出 JSON", "JSON 書出", "Export JSON";
+    AllPages => "全部页面", "全部頁面", "全ページ", "All pages";
+    ImportJson => "导入", "匯入", "読み込む", "Import";
+    ExportJson => "导出", "匯出", "書き出す", "Export";
     ApplyChanges => "应用更改", "應用更改", "変更を適用", "Apply changes";
     EditLayout => "编辑布局", "編輯佈局", "配置を編集", "Edit layout";
     LivePreview => "实际效果", "實際效果", "動作プレビュー", "Live preview";
@@ -547,7 +584,7 @@ catalog! {
     RadialPreview => "环型预览", "環型預覽", "円形プレビュー", "Radial preview";
     ClickASectorToSelectIt => "点击扇区选中", "點擊扇區選中", "扇形をクリックして選択", "Click a sector to select it";
     UnavailableSectorsHint => "灰色扇区在当前情境下不可用", "灰色扇區在目前情境下不可用", "灰色の項目は現在使用できません", "Gray sectors are unavailable here";
-    BackOneLevel => "返回上一层预览", "返回上一層預覽", "前の階層に戻る", "Back one level";
+    BackOneLevel => "返回上一级", "返回上一層", "前の階層に戻る", "Back one level";
     FixedDirections => "布局：固定八向", "佈局：固定八向", "固定 8 方向", "Fixed directions";
     AutoLayout => "布局：自动排列", "佈局：自動排列", "自動配置", "Auto layout";
     UseAutoLayoutForMoreThan8 => "超过 8 项仅支持自动排列", "超過 8 項僅支持自動排列", "9 項目以上は自動配置のみ使用できます", "Use auto layout for more than 8 items";
@@ -555,19 +592,19 @@ catalog! {
     AddAnItemToAssignADirection => "添加菜单项后可指定方向", "添加選單項後可指定方向", "項目を追加して方向を指定してください", "Add an item to assign a direction";
     ThisPage => "本层", "本層", "この階層", "This page";
     Parent => "上一层", "上一層", "親階層", "Parent";
-    DeletePage => "删除本层", "刪除本層", "階層を削除", "Delete page";
+    DeletePage => "删除此页", "刪除此頁", "ページを削除", "Delete page";
     NoItemsYetAddOneBelow => "本层暂无菜单项，请在下方添加", "本層暫無選單項，請在下方添加", "項目がありません。下から追加してください。", "No items yet. Add one below.";
     Previous => "上一页", "上一頁", "前へ", "Previous";
     Next => "下一页", "下一頁", "次へ", "Next";
     AddCommand => "添加命令", "添加命令", "コマンド追加", "Add command";
     NewSubmenu => "新建子菜单", "新建子選單", "サブメニュー作成", "New submenu";
-    LinkSubmenu => "引用子菜单", "引用子選單", "サブメニュー参照", "Link submenu";
+    LinkSubmenu => "链接已有页面", "連結現有頁面", "既存ページにリンク", "Link existing page";
     AddSlot => "添加扩展槽", "添加擴展槽", "拡張枠を追加", "Add slot";
     SelectASectorOrListItemTo => "选中左侧轮盘扇区或上方项目以编辑属性", "選中左側輪盤扇區或上方項目以編輯屬性", "扇形か一覧の項目を選んで属性を編集します", "Select a sector or list item to edit its properties";
     Name => "名称", "名稱", "名前", "Name";
     MoveUp => "上移", "上移", "上へ", "Move up";
     MoveDown => "下移", "下移", "下へ", "Move down";
-    MoveToPage => "移至页面", "移至頁面", "ページを移動", "Move to page";
+    MoveToPage => "移动到其他页面", "移至其他頁面", "別のページへ移動", "Move to page";
     RemoveItem => "删除此项", "刪除此項", "項目を削除", "Remove item";
     Available => "命令可用", "命令可用", "使用可能", "Available";
     CustomRule => "已有规则", "已有規則", "既存のルール", "Custom rule";
@@ -1002,6 +1039,15 @@ pub fn nposition(
         FontLocale::EnUs => format!("\nPosition: ({x:.2},{y:.2})"),
     }
 }
+pub fn radial_item_index(locale: FontLocale, index: usize) -> String {
+    match locale {
+        FontLocale::ZhCn => format!("第 {index} 项"),
+        FontLocale::ZhHk => format!("第 {index} 項"),
+        FontLocale::JaJp => format!("{index} 番目"),
+        FontLocale::EnUs => format!("Item {index}"),
+    }
+}
+
 pub fn ntool(locale: FontLocale, tool: impl std::fmt::Debug) -> String {
     match locale {
         FontLocale::ZhCn => format!("\n点立得: {tool:?}"),

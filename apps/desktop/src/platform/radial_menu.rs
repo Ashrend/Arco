@@ -2,9 +2,9 @@ use arco_presentation::ui::i18n::{self, Text};
 use std::{fs, io, path::PathBuf};
 
 use arco_editor::{
-    Availability, CommandArgs, CommandId, CommandInvocation, CommandReadContext, CommandRegistry,
-    EditOrigin, MenuNode, MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel,
-    RadialMenuProfile, ResolvedMenuItem, TargetSelector,
+    Availability, CommandArgs, CommandCategory, CommandId, CommandInvocation, CommandReadContext,
+    CommandRegistry, EditOrigin, MenuNode, MenuScript, ParamSpec, ParamType, ParamValue,
+    RadialMenuModel, RadialMenuProfile, ResolvedMenuItem, TargetSelector,
 };
 use arco_script::{ScriptToolInfo, ScriptToolKind};
 
@@ -41,12 +41,20 @@ impl MenuBinding {
 
 pub(super) struct MenuCommand {
     pub label: String,
-    pub detail: String,
+    pub description: String,
+    pub category: CommandCategory,
     pub binding: MenuBinding,
     pub params: Vec<ParamSpec>,
 }
 
 impl MenuCommand {
+    pub(super) fn key(&self) -> &str {
+        match &self.binding {
+            MenuBinding::Native(id) => id.as_str(),
+            MenuBinding::Script(script) => &script.file,
+        }
+    }
+
     pub(super) fn display_label<'a>(
         &self,
         label: &'a str,
@@ -187,7 +195,8 @@ impl ViewportWindow {
             .filter(|desc| desc.id.as_str() != "edit.transfer_mirror")
             .map(|desc| MenuCommand {
                 label: desc.title.clone(),
-                detail: desc.id.as_str().to_owned(),
+                description: desc.description.clone(),
+                category: desc.category,
                 binding: MenuBinding::Native(desc.id.clone()),
                 params: desc.params.clone(),
             })
@@ -195,7 +204,8 @@ impl ViewportWindow {
         commands.extend(creation_presets(&self.commands));
         commands.push(MenuCommand {
             label: Text::ToggleGrid.get(locale).into(),
-            detail: "view.toggle_grid".into(),
+            description: Text::ToggleGridDetail.get(locale).into(),
+            category: CommandCategory::View,
             binding: MenuBinding::Native(CommandId::new("view.toggle_grid")),
             params: vec![],
         });
@@ -208,7 +218,8 @@ impl ViewportWindow {
             self.global_menu_tool(&script)?;
             Some(MenuCommand {
                 label: tool.name.clone(),
-                detail: tool.source_name.clone(),
+                description: Text::ExternalToolDetail.get(locale).into(),
+                category: CommandCategory::Script,
                 binding: MenuBinding::Script(script),
                 params: script_params(tool).to_vec(),
             })
@@ -362,14 +373,16 @@ fn creation_presets(registry: &CommandRegistry) -> impl Iterator<Item = MenuComm
         }))
         .filter_map(|(label, command, parameter, value)| {
             let id = CommandId::new(command);
-            let mut params = registry.descriptor(&id)?.params.clone();
+            let descriptor = registry.descriptor(&id)?;
+            let mut params = descriptor.params.clone();
             params
                 .iter_mut()
                 .find(|spec| spec.name == parameter)?
                 .default = Some(value);
             Some(MenuCommand {
                 label: label.into(),
-                detail: command.into(),
+                description: descriptor.description.clone(),
+                category: descriptor.category,
                 binding: MenuBinding::Native(id),
                 params,
             })
@@ -493,7 +506,7 @@ mod tests {
                 )
         {
             assert_eq!(preset.label, label);
-            assert_eq!(preset.detail, id);
+            assert_eq!(preset.key(), id);
             assert_eq!(preset.params.len(), 1);
             assert_eq!(preset.params[0].name, key);
             assert_eq!(preset.params[0].default.as_ref(), Some(&value));
