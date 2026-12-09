@@ -214,7 +214,7 @@ impl ViewportWindow {
             if kind == 0 {
                 draw_choices(
                     frame,
-                    layout,
+                    layout.bounds,
                     anchor,
                     &SIDE_LABELS.map(|s| s.get(locale)),
                     Action::SkinSide,
@@ -235,7 +235,7 @@ impl ViewportWindow {
                 });
                 draw_choices(
                     frame,
-                    layout,
+                    layout.bounds,
                     anchor,
                     &labels,
                     |index| Action::SkinChoice(kind, (start + usize::from(index)) as u16),

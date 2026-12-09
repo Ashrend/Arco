@@ -3,8 +3,8 @@ use super::{Guide, GuideAxis, NoteHit, NoteQuad, Texture, Vertex};
 /// A pixel centre lies at most half a pixel from any line, so this half-width reaches every
 /// pixel a line crosses.
 pub(super) const MINIMUM_HALF_PIXELS: f32 = 0.65;
-pub(super) const EDITOR_GRID_HALF_PIXELS: f32 = 1.65;
-pub(super) const EDITOR_GRID_MAJOR_HALF_PIXELS: f32 = 2.05;
+pub(super) const EDITOR_GRID_HALF_PIXELS: f32 = 1.35;
+pub(super) const EDITOR_GRID_MAJOR_HALF_PIXELS: f32 = 1.75;
 /// The divider skin paints only the middle half of its quad, so the quad needs twice the width.
 pub(super) const DIVIDER_HALF_PIXELS: f32 = 1.3;
 /// Measure bands stay twice as wide as the editor grid line drawn inside them.
@@ -215,12 +215,16 @@ fn stamp_guide(vertices: &mut [Vertex], axis: GuideAxis, minimum: f32) {
     }
 }
 
-pub(super) fn selected_tint(alpha: f32, selected: bool) -> [f32; 4] {
-    if selected {
-        [0.52, 1.0, 0.72, alpha]
-    } else {
-        [1.0, 1.0, 1.0, alpha]
+pub(super) fn draft_tint(alpha: f32) -> [f32; 4] {
+    [0.92, 0.97, 1.0, alpha]
+}
+
+pub(super) fn draft_color(mut color: [f32; 4], alpha: f32) -> [f32; 4] {
+    for (channel, tint) in color[..3].iter_mut().zip(draft_tint(alpha)) {
+        *channel += (tint - *channel) * 0.22;
     }
+    color[3] = alpha;
+    color
 }
 
 pub(super) fn strip(center: f32, half_width: f32) -> [f32; 2] {

@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use arco_chart::{Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId};
+use arco_chart::{
+    ArcLineType, ArcNote, Chart, ChartTimeMs, Event, EventId, EventKind, TimingGroupId,
+};
 use arco_playback::Timeline;
 
 use super::{DraftNote, DraftPreview, Editor, Transaction, select_id};
@@ -55,44 +57,47 @@ pub(super) struct Transfer {
     ghosts: Vec<DraftNote>,
     anchor: ChartTimeMs,
     last_time: Option<ChartTimeMs>,
+    mirrored: bool,
     error: Option<EditError>,
 }
 
 impl Transfer {
     fn new(chart: &Chart, selection: &[EventId], mode: TransferMode) -> Option<Self> {
         let selected: HashSet<_> = selection.iter().copied().collect();
-        let mut items = HashMap::with_capacity(selected.len());
-        for (location, event) in chart.entries() {
-            let mut add = |id, child, original| {
-                items.insert(
-                    id,
-                    TransferItem {
-                        group: location.group,
-                        original,
-                        child,
-                    },
-                );
-            };
-            if selected.contains(&event.id) {
-                add(event.id, None, event.clone());
-            } else if let EventKind::Arc(note) = &event.kind {
-                for child in note
-                    .taps()
-                    .iter()
-                    .filter(|child| selected.contains(&child.id))
+        let mut whole = HashSet::new();
+        let items: Vec<_> = selection
+            .iter()
+            .filter_map(|&id| {
+                let note = chart.locate_note(id)?;
+                let event = note.event;
+                if whole.contains(&event.id)
+                    || (note.child.is_some() && selected.contains(&event.id))
                 {
-                    add(
-                        child.id,
-                        Some(child.id),
-                        event.arc_tap_snapshot(child).unwrap(),
-                    );
+                    return None;
                 }
-            }
-        }
-        let items: Vec<_> = selection.iter().filter_map(|id| items.remove(id)).collect();
+                let child = note.child.filter(|_| {
+                    !matches!(&event.kind, EventKind::Arc(arc)
+                        if is_standalone_carrier(arc)
+                            && arc.taps().iter().all(|tap| selected.contains(&tap.id)))
+                });
+                let original = if let Some(tap) = child {
+                    event.arc_tap_snapshot(tap)?
+                } else {
+                    whole.insert(event.id);
+                    event.clone()
+                };
+                Some(TransferItem {
+                    group: note.location.group,
+                    original,
+                    child: child.map(|tap| tap.id),
+                })
+            })
+            .collect();
         let anchor = items.iter().map(TransferItem::first_timing).min()?;
         let hidden = if mode == TransferMode::Cut {
-            selected
+            let mut hidden = selected;
+            hidden.extend(whole);
+            hidden
         } else {
             HashSet::new()
         };
@@ -103,6 +108,7 @@ impl Transfer {
             ghosts: Vec::new(),
             anchor,
             last_time: None,
+            mirrored: false,
             error: None,
         };
         transfer.update(anchor);
@@ -118,11 +124,25 @@ impl Transfer {
     }
 
     pub fn status(&self) -> &'static str {
-        match (self.mode, self.error) {
-            (_, Some(EditError::ArcTapOutOfRange)) => "ArcTap 超出父 Arc，重新定位",
-            (_, Some(_)) => "时间超出 AFF 范围，重新定位",
-            (TransferMode::Copy, None) => "定位复制",
-            (TransferMode::Cut, None) => "定位剪切",
+        match (self.mode, self.error, self.mirrored) {
+            (_, Some(EditError::ArcTapOutOfRange), _) => "ArcTap 超出父 Arc，重新定位",
+            (_, Some(_), _) => "时间超出 AFF 范围，重新定位",
+            (TransferMode::Copy, None, false) => "定位复制",
+            (TransferMode::Cut, None, false) => "定位剪切",
+            (TransferMode::Copy, None, true) => "定位复制（镜像）",
+            (TransferMode::Cut, None, true) => "定位剪切（镜像）",
+        }
+    }
+
+    pub fn toggle_mirror(&mut self) {
+        self.mirrored = !self.mirrored;
+        if let Some(time) = self.last_time.take() {
+            self.update(time);
+            if self.error == Some(EditError::InvalidTime) {
+                for ghost in self.ghosts.iter_mut().filter(|ghost| !ghost.only_taps) {
+                    mirror_event_kind(&mut ghost.event.kind);
+                }
+            }
         }
     }
 
@@ -145,6 +165,9 @@ impl Transfer {
                         note.update_tap_times(|tap| shifted(tap.timing, offset))?;
                     } else {
                         shift_note(&mut event, offset)?;
+                        if self.mirrored {
+                            mirror_event_kind(&mut event.kind);
+                        }
                     }
                     if let EventKind::Arc(note) = &event.kind
                         && note.taps().iter().any(|tap| {
@@ -189,6 +212,18 @@ impl TransferItem {
 }
 
 impl Editor {
+    pub fn is_transferring(&self) -> bool {
+        self.transfer.is_some()
+    }
+
+    pub fn toggle_transfer_mirror(&mut self) -> Result<bool, EditError> {
+        let Some(transfer) = &mut self.transfer else {
+            return Ok(false);
+        };
+        transfer.toggle_mirror();
+        Ok(true)
+    }
+
     pub fn begin_transfer(&mut self, mode: TransferMode) -> Result<(), EditError> {
         self.require_idle()?;
         self.transfer = Some(
@@ -242,18 +277,7 @@ impl Editor {
 
     pub fn mirror_selection(&mut self) -> Result<(), EditError> {
         self.require_idle()?;
-        self.edit_selected_notes("镜像所选音符", |kind| match kind {
-            EventKind::Tap(note) => note.lane = note.lane.mirrored(),
-            EventKind::Hold(note) => note.lane = note.lane.mirrored(),
-            EventKind::Arc(note) => {
-                note.spec.start_position[0] = 1.0 - note.spec.start_position[0];
-                note.spec.end_position[0] = 1.0 - note.spec.end_position[0];
-                if note.spec.color < 2 {
-                    note.spec.color = 1_i32.wrapping_sub(note.spec.color);
-                }
-            }
-            _ => {}
-        });
+        self.edit_selected_notes("镜像所选音符", mirror_event_kind);
         Ok(())
     }
 
@@ -360,6 +384,32 @@ impl Editor {
     }
 }
 
+pub(crate) fn is_standalone_carrier(arc: &ArcNote) -> bool {
+    arc.spec.line_type != ArcLineType::Normal
+        && arc
+            .spec
+            .end_timing
+            .0
+            .checked_sub(arc.spec.timing.0)
+            .is_some_and(|duration| (0..=1).contains(&duration))
+        && !arc.taps().is_empty()
+}
+
+pub(crate) fn mirror_event_kind(kind: &mut EventKind) {
+    match kind {
+        EventKind::Tap(note) => note.lane = note.lane.mirrored(),
+        EventKind::Hold(note) => note.lane = note.lane.mirrored(),
+        EventKind::Arc(note) => {
+            note.spec.start_position[0] = 1.0 - note.spec.start_position[0];
+            note.spec.end_position[0] = 1.0 - note.spec.end_position[0];
+            if note.spec.color < 2 {
+                note.spec.color = 1_i32.wrapping_sub(note.spec.color);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn shift_note(event: &mut Event, offset: i128) -> Result<(), EditError> {
     match &mut event.kind {
         EventKind::Tap(note) => note.timing = shifted(note.timing, offset)?,
@@ -389,4 +439,70 @@ fn shifted(time: ChartTimeMs, offset: i128) -> Result<ChartTimeMs, EditError> {
 
 fn approximately(a: f32, b: f32) -> bool {
     (a - b).abs() < (1e-6 * a.abs().max(b.abs())).max(8.0 * f32::from_bits(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use arco_chart::{GroundLane, Tap};
+
+    use super::*;
+
+    #[test]
+    fn selecting_every_carrier_tap_deletes_or_cuts_the_whole_trace() {
+        let mut chart = Chart::default();
+        let parents = [0, 1].map(|duration| {
+            let mut spec = super::super::draft::standalone(ChartTimeMs(100), [0.25, 0.5], 0);
+            spec.end_timing = ChartTimeMs(100 + duration);
+            chart.push_arc(spec, [ChartTimeMs(100); 2])
+        });
+        let children: Vec<_> = chart
+            .events()
+            .iter()
+            .flat_map(|event| match &event.kind {
+                EventKind::Arc(arc) => arc.taps().iter().map(|tap| tap.id),
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut editor = Editor::new(chart);
+        editor.set_selection(children.iter().copied());
+        editor.delete_selection();
+        assert!(editor.chart().events().is_empty());
+        editor.undo();
+        editor.set_selection(children);
+        editor.begin_transfer(TransferMode::Cut).unwrap();
+        let preview = editor.preview().unwrap();
+        assert!(parents.into_iter().all(|id| preview.hides(id)));
+        assert!(editor.confirm_transfer(ChartTimeMs(300), false));
+        assert_eq!(
+            editor
+                .chart()
+                .events()
+                .iter()
+                .map(|event| event.kind.timing())
+                .collect::<Vec<_>>(),
+            [ChartTimeMs(300); 2]
+        );
+        editor.undo();
+        assert!(parents.into_iter().all(|id| editor.chart().contains_id(id)));
+    }
+
+    #[test]
+    fn copy_mirror_updates_the_current_preview_and_commits_its_lane() {
+        let mut chart = Chart::default();
+        let lane = GroundLane::Number(1);
+        let source = chart.push_event(EventKind::Tap(Tap {
+            timing: ChartTimeMs(100),
+            lane,
+        }));
+        let mut editor = Editor::new(chart);
+        editor.set_selection([source]);
+        editor.begin_transfer(TransferMode::Copy).unwrap();
+        editor.toggle_transfer_mirror().unwrap();
+        assert_eq!(editor.status(), "定位复制（镜像）");
+        let ghost = &editor.preview().unwrap().notes[0].event.kind;
+        assert!(matches!(ghost, EventKind::Tap(tap) if tap.lane == lane.mirrored()));
+        assert!(editor.confirm_transfer(ChartTimeMs(300), false));
+        assert!(matches!(&editor.chart().events()[1].kind,
+            EventKind::Tap(tap) if tap.timing == ChartTimeMs(300) && tap.lane == lane.mirrored()));
+    }
 }

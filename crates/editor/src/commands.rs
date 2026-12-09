@@ -8,7 +8,9 @@ use arco_playback::Timeline;
 
 use crate::{
     ChangeSet, EditOrigin, Editor, EngineError, EngineErrorKind, EventPatch, NoteFilter,
-    ReselectField, Tool, Transaction, TransferMode, batch::valid_time, draft,
+    ReselectField, Tool, Transaction, TransferMode,
+    batch::{mirror_event_kind, valid_time},
+    draft,
 };
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -545,6 +547,27 @@ fn register_builtins(reg: &mut CommandRegistry) {
     );
 
     add(
+        "edit.transfer_mirror",
+        "镜像",
+        CommandCategory::Edit,
+        "水平镜像定位复制或剪切的预览",
+        vec![],
+        false,
+        false,
+        |ctx| {
+            if ctx.editor.is_transferring() {
+                Availability::Enabled
+            } else {
+                Availability::Hidden
+            }
+        },
+        |ctx, _| {
+            ctx.editor.toggle_transfer_mirror()?;
+            Ok(CommandOutcome::default())
+        },
+    );
+
+    add(
         "edit.mirror",
         "镜像",
         CommandCategory::Edit,
@@ -563,22 +586,16 @@ fn register_builtins(reg: &mut CommandRegistry) {
             let ids: HashSet<_> = ctx.resolve_targets(&inv.target).into_iter().collect();
             let mut tx = Transaction::new("镜像音符").with_origin(inv.origin.clone());
             for (_, before) in ctx.editor.chart().entries() {
-                if !ids.contains(&before.id) {
+                if !ids.contains(&before.id)
+                    || !matches!(
+                        before.kind,
+                        EventKind::Tap(_) | EventKind::Hold(_) | EventKind::Arc(_)
+                    )
+                {
                     continue;
                 }
                 let mut after = before.clone();
-                match &mut after.kind {
-                    EventKind::Tap(note) => note.lane = note.lane.mirrored(),
-                    EventKind::Hold(note) => note.lane = note.lane.mirrored(),
-                    EventKind::Arc(note) => {
-                        note.spec.start_position[0] = 1.0 - note.spec.start_position[0];
-                        note.spec.end_position[0] = 1.0 - note.spec.end_position[0];
-                        if note.spec.color < 2 {
-                            note.spec.color = 1_i32.wrapping_sub(note.spec.color);
-                        }
-                    }
-                    _ => continue,
-                }
+                mirror_event_kind(&mut after.kind);
                 if *before != after {
                     tx.replace_event(before.id, after.kind);
                 }

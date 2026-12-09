@@ -256,7 +256,7 @@ fn verify_blank_clicks(app: &mut ViewportWindow) {
 
     for (panel, control) in [
         (Panel::Properties, Action::PinProperties),
-        (Panel::Timing, Action::PinTiming),
+        (Panel::Timing, Action::RefreshTiming),
         (Panel::Groups, Action::Close),
     ] {
         app.chart.editor.set_selection([note]);

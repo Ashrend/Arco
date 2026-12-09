@@ -1,7 +1,7 @@
 use arco_presentation::ui::i18n::{self, Text};
 use std::time::Instant;
 
-use arco_chart::{ChartTimeMs, EventId, EventKind, Timing, TimingGroupAttributes};
+use arco_chart::{ChartTimeMs, EventId, EventKind, SceneControl, Timing, TimingGroupAttributes};
 use arco_presentation::{
     playfield::parse_grid,
     ui::{Action, EditMark, Hit, Panel, Rect, TextField},
@@ -11,7 +11,7 @@ use winit::{
     keyboard::{KeyCode, ModifiersState},
 };
 
-use super::{MarkingMenu, MarkingPage, ViewportWindow};
+use super::{MarkingMenu, MarkingPage, ViewportWindow, panels, scene_control};
 
 mod actions;
 use crate::{
@@ -29,6 +29,15 @@ pub(super) struct TextInput {
     anchor: usize,
     dirty: bool,
     preedit: Option<(String, usize)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PropertiesGesture {
+    resize: bool,
+    pointer: [f32; 2],
+    origin: [f32; 2],
+    size: [f32; 2],
+    scale: f32,
 }
 
 // X11 and Wayland serve the selection while its owner is alive.
@@ -271,6 +280,10 @@ impl ViewportWindow {
                 self.ui.dropdown = None;
             }
             self.ui.pressed = action;
+            if let Some(action @ (Action::DragProperties | Action::ResizeProperties)) = action {
+                self.begin_properties_gesture(action == Action::ResizeProperties);
+                return true;
+            }
             self.ui.slider = hit
                 .filter(|hit| hit.action.is_some_and(is_slider))
                 .map(|hit| hit.rect);
@@ -295,6 +308,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_motion(&mut self) {
+        self.move_properties_gesture();
         self.drag_ui_slider();
         if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned)
             && let Some(layout) = self.ui_layout(Instant::now())
@@ -314,6 +328,59 @@ impl ViewportWindow {
             }
         } else {
             self.ui.menu_hover = None;
+        }
+    }
+
+    fn begin_properties_gesture(&mut self, resize: bool) {
+        let Some((layout, pointer)) = self.ui_layout(Instant::now()).zip(self.pointer) else {
+            return;
+        };
+        let rows = self.properties_row_count();
+        let (origin, scale, _) = self.properties_geometry(&layout, rows);
+        let size = panels::properties_size(&layout, rows);
+        let area = panels::properties_area(&layout);
+        let origin = panels::clamp_properties_origin(area, origin, size, scale);
+        self.ui.properties_gesture = Some(PropertiesGesture {
+            resize,
+            pointer: layout.logical_point(pointer),
+            origin,
+            size,
+            scale,
+        });
+        self.preferences.pin_properties = false;
+        self.preferences.properties_pos = Some(origin);
+        self.preferences.properties_scale = scale;
+        if self.chart.editor.selection().is_empty() {
+            self.show_ui_panel(Panel::Properties);
+            self.ui.panel_opened = None;
+        }
+    }
+
+    fn move_properties_gesture(&mut self) {
+        let Some(gesture) = self.ui.properties_gesture else {
+            return;
+        };
+        let Some((layout, pointer)) = self.ui_layout(Instant::now()).zip(self.pointer) else {
+            return;
+        };
+        let [x, y] = layout.logical_point(pointer);
+        let [dx, dy] = [x - gesture.pointer[0], y - gesture.pointer[1]];
+        let [ox, oy] = gesture.origin;
+        let area = panels::properties_area(&layout);
+        if gesture.resize {
+            let [width, height] = gesture.size;
+            // Project the drag onto the panel diagonal so both axes use the same scale.
+            let delta = (dx * width + dy * height) / (width * width + height * height);
+            let max = panels::properties_max_scale(area, gesture.origin, gesture.size);
+            self.preferences.properties_scale = (gesture.scale + delta)
+                .clamp(crate::project::Preferences::PROPERTIES_SCALE[0], max);
+        } else {
+            self.preferences.properties_pos = Some(panels::clamp_properties_origin(
+                area,
+                [ox + dx, oy + dy],
+                gesture.size,
+                gesture.scale,
+            ));
         }
     }
 
@@ -390,6 +457,12 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn ui_pointer_released(&mut self) {
         let locale = self.preferences.ui_locale;
+        if self.ui.properties_gesture.take().is_some() {
+            self.ui.pressed = None;
+            if let Err(error) = self.preferences.save(&self.preferences_path) {
+                self.announce_error(i18n::could_not_save_settings(locale, error));
+            }
+        }
         if self.ui.slider.take().is_some() && self.ui.pressed == Some(Action::Seek) {
             self.chart.finish_scrub();
         }
@@ -487,26 +560,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_has_slider(&self) -> bool {
-        self.ui.slider.is_some()
-    }
-
-    fn over_docked_timing(&self) -> bool {
-        self.ui.panel.is_none()
-            && self
-                .ui_layout(Instant::now())
-                .zip(self.pointer)
-                .is_some_and(|(layout, p)| {
-                    let [x, y] = layout.logical_point(p);
-                    layout.timing_docked
-                        && (layout.bounds.width
-                            - layout.right_rail
-                            - arco_presentation::ui::Layout::TIMING
-                            ..layout.bounds.width - layout.right_rail)
-                            .contains(&x)
-                        && (super::panels::timing_top(&layout)
-                            ..layout.bounds.height - layout.bar_height)
-                            .contains(&y)
-                })
+        self.ui.slider.is_some() || self.ui.properties_gesture.is_some()
     }
 
     pub(in crate::platform) fn touch_can_scroll(&self) -> bool {
@@ -516,7 +570,6 @@ impl ViewportWindow {
                 self.ui.panel,
                 Some(Panel::Skin | Panel::Hotkeys | Panel::Timing | Panel::Groups)
             )
-            || self.over_docked_timing()
     }
 
     pub(in crate::platform) fn ui_wheel(&mut self, steps: i32) -> bool {
@@ -530,12 +583,21 @@ impl ViewportWindow {
                 |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
             );
         }
-        if self.over_docked_timing()
-            || matches!(
-                self.ui.panel,
-                Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
-            )
-            || self.ui.dropdown.is_some()
+        if self.ui.panel == Some(Panel::Timing) && self.ui.dropdown.is_none() {
+            if let Some(layout) = self.ui_layout(Instant::now()) {
+                let last = self.timing_last_row(&layout);
+                self.ui.scroll = self
+                    .ui
+                    .scroll
+                    .min(last)
+                    .saturating_add_signed(-(steps as isize))
+                    .min(last);
+            }
+            self.window.request_redraw();
+        } else if matches!(
+            self.ui.panel,
+            Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
+        ) || self.ui.dropdown.is_some()
         {
             self.ui.scroll = self.ui.scroll.saturating_add_signed(-(steps as isize)).min(
                 if self.ui.panel == Some(Panel::Hotkeys) {
@@ -782,6 +844,10 @@ impl ViewportWindow {
                 .as_ref()
                 .map(timing_text)
                 .unwrap_or_default(),
+            TextField::SceneControl(id) => self
+                .scene_control(id)
+                .map(scene_control::row_text)
+                .unwrap_or_default(),
             TextField::GroupAttributes(id) => self
                 .chart
                 .editor
@@ -893,6 +959,13 @@ impl ViewportWindow {
                 timing.beats_per_line = parse(beats)?;
                 self.chart.editor.edit_timing(id, timing)?;
             }
+            TextField::SceneControl(id) => {
+                let previous = self
+                    .scene_control(id)
+                    .ok_or(arco_editor::EditError::UnknownEvent)?;
+                let control = scene_control::parse_row(input, previous, locale)?;
+                self.chart.editor.edit_scene_control(id, control)?;
+            }
             TextField::GroupAttributes(id) => {
                 self.chart
                     .editor
@@ -988,12 +1061,21 @@ impl ViewportWindow {
             None
         }
     }
+
+    fn scene_control(&self, id: EventId) -> Option<&SceneControl> {
+        match &self.chart.editor.chart().locate_note(id)?.event.kind {
+            EventKind::SceneControl(control) => Some(control),
+            _ => None,
+        }
+    }
 }
 
 fn is_dropdown(action: Action) -> bool {
     matches!(
         action,
         Action::TimingGroupOptions
+            | Action::SceneControlOptions
+            | Action::SceneControlChoice(_)
             | Action::PropertyOptions(_)
             | Action::SelectLanguage(_)
             | Action::Language

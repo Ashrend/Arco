@@ -79,15 +79,7 @@ pub fn editor_toasts<'a>(
     const BODY: f32 = 22.;
     const TEXT_INSET: f32 = 70.;
     let chrome = 1. - layout.player;
-    let right = layout.bounds.right()
-        - MARGIN
-        - chrome
-            * (layout.right_rail
-                + if layout.timing_docked {
-                    Layout::TIMING
-                } else {
-                    0.
-                });
+    let right = layout.bounds.right() - MARGIN - chrome * layout.right_rail;
     let left = MARGIN
         + chrome
             * (layout.left_rail
@@ -574,13 +566,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
             0.
         })
         * player;
-    let right_shift = (rail
-        + if layout.timing_docked {
-            Layout::TIMING
-        } else {
-            0.
-        })
-        * player;
+    let right_shift = rail * player;
     let rail_top = bar * (1. - player);
     let rail_height = (height - 2. * rail_top).max(0.);
 
@@ -596,7 +582,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         left_bar(frame, layout, state);
     });
 
-    // Right rail slides right (together with docked Timing if pinned) flush with the viewport edge.
+    // Right rail slides right flush with the viewport edge.
     frame.slide_layer([right_shift, 0.], opacity, interactive, |frame| {
         let rect = Rect::new(right, rail_top, rail, rail_height);
         frame.fill(rect, frame.colors.layer);

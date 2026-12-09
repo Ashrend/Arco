@@ -33,6 +33,7 @@ pub(super) fn property_value(value: Property, chart: &ChartView) -> String {
             .0
             .to_string(),
         Property::Color(color) => color.to_string(),
+        Property::Smoothness(value) => value.map_or_else(String::new, |value| value.to_string()),
         Property::Void(is_void) => is_void.to_string(),
         Property::Group(group) => group
             .and_then(|id| chart.editor.chart().timing_group_number(id))
@@ -70,6 +71,14 @@ pub(super) fn parse_property(
                 .find(|(word, _)| *word == text.trim())
                 .ok_or(EditError::InvalidValue)?
                 .1,
+        ),
+        Smoothness => Property::Smoothness(
+            (!matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "" | "default" | "默认" | "預設" | "既定" | "none"
+            ))
+            .then(|| parse(text))
+            .transpose()?,
         ),
         Color => Property::Color(parse(text)?),
         Void => Property::Void(parse(text)?),

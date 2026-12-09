@@ -34,7 +34,7 @@ impl ViewportWindow {
     ) {
         let start = self.ui.scroll.min(self.settings_option_last_row());
         let visible = SETTINGS_VISIBLE_ROWS.min(labels.len());
-        let rect = fit_dropdown(layout, anchor, visible);
+        let rect = fit_dropdown(layout.bounds, anchor, visible);
         frame.flyout(rect);
         for (row, &label) in labels
             .iter()

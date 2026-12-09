@@ -52,7 +52,6 @@ fn checks_text_at_desktop_resolutions_on_vulkan() {
     Preferences {
         appearance: Appearance::Light,
         pin_properties: true,
-        pin_timing: true,
         ui_motion: false,
         playback_sync: false,
         force_audio_sync: false,
@@ -222,11 +221,11 @@ impl ApplicationHandler for Probe {
                 app.show_ui_panel(Panel::Properties);
                 save(app, layout, &output, "properties");
             }
-            Case::Timing if !layout.timing_docked => {
+            Case::Timing => {
                 app.show_ui_panel(Panel::Timing);
                 save(app, layout, &output, "timing");
             }
-            Case::Properties | Case::Timing => {}
+            Case::Properties => {}
             Case::Settings => {
                 app.show_ui_panel(Panel::Settings);
                 if size == [1280, 720] {

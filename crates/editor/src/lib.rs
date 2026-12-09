@@ -680,13 +680,23 @@ impl Editor {
             match self.chart().locator(id) {
                 Some(EntityLocator::Event(_)) => events.push(id),
                 Some(EntityLocator::ArcTap { parent, .. }) if !ids.contains(&parent) => {
-                    taps.push(id);
+                    let carrier = self.chart().locate_note(parent).is_some_and(|note| {
+                        matches!(&note.event.kind, EventKind::Arc(arc)
+                            if batch::is_standalone_carrier(arc)
+                                && arc.taps().iter().all(|tap| ids.contains(&tap.id)))
+                    });
+                    if carrier {
+                        events.push(parent);
+                    } else {
+                        taps.push(id);
+                    }
                 }
                 _ => {}
             }
         }
         taps.sort();
         events.sort();
+        events.dedup();
         for id in taps {
             tx.delete_arc_tap(id);
         }

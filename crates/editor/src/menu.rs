@@ -364,6 +364,11 @@ impl RadialMenuModel {
                     CommandInvocation::new("view.toggle_grid"),
                     MenuCondition::Always,
                 ),
+                MenuNode::command(
+                    "镜像",
+                    CommandInvocation::new("edit.transfer_mirror"),
+                    MenuCondition::CommandAvailable(CommandId::new("edit.transfer_mirror")),
+                ),
             ],
         );
 

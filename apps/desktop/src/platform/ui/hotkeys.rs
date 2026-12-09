@@ -83,6 +83,13 @@ const BINDINGS: &[Binding] = &[
         Act(Note(NoteAction::Mirror))
     ),
     binding!(
+        "copy-mirror",
+        Text::MirrorWhileCopying,
+        KeyM,
+        0,
+        Act(MirrorTransfer)
+    ),
+    binding!(
         "snap",
         Text::SnapSelection,
         KeyN,
@@ -268,7 +275,7 @@ const HOTKEY_GROUPS: &[(Text, &[&str])] = &[
     (Text::EditHotkeys, &["save", "undo", "redo"]),
     (
         Text::SelectionActions,
-        &["copy", "cut", "mirror", "snap", "delete"],
+        &["copy", "cut", "mirror", "copy-mirror", "snap", "delete"],
     ),
     (
         Text::CreationTools,
@@ -468,6 +475,7 @@ impl ViewportWindow {
                     action,
                     Create(_)
                         | Note(_)
+                        | MirrorTransfer
                         | Reselect(_)
                         | Action::Undo
                         | Redo

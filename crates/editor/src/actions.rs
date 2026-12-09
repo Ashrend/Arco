@@ -47,6 +47,9 @@ impl Editor {
         grid_density: f32,
     ) -> Result<(), EditError> {
         use NoteAction::*;
+        if action == Mirror && self.toggle_transfer_mirror()? {
+            return Ok(());
+        }
         if action != Cancel {
             self.require_idle()?;
         }

@@ -327,6 +327,13 @@ pub enum Panel {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimingPanelTab {
+    #[default]
+    Timing,
+    SceneControl,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsPage {
     #[default]
     Appearance,
@@ -364,6 +371,7 @@ pub enum TextField {
     Density,
     Property(PropertyField),
     Timing(EventId),
+    SceneControl(EventId),
     GroupAttributes(TimingGroupId),
     UndoLimit,
     ArcNodeTimeTolerance,
@@ -485,7 +493,8 @@ pub enum Action {
     ToggleMotion,
     TogglePerformanceMonitor,
     PinProperties,
-    PinTiming,
+    DragProperties,
+    ResizeProperties,
     ToggleTime,
     Seek,
     Flow,
@@ -501,6 +510,7 @@ pub enum Action {
     ToggleArcTap,
     Reselect(ReselectField),
     Note(NoteAction),
+    MirrorTransfer,
     SelectParent,
     SeparateArcTaps,
     Group(Option<TimingGroupId>),
@@ -514,6 +524,12 @@ pub enum Action {
     RefreshTiming,
     CloneTiming(EventId),
     RemoveTiming(EventId),
+    TimingTab(TimingPanelTab),
+    SceneControlOptions,
+    SceneControlChoice(u8),
+    AddSceneControl,
+    CloneSceneControl(EventId),
+    RemoveSceneControl(EventId),
     OpenLog,
     FontLicense,
     MessageConfirm,
@@ -596,6 +612,7 @@ pub struct Hit {
     pub action: Option<Action>,
     pub editor_chrome: bool,
     sector: Option<Sector>,
+    scale: f32,
 }
 
 #[derive(Default)]
@@ -614,6 +631,33 @@ pub struct Frame {
 /// Room for a typical editor or settings frame so neither list grows while drawing.
 const PAINT_CAPACITY: usize = 160;
 const HIT_CAPACITY: usize = 96;
+
+#[cfg(test)]
+#[test]
+fn transformed_layers_scale_text_and_hit_regions_together() {
+    let mut frame = Frame::new(Some([115., 60.]), None);
+    let field = TextField::Property(PropertyField::Smoothness);
+    frame.transform_layer([100., 50.], 1.5, |frame| {
+        assert_eq!(frame.pointer, Some([10., 10. / 1.5]));
+        frame.field(Rect::new(0., 0., 80., 24.), field, "1.5", true);
+    });
+    let hit = frame.hit([115., 60.]).unwrap();
+    assert_eq!(hit.action, Some(Action::Edit(field)));
+    assert_eq!(hit.rect, Rect::new(100., 50., 120., 36.));
+    frame.focus_ring(Action::Edit(field));
+    assert!(
+        frame
+            .paint
+            .iter()
+            .any(|paint| matches!(paint, Paint::Ring { width, .. } if *width == FOCUS_RING * 1.5))
+    );
+    assert!(
+        frame
+            .paint
+            .iter()
+            .any(|paint| matches!(paint, Paint::Label { size: 36., .. }))
+    );
+}
 
 impl Frame {
     pub fn new(pointer: Option<[f32; 2]>, down: Option<Action>) -> Self {
@@ -662,37 +706,56 @@ impl Frame {
 
     /// Append a skin-authored layer using the same transform for paint and pointer regions.
     pub(super) fn skin_layer(&mut self, scale: f32, draw: impl FnOnce(&mut Self)) {
+        let first = self.paint.len();
+        self.transform_layer([0.; 2], scale, draw);
+        for paint in &mut self.paint[first..] {
+            match paint {
+                Paint::Label { font, .. } | Paint::HudLabel { font, .. }
+                    if *font == Font::Regular =>
+                {
+                    *font = Font::Skin;
+                }
+                Paint::Fill { rect, color } => {
+                    *paint = Paint::SkinFill {
+                        rect: *rect,
+                        color: *color,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Draw in local coordinates, then map the new paint and hit regions into the frame.
+    pub fn transform_layer(&mut self, origin: [f32; 2], scale: f32, draw: impl FnOnce(&mut Self)) {
         let first_paint = self.paint.len();
         let first_hit = self.hits.len();
         let pointer = self.pointer;
-        self.pointer = pointer.map(|p| p.map(|v| v / scale));
+        let [ox, oy] = origin;
+        self.pointer = pointer.map(|[x, y]| [(x - ox) / scale, (y - oy) / scale]);
         draw(self);
         self.pointer = pointer;
+        let point = |[x, y]: [f32; 2]| [ox + x * scale, oy + y * scale];
         let transform = |rect: &mut Rect| {
-            *rect = Rect::new(
-                rect.x * scale,
-                rect.y * scale,
-                rect.width * scale,
-                rect.height * scale,
-            );
+            let [x, y] = point([rect.x, rect.y]);
+            *rect = Rect::new(x, y, rect.width * scale, rect.height * scale);
+        };
+        let transform_sector = |sector: &mut Sector| {
+            sector.scale(scale);
+            sector.center[0] += ox;
+            sector.center[1] += oy;
         };
         for paint in &mut self.paint[first_paint..] {
             match paint {
-                Paint::Label {
-                    rect, size, font, ..
-                } => {
+                Paint::Label { rect, size, .. } => {
                     transform(rect);
                     *size *= scale;
-                    if *font == Font::Regular {
-                        *font = Font::Skin;
-                    }
                 }
                 Paint::HudLabel {
                     rect,
                     size,
                     spacing,
                     effect,
-                    font,
                     ..
                 } => {
                     transform(rect);
@@ -713,41 +776,48 @@ impl Frame {
                             *shadow_offset = shadow_offset.map(|value| value * scale);
                         }
                     }
-                    if *font == Font::Regular {
-                        *font = Font::Skin;
-                    }
                 }
-                Paint::Fill { rect, color } => {
+                Paint::Shadow {
+                    rect, radius, blur, ..
+                } => {
                     transform(rect);
-                    *paint = Paint::SkinFill {
-                        rect: *rect,
-                        color: *color,
-                    };
+                    *radius *= scale;
+                    *blur *= scale;
+                }
+                Paint::Ring {
+                    rect,
+                    radius,
+                    width,
+                    ..
+                } => {
+                    transform(rect);
+                    *radius *= scale;
+                    *width *= scale;
                 }
                 Paint::Surface { rect, .. }
+                | Paint::Fill { rect, .. }
                 | Paint::SkinFill { rect, .. }
                 | Paint::Image { rect, .. }
                 | Paint::ImageClipped { rect, .. }
-                | Paint::Thumbnail { rect, .. }
-                | Paint::Shadow { rect, .. }
-                | Paint::Ring { rect, .. } => transform(rect),
+                | Paint::Thumbnail { rect, .. } => transform(rect),
                 Paint::Sector { sector, width, .. } => {
-                    sector.scale(scale);
+                    transform_sector(sector);
                     *width *= scale;
                 }
                 Paint::Line {
                     from, to, width, ..
                 } => {
-                    *from = from.map(|v| v * scale);
-                    *to = to.map(|v| v * scale);
+                    *from = point(*from);
+                    *to = point(*to);
                     *width *= scale;
                 }
             }
         }
         for hit in &mut self.hits[first_hit..] {
             transform(&mut hit.rect);
+            hit.scale *= scale;
             if let Some(sector) = &mut hit.sector {
-                sector.scale(scale);
+                transform_sector(sector);
             }
         }
     }
@@ -760,11 +830,15 @@ impl Frame {
     }
 
     pub fn control_rect(&self, action: Action) -> Option<Rect> {
+        self.control_hit(action).map(|hit| hit.rect)
+    }
+
+    fn control_hit(&self, action: Action) -> Option<Hit> {
         self.hits
             .iter()
             .rev()
             .find(|hit| hit.action == Some(action))
-            .map(|hit| hit.rect)
+            .copied()
     }
 
     pub fn next_focus(&self, current: Option<Action>, backwards: bool) -> Option<Action> {
@@ -772,7 +846,10 @@ impl Frame {
         for hit in &self.hits {
             if let Some(action) = hit.action
                 && action != Action::PlayInPlayer
-                && !matches!(action, Action::DismissToast(_))
+                && !matches!(
+                    action,
+                    Action::DismissToast(_) | Action::DragProperties | Action::ResizeProperties
+                )
                 && self.hit(hit.rect.center()) == Some(*hit)
                 && !items.contains(&action)
             {
@@ -793,19 +870,19 @@ impl Frame {
         if !self.paints() {
             return;
         }
-        if let Some(rect) = self.control_rect(action)
+        if let Some(Hit { rect, scale, .. }) = self.control_hit(action)
             && self.hit(rect.center()).and_then(|hit| hit.action) == Some(action)
         {
             self.emit(Paint::Ring {
-                rect: rect.outset(FOCUS_GAP + FOCUS_RING),
-                radius: RADIUS_CONTROL + FOCUS_GAP + FOCUS_RING,
-                width: FOCUS_RING,
+                rect: rect.outset((FOCUS_GAP + FOCUS_RING) * scale),
+                radius: (RADIUS_CONTROL + FOCUS_GAP + FOCUS_RING) * scale,
+                width: FOCUS_RING * scale,
                 color: self.colors.accent,
             });
             self.emit(Paint::Ring {
-                rect: rect.outset(FOCUS_GAP),
-                radius: RADIUS_CONTROL + FOCUS_GAP,
-                width: FOCUS_GAP,
+                rect: rect.outset(FOCUS_GAP * scale),
+                radius: (RADIUS_CONTROL + FOCUS_GAP) * scale,
+                width: FOCUS_GAP * scale,
                 color: self.colors.focus_inner,
             });
         }
@@ -841,6 +918,7 @@ impl Frame {
             action: None,
             editor_chrome: false,
             sector: None,
+            scale: 1.,
         });
     }
     pub(super) fn block_editor_chrome(&mut self, rect: Rect) {
@@ -849,6 +927,7 @@ impl Frame {
             action: None,
             editor_chrome: true,
             sector: None,
+            scale: 1.,
         });
     }
     pub fn region(&mut self, rect: Rect, action: Action) {
@@ -857,6 +936,7 @@ impl Frame {
             action: Some(action),
             editor_chrome: false,
             sector: None,
+            scale: 1.,
         });
     }
     pub fn sector_region(&mut self, sector: Sector, anchor: Rect, action: Action) {
@@ -865,6 +945,7 @@ impl Frame {
             action: Some(action),
             editor_chrome: false,
             sector: Some(sector),
+            scale: 1.,
         });
     }
     pub fn sector(&mut self, sector: Sector, width: f32, color: Color) {

@@ -3,13 +3,15 @@ use arco_editor::{Property, PropertyField, PropertyState, ReselectField};
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
     Action, Align, FluentColumn, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage, Sprite,
-    TextField, tokens,
+    TextField, TimingPanelTab, tokens,
 };
 use arco_protocol::AgentPermissionMode;
 
 use super::ViewportWindow;
 use super::input::timing_text;
+use super::scene_control;
 use crate::platform::edit_panel::property_value;
+use crate::project::Preferences;
 
 pub(super) mod dialogs;
 pub(super) mod marking;
@@ -40,7 +42,6 @@ impl ViewportWindow {
         let opacity = (1. - player).clamp(0., 1.);
         let interactive = !self.ui.playback.player && player < 0.01;
         let left_shift = (layout.left_rail + Layout::PROPERTIES) * player;
-        let right_shift = (layout.right_rail + Layout::TIMING) * player;
         let props = self.chart.document.is_some()
             && self.ui.menu.is_none()
             && (layout.properties_docked
@@ -58,11 +59,6 @@ impl ViewportWindow {
                     },
                     |f| self.draw_properties(f, layout),
                 );
-            });
-        }
-        if layout.timing_docked && !matches!(self.ui.panel, Some(Panel::Timing | Panel::Groups)) {
-            frame.slide_layer([right_shift, 0.], opacity, interactive, |f| {
-                self.draw_timing(f, layout)
             });
         }
         if let Some(panel) = self.ui.panel {
@@ -108,6 +104,7 @@ impl ViewportWindow {
                 Some(ReselectField::EndPosition),
             ),
             (Curve, Text::Curve.get(locale), None),
+            (Smoothness, Text::Smoothness.get(locale), None),
             (Color, Text::Color.get(locale), None),
             (Void, Text::ArcType.get(locale), None),
             (Group, Text::TimingGroup.get(locale), None),
@@ -127,189 +124,239 @@ impl ViewportWindow {
                         Text::Solid.get(locale)
                     }
                     .into(),
+                    PropertyState::Uniform(Property::Smoothness(None)) => {
+                        Text::Default.get(locale).into()
+                    }
                     PropertyState::Uniform(value) => property_value(value, &self.chart),
                 };
                 Some((field, label, reselect.filter(|_| single), value))
             })
             .collect();
-        let mut actions = Vec::new();
-        if single
-            && editor
-                .chart()
-                .locate_note(editor.selection()[0])
-                .is_some_and(|note| note.child.is_some())
-        {
-            actions.push((Action::SelectParent, Text::SelectParentArc.get(locale)));
-        }
-        if editor.can_separate_arc_taps() {
-            actions.push((Action::SeparateArcTaps, Text::DetachArctaps.get(locale)));
-        }
-        let rows = visible.len() + actions.len();
-        let top = (120. * layout.bounds.width / 1920. + 10.).max(layout.bar_height);
-        let available = layout.bounds.height - layout.bar_height - top - 8.;
-        let height = if layout.properties_docked {
-            layout.bounds.height - layout.bar_height - top
-        } else {
-            (tokens::HEADER_HEIGHT + 28. + 52. * rows.max(1) as f32).min(available)
-        };
-        let panel = Rect::new(layout.left_rail, top, Layout::PROPERTIES, height);
-        float_panel(frame, panel, !layout.properties_docked);
-        frame.strong_text(
-            Rect::new(panel.x + 22., panel.y + 13., 200., 40.),
-            Text::NoteProperties.get(locale),
-            tokens::FONT_PANEL_TITLE,
-            frame.colors.text,
-            Align::Left,
+        let actions = self.property_actions();
+        let rows = visible.len() + actions.iter().flatten().count();
+        let (origin, scale, height) = self.properties_geometry(layout, rows);
+        let local_bounds = Rect::new(
+            -origin[0] / scale,
+            -origin[1] / scale,
+            layout.bounds.width / scale,
+            layout.bounds.height / scale,
         );
-        frame.button(
-            Rect::new(panel.right() - 130., panel.y + 13., 108., 40.),
-            Action::PinProperties,
-            if self.preferences.pin_properties {
-                Text::Unpin.get(locale)
-            } else {
-                Text::Pin.get(locale)
-            },
-            21.,
-            true,
-            self.preferences.pin_properties,
-        );
-        frame.fill(
-            Rect::new(
-                panel.x + 1.,
-                panel.y + tokens::HEADER_HEIGHT - 1.5,
-                panel.width - 2.,
-                1.5,
-            ),
-            frame.colors.stroke,
-        );
-        let rect = Rect::new(
-            panel.x,
-            panel.y + tokens::HEADER_HEIGHT,
-            panel.width,
-            (panel.height - tokens::HEADER_HEIGHT).max(0.),
-        );
-        if rows == 0 {
-            frame.text(
-                rect.inset(22.),
-                Text::SelectNoteHint.get(locale),
-                tokens::FONT_BODY,
-                frame.colors.secondary,
+        frame.transform_layer(origin, scale, |frame| {
+            let panel = Rect::new(0., 0., Layout::PROPERTIES, height);
+            float_panel(frame, panel, !layout.properties_docked);
+            frame.control(
+                Rect::new(panel.x, panel.y, panel.width - 138., tokens::HEADER_HEIGHT),
+                Action::DragProperties,
+                true,
+            );
+            frame.strong_text(
+                Rect::new(panel.x + 22., panel.y + 13., 200., 40.),
+                Text::NoteProperties.get(locale),
+                tokens::FONT_PANEL_TITLE,
+                frame.colors.text,
                 Align::Left,
             );
-        }
-        for (index, (field, label, reselect, value)) in visible.iter().enumerate() {
-            let y = rect.y + 16. + index as f32 * 52.;
-            if y + 42. > rect.bottom() {
-                break;
-            }
-            let edit_allowed = active && editor.property_editable(*field);
-            frame.text(
-                Rect::new(rect.x + 16., y, 112., 42.),
-                *label,
-                tokens::FONT_BODY,
-                frame.colors.secondary,
-                Align::Right,
+            frame.button(
+                Rect::new(panel.right() - 130., panel.y + 13., 108., 40.),
+                Action::PinProperties,
+                if self.preferences.pin_properties {
+                    Text::Unpin.get(locale)
+                } else {
+                    Text::Pin.get(locale)
+                },
+                21.,
+                true,
+                self.preferences.pin_properties,
             );
-            let entry = Rect::new(
-                rect.x + 140.,
-                y,
-                if reselect.is_some() { 188. } else { 238. },
-                42.,
-            );
-            match field {
-                Curve | Color | Void | Group => {
-                    let choice = Action::PropertyOptions(*field);
-                    frame.dropdown(entry, choice, value, edit_allowed);
-                }
-                _ => self.draw_left_field(
-                    frame,
-                    entry,
-                    TextField::Property(*field),
-                    value,
-                    edit_allowed,
+            frame.fill(
+                Rect::new(
+                    panel.x + 1.,
+                    panel.y + tokens::HEADER_HEIGHT - 1.5,
+                    panel.width - 2.,
+                    1.5,
                 ),
+                frame.colors.stroke,
+            );
+            let rect = Rect::new(
+                panel.x,
+                panel.y + tokens::HEADER_HEIGHT,
+                panel.width,
+                (panel.height - tokens::HEADER_HEIGHT).max(0.),
+            );
+            if rows == 0 {
+                frame.text(
+                    rect.inset(22.),
+                    Text::SelectNoteHint.get(locale),
+                    tokens::FONT_BODY,
+                    frame.colors.secondary,
+                    Align::Left,
+                );
             }
-            if let Some(reselect) = reselect {
-                let button = Rect::new(entry.right() + 8., y, 42., 42.);
+            for (index, (field, label, reselect, value)) in visible.iter().enumerate() {
+                let y = rect.y + 16. + index as f32 * 52.;
+                if y + 42. > rect.bottom() {
+                    break;
+                }
+                let edit_allowed = active && editor.property_editable(*field);
+                frame.text(
+                    Rect::new(rect.x + 16., y, 112., 42.),
+                    *label,
+                    tokens::FONT_BODY,
+                    frame.colors.secondary,
+                    Align::Right,
+                );
+                let entry = Rect::new(
+                    rect.x + 140.,
+                    y,
+                    if reselect.is_some() { 188. } else { 238. },
+                    42.,
+                );
+                match field {
+                    Curve | Color | Void | Group => {
+                        let choice = Action::PropertyOptions(*field);
+                        frame.dropdown(entry, choice, value, edit_allowed);
+                    }
+                    _ => self.draw_left_field(
+                        frame,
+                        entry,
+                        TextField::Property(*field),
+                        value,
+                        edit_allowed,
+                    ),
+                }
+                if let Some(reselect) = reselect {
+                    let button = Rect::new(entry.right() + 8., y, 42., 42.);
+                    frame.button(
+                        button,
+                        Action::Reselect(*reselect),
+                        "",
+                        24.,
+                        edit_allowed,
+                        false,
+                    );
+                    draw_reselect_icon(frame, button.center());
+                }
+            }
+            for (index, (action, name)) in actions.into_iter().flatten().enumerate() {
+                let y = rect.y + 16. + (visible.len() + index) as f32 * 52.;
+                if y + 42. > rect.bottom() {
+                    break;
+                }
                 frame.button(
-                    button,
-                    Action::Reselect(*reselect),
-                    "",
-                    24.,
-                    edit_allowed,
+                    Rect::new(rect.x + 22., y, rect.width - 44., 42.),
+                    action,
+                    name.get(locale),
+                    tokens::FONT_BUTTON,
+                    active,
                     false,
                 );
-                draw_reselect_icon(frame, button.center());
             }
-        }
-        for (index, (action, name)) in actions.into_iter().enumerate() {
-            let y = rect.y + 16. + (visible.len() + index) as f32 * 52.;
-            if y + 42. > rect.bottom() {
-                break;
+            let grip = Rect::new(panel.right() - 24., panel.bottom() - 24., 24., 24.);
+            for length in [5., 10., 15.] {
+                let x = grip.right() - 4.;
+                let y = grip.bottom() - 4.;
+                frame.line(
+                    [x - length, y],
+                    [x, y - length],
+                    1.5,
+                    frame.colors.secondary,
+                );
             }
-            frame.button(
-                Rect::new(rect.x + 22., y, rect.width - 44., 42.),
-                action,
-                name,
-                tokens::FONT_BUTTON,
-                active,
-                false,
-            );
-        }
-        if let Some(Action::PropertyOptions(field)) = self.ui.dropdown
-            && let Some(row) = visible
-                .iter()
-                .position(|(candidate, ..)| candidate == &field)
-        {
-            let anchor = Rect::new(rect.x + 140., rect.y + 58. + row as f32 * 52., 238., 42.);
-            let value = visible[row].3.as_str();
-            match field {
-                Group => self.group_dropdown(frame, layout, anchor, true),
-                Curve => draw_choices(
-                    frame,
-                    layout,
-                    anchor,
-                    &CURVES,
-                    |i| Action::PropertyChoice(field, i),
-                    0,
-                    CURVES.iter().position(|choice| *choice == value),
-                ),
-                Color => draw_choices(
-                    frame,
-                    layout,
-                    anchor,
-                    &COLORS,
-                    |i| Action::PropertyChoice(field, i),
-                    0,
-                    COLORS.iter().position(|choice| *choice == value),
-                ),
-                Void => draw_choices(
-                    frame,
-                    layout,
-                    anchor,
-                    &[Text::Solid.get(locale), Text::Trace.get(locale)],
-                    |i| Action::PropertyChoice(field, i),
-                    0,
-                    [Text::Solid.get(locale), Text::Trace.get(locale)]
-                        .iter()
-                        .position(|choice| *choice == value),
-                ),
-                _ => {}
+            frame.control(grip, Action::ResizeProperties, true);
+            if let Some(Action::PropertyOptions(field)) = self.ui.dropdown
+                && let Some(row) = visible
+                    .iter()
+                    .position(|(candidate, ..)| candidate == &field)
+            {
+                let anchor = Rect::new(
+                    rect.x + 140.,
+                    rect.y + 58. + row as f32 * 52.,
+                    238.,
+                    FLYOUT_ROW,
+                );
+                let value = visible[row].3.as_str();
+                match field {
+                    Group => self.group_dropdown(frame, local_bounds, anchor, true),
+                    Curve => draw_choices(
+                        frame,
+                        local_bounds,
+                        anchor,
+                        &CURVES,
+                        |i| Action::PropertyChoice(field, i),
+                        0,
+                        CURVES.iter().position(|choice| *choice == value),
+                    ),
+                    Color => draw_choices(
+                        frame,
+                        local_bounds,
+                        anchor,
+                        &COLORS,
+                        |i| Action::PropertyChoice(field, i),
+                        0,
+                        COLORS.iter().position(|choice| *choice == value),
+                    ),
+                    Void => draw_choices(
+                        frame,
+                        local_bounds,
+                        anchor,
+                        &[Text::Solid.get(locale), Text::Trace.get(locale)],
+                        |i| Action::PropertyChoice(field, i),
+                        0,
+                        [Text::Solid.get(locale), Text::Trace.get(locale)]
+                            .iter()
+                            .position(|choice| *choice == value),
+                    ),
+                    _ => {}
+                }
             }
+        });
+    }
+
+    fn property_actions(&self) -> [Option<(Action, Text)>; 2] {
+        let editor = &self.chart.editor;
+        let select_parent = matches!(editor.selection(), [id]
+            if editor.chart().locate_note(*id).is_some_and(|note| note.child.is_some()));
+        [
+            select_parent.then_some((Action::SelectParent, Text::SelectParentArc)),
+            editor
+                .can_separate_arc_taps()
+                .then_some((Action::SeparateArcTaps, Text::DetachArctaps)),
+        ]
+    }
+
+    pub(super) fn properties_row_count(&self) -> usize {
+        PropertyField::ALL
+            .into_iter()
+            .filter(|field| self.chart.editor.property(*field) != PropertyState::Unavailable)
+            .count()
+            + self.property_actions().into_iter().flatten().count()
+    }
+
+    pub(super) fn properties_geometry(&self, layout: &Layout, rows: usize) -> ([f32; 2], f32, f32) {
+        let [x, y] = properties_origin(layout);
+        if layout.properties_docked {
+            return ([x, y], 1.0, layout.bounds.bottom() - layout.bar_height - y);
         }
+        let area = properties_area(layout);
+        let size = properties_size(layout, rows);
+        let scale = self.preferences.properties_scale.min(properties_max_scale(
+            area,
+            [area.x, area.y],
+            size,
+        ));
+        let origin = clamp_properties_origin(
+            area,
+            self.preferences.properties_pos.unwrap_or([x, y]),
+            size,
+            scale,
+        );
+        (origin, scale, size[1])
     }
 
     fn draw_timing(&self, frame: &mut Frame, layout: &Layout) {
         let locale = frame.font_locale;
-        let rect = timing_panel(
-            layout,
-            if layout.timing_docked {
-                layout.bounds.height
-            } else {
-                620.
-            },
-        );
-        float_panel(frame, rect, !layout.timing_docked);
+        let rect = timing_panel(layout, 620.);
+        float_panel(frame, rect, true);
         let x = rect.x + 22.;
         let inner_w = rect.width - 44.;
         let group = self.chart.editor.group();
@@ -323,18 +370,6 @@ impl ViewportWindow {
             frame.colors.text,
             Align::Left,
         );
-        frame.button(
-            Rect::new(rect.right() - 180., rect.y + 13., 108., 40.),
-            Action::PinTiming,
-            if self.preferences.pin_timing {
-                Text::Unpin.get(locale)
-            } else {
-                Text::Pin.get(locale)
-            },
-            21.,
-            true,
-            self.preferences.pin_timing,
-        );
         let refresh = Rect::new(rect.right() - 62., rect.y + 13., 40., 40.);
         frame.icon(refresh, Action::RefreshTiming, Sprite::Refresh, false);
         frame.fill(
@@ -346,7 +381,21 @@ impl ViewportWindow {
             ),
             frame.colors.stroke,
         );
-        let y = rect.y + tokens::HEADER_HEIGHT + 14.;
+        let tabs = rect.y + tokens::HEADER_HEIGHT + 14.;
+        let scene = self.ui.timing_tab == TimingPanelTab::SceneControl;
+        frame.segmented_control(
+            Rect::new(x, tabs, inner_w, 42.),
+            &[
+                SegmentedItem::new(Action::TimingTab(TimingPanelTab::Timing), "Timing", !scene),
+                SegmentedItem::new(
+                    Action::TimingTab(TimingPanelTab::SceneControl),
+                    Text::SceneControl.get(locale),
+                    scene,
+                ),
+            ],
+            tokens::FONT_BUTTON,
+        );
+        let y = tabs + 54.;
         frame.text(
             Rect::new(x, y, 82., 42.),
             Text::TimingGroup.get(locale),
@@ -377,62 +426,131 @@ impl ViewportWindow {
             enabled && group.is_some(),
             false,
         );
-        let list_top = y + 54.;
-        let list_height = (rect.bottom() - list_top - 22.).max(0.);
-        let list = Rect::new(x, list_top, inner_w, list_height);
-        frame.tint(list, Sprite::Control, frame.colors.surface);
-        let row_top = list_top + 10.;
-        let row_h = 42.;
-        let row_pitch = 50.;
-        let limit = ((list_height - 20. + 8.) / row_pitch).max(0.) as usize;
-        if let Ok(rows) = self.chart.editor.timings(group) {
-            if rows.is_empty() && limit > 0 && enabled {
-                frame.button(
-                    Rect::new(x + 10., row_top, inner_w - 20., row_h),
-                    Action::AddTiming,
-                    "+",
-                    24.,
-                    true,
-                    false,
-                );
+        let list = timing_list(layout, self.ui.timing_tab);
+        let scene_options = if scene {
+            let options = Rect::new(x, y + 54., inner_w - 52., 42.);
+            frame.dropdown(
+                options,
+                Action::SceneControlOptions,
+                scene_control::TYPES[usize::from(self.ui.scene_control_kind)].0,
+                enabled,
+            );
+            frame.button(
+                Rect::new(options.right() + 10., options.y, 42., 42.),
+                Action::AddSceneControl,
+                "+",
+                24.,
+                enabled,
+                false,
+            );
+            if let Ok(rows) = self.chart.editor.scene_controls(group) {
+                self.draw_timing_rows(frame, list, rows.len(), enabled, |frame, index| {
+                    let (id, control) = rows[index];
+                    (
+                        TextField::SceneControl(id),
+                        frame.label_value(|| scene_control::row_text(control)),
+                        Action::RemoveSceneControl(id),
+                        Action::CloneSceneControl(id),
+                        true,
+                    )
+                });
             }
-            let start = self.ui.scroll.min(rows.len().saturating_sub(limit.max(1)));
-            let field_w = (inner_w - 20. - 42. * 2. - 16.).max(120.);
-            for (index, &(id, timing)) in rows.iter().skip(start).take(limit).enumerate() {
-                let ry = row_top + index as f32 * row_pitch;
-                self.draw_left_field(
-                    frame,
-                    Rect::new(x + 10., ry, field_w, row_h),
-                    TextField::Timing(id),
-                    &timing_text(timing),
-                    enabled,
-                );
-                frame.button(
-                    Rect::new(x + 10. + field_w + 8., ry, 42., row_h),
-                    Action::RemoveTiming(id),
-                    "×",
-                    24.,
-                    enabled && rows.len() > 1,
-                    false,
-                );
-                frame.button(
-                    Rect::new(x + 10. + field_w + 58., ry, 42., row_h),
-                    Action::CloneTiming(id),
-                    "+",
-                    24.,
-                    enabled,
-                    false,
-                );
+            Some(options)
+        } else {
+            if let Ok(rows) = self.chart.editor.timings(group) {
+                if rows.is_empty() && timing_capacity(list) > 0 && enabled {
+                    frame.button(
+                        Rect::new(list.x + 10., list.y + 10., list.width - 20., 42.),
+                        Action::AddTiming,
+                        "+",
+                        24.,
+                        true,
+                        false,
+                    );
+                } else {
+                    self.draw_timing_rows(frame, list, rows.len(), enabled, |frame, index| {
+                        let (id, timing) = rows[index];
+                        (
+                            TextField::Timing(id),
+                            frame.label_value(|| timing_text(timing)),
+                            Action::RemoveTiming(id),
+                            Action::CloneTiming(id),
+                            rows.len() > 1,
+                        )
+                    });
+                }
             }
-        }
+            None
+        };
         if self.ui.dropdown == Some(Action::TimingGroupOptions) {
-            self.group_dropdown(
+            self.group_dropdown(frame, layout.bounds, below(dropdown), false);
+        } else if self.ui.dropdown == Some(Action::SceneControlOptions)
+            && let Some(options) = scene_options
+        {
+            draw_choices(
                 frame,
-                layout,
-                Rect::new(dropdown.x, dropdown.bottom(), dropdown.width, FLYOUT_ROW),
+                layout.bounds,
+                below(options),
+                &scene_control::TYPES.map(|(name, _)| name),
+                Action::SceneControlChoice,
+                0,
+                Some(usize::from(self.ui.scene_control_kind)),
+            );
+        }
+    }
+
+    fn draw_timing_rows(
+        &self,
+        frame: &mut Frame,
+        list: Rect,
+        len: usize,
+        enabled: bool,
+        row: impl Fn(&Frame, usize) -> (TextField, String, Action, Action, bool),
+    ) {
+        frame.tint(list, Sprite::Control, frame.colors.surface);
+        let limit = timing_capacity(list);
+        let start = self.ui.scroll.min(len.saturating_sub(limit.max(1)));
+        let field_w = list.width - 120.;
+        let x = list.x + 10.;
+        for (index, item) in (start..len).take(limit).enumerate() {
+            let (field, text, remove, clone, removable) = row(frame, item);
+            let y = list.y + 10. + index as f32 * 50.;
+            self.draw_left_field(frame, Rect::new(x, y, field_w, 42.), field, &text, enabled);
+            frame.button(
+                Rect::new(x + field_w + 8., y, 42., 42.),
+                remove,
+                "×",
+                24.,
+                enabled && removable,
+                false,
+            );
+            frame.button(
+                Rect::new(x + field_w + 58., y, 42., 42.),
+                clone,
+                "+",
+                24.,
+                enabled,
                 false,
             );
         }
+    }
+
+    pub(super) fn timing_last_row(&self, layout: &Layout) -> usize {
+        let editor = &self.chart.editor;
+        let tab = self.ui.timing_tab;
+        let count = editor
+            .chart()
+            .events_in(editor.group())
+            .unwrap_or_default()
+            .iter()
+            .filter(|event| match tab {
+                TimingPanelTab::Timing => matches!(event.kind, arco_chart::EventKind::Timing(_)),
+                TimingPanelTab::SceneControl => {
+                    matches!(event.kind, arco_chart::EventKind::SceneControl(_))
+                }
+            })
+            .count();
+        count.saturating_sub(timing_capacity(timing_list(layout, tab)).max(1))
     }
 
     fn draw_groups(&self, frame: &mut Frame, layout: &Layout) {
@@ -512,11 +630,11 @@ impl ViewportWindow {
             .collect()
     }
 
-    fn group_dropdown(&self, frame: &mut Frame, layout: &Layout, rect: Rect, property: bool) {
+    fn group_dropdown(&self, frame: &mut Frame, bounds: Rect, rect: Rect, property: bool) {
         let groups = self.enabled_groups();
         let start = self.ui.scroll.min(groups.len().saturating_sub(7));
         let choices: Vec<_> = groups.iter().skip(start).take(7).collect();
-        let rect = fit_dropdown(layout, rect, choices.len());
+        let rect = fit_dropdown(bounds, rect, choices.len());
         frame.flyout(rect);
         let property_group = property.then(|| self.chart.editor.property(PropertyField::Group));
         for (i, (id, label)) in choices.iter().enumerate() {
@@ -788,6 +906,51 @@ fn float_panel(frame: &mut Frame, rect: Rect, elevated: bool) {
     frame.side_panel(rect, !elevated);
 }
 
+pub(super) fn properties_area(layout: &Layout) -> Rect {
+    Rect::new(
+        layout.left_rail,
+        layout.bar_height,
+        layout.bounds.width - layout.left_rail - layout.right_rail,
+        layout.bounds.height - 2.0 * layout.bar_height - 8.,
+    )
+}
+
+pub(super) fn properties_origin(layout: &Layout) -> [f32; 2] {
+    [
+        layout.left_rail,
+        (120. * layout.bounds.width / 1920. + 10.).max(layout.bar_height),
+    ]
+}
+
+pub(super) fn properties_size(layout: &Layout, rows: usize) -> [f32; 2] {
+    [
+        Layout::PROPERTIES,
+        (tokens::HEADER_HEIGHT + 32. + 52. * rows.max(1) as f32).min(
+            (properties_area(layout).height / Preferences::PROPERTIES_SCALE[0])
+                .max(tokens::HEADER_HEIGHT),
+        ),
+    ]
+}
+
+pub(super) fn properties_max_scale(area: Rect, origin: [f32; 2], size: [f32; 2]) -> f32 {
+    let [min, max] = Preferences::PROPERTIES_SCALE;
+    ((area.right() - origin[0]) / size[0])
+        .min((area.bottom() - origin[1]) / size[1])
+        .clamp(min, max)
+}
+
+pub(super) fn clamp_properties_origin(
+    area: Rect,
+    [x, y]: [f32; 2],
+    [width, height]: [f32; 2],
+    scale: f32,
+) -> [f32; 2] {
+    [
+        x.clamp(area.x, (area.right() - width * scale).max(area.x)),
+        y.clamp(area.y, (area.bottom() - height * scale).max(area.y)),
+    ]
+}
+
 fn draw_reselect_icon(frame: &mut Frame, [x, y]: [f32; 2]) {
     for [dx, dy] in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
         let tip = [x + 8. * dx, y + 8. * dy];
@@ -807,7 +970,7 @@ fn draw_reselect_icon(frame: &mut Frame, [x, y]: [f32; 2]) {
 pub(super) const FLYOUT_ROW: f32 = 42.;
 pub(super) const FLYOUT_PADDING: f32 = 8.;
 
-pub(super) fn timing_top(layout: &Layout) -> f32 {
+fn timing_top(layout: &Layout) -> f32 {
     layout.bounds.width * (230. / 1920.) + 10.
 }
 
@@ -820,6 +983,24 @@ fn timing_panel(layout: &Layout, height: f32) -> Rect {
         Layout::TIMING,
         height.min(max_h),
     )
+}
+
+fn timing_list(layout: &Layout, tab: TimingPanelTab) -> Rect {
+    let panel = timing_panel(layout, 620.);
+    let mut top = panel.y + tokens::HEADER_HEIGHT + 14. + 2. * 54.;
+    if tab == TimingPanelTab::SceneControl {
+        top += 54.;
+    }
+    Rect::new(
+        panel.x + 22.,
+        top,
+        panel.width - 44.,
+        (panel.bottom() - top - 22.).max(0.),
+    )
+}
+
+fn timing_capacity(list: Rect) -> usize {
+    ((list.height - 12.) / 50.).max(0.) as usize
 }
 
 fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
@@ -843,10 +1024,10 @@ fn below(rect: Rect) -> Rect {
     Rect::new(rect.x, rect.bottom(), rect.width, FLYOUT_ROW)
 }
 
-fn fit_dropdown(layout: &Layout, anchor: Rect, count: usize) -> Rect {
+fn fit_dropdown(bounds: Rect, anchor: Rect, count: usize) -> Rect {
     let height = count as f32 * FLYOUT_ROW + FLYOUT_PADDING;
-    let y = if anchor.y + height > layout.bounds.height {
-        (anchor.y - height - anchor.height).max(0.)
+    let y = if anchor.y + height > bounds.bottom() {
+        (anchor.y - height - anchor.height).max(bounds.y)
     } else {
         anchor.y
     };
@@ -864,7 +1045,7 @@ fn dropdown_row(rect: Rect, index: usize) -> Rect {
 
 fn draw_choices(
     frame: &mut Frame,
-    layout: &Layout,
+    bounds: Rect,
     anchor: Rect,
     labels: &[&str],
     choice: impl Fn(u8) -> Action,
@@ -874,7 +1055,7 @@ fn draw_choices(
     if labels.is_empty() {
         return;
     }
-    let rect = fit_dropdown(layout, anchor, labels.len());
+    let rect = fit_dropdown(bounds, anchor, labels.len());
     frame.flyout(rect);
     for (index, label) in labels.iter().enumerate() {
         frame.menu_item(

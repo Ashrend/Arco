@@ -8,7 +8,7 @@ use arco_chart::TimingGroupAttributes;
 use super::super::{
     NoteHit, SkinSide, Texture, Vertex,
     camera::Camera,
-    mesh::{Material, floor_corners, selected_tint, strip},
+    mesh::{Material, draft_color, draft_tint, floor_corners, strip},
 };
 use super::ArcGeometry;
 
@@ -28,7 +28,7 @@ pub(super) struct Appearance {
     pub alpha: f32,
     pub sfx: bool,
     pub designant: Option<[f32; 4]>,
-    pub selected: bool,
+    pub draft: bool,
 }
 
 pub(super) fn draw(
@@ -171,14 +171,16 @@ impl Appearance {
     }
 
     fn tint(self) -> [f32; 4] {
-        if let Some(mut color) = self.designant
-            && !self.selected
-            && !self.sfx
-        {
+        if let Some(mut color) = self.designant.filter(|_| !self.sfx) {
+            if self.draft {
+                return draft_color(color, self.alpha);
+            }
             color[3] *= self.alpha;
             color
+        } else if self.draft {
+            draft_tint(self.alpha)
         } else {
-            selected_tint(self.alpha, self.selected)
+            [1.0, 1.0, 1.0, self.alpha]
         }
     }
 
@@ -227,7 +229,7 @@ pub fn arc_tap_box_model() -> Vec<ArcTapModelVertex> {
             alpha: 1.0,
             sfx: false,
             designant: None,
-            selected: false,
+            draft: false,
         },
     );
     vertices

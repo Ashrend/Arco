@@ -1,13 +1,13 @@
 use arco_presentation::ui::i18n::{self, Text};
 use std::time::Instant;
 
-use arco_chart::Timing;
+use arco_chart::{SceneControl, Timing};
 use arco_editor::{
     Availability, CommandExecContext, CommandInvocation, NoteAction, Property, PropertyField,
 };
 use arco_presentation::ui::{Action, Panel};
 
-use super::{ViewportWindow, is_dropdown};
+use super::{ViewportWindow, is_dropdown, scene_control};
 use crate::{
     platform::{
         ChartView, PerformanceMonitor, edit_panel::parse_property, project_commands::invalid,
@@ -97,8 +97,7 @@ impl ViewportWindow {
             | Action::ToggleMotion
             | Action::TogglePerformanceMonitor
             | Action::ToggleMica
-            | Action::PinProperties
-            | Action::PinTiming => {
+            | Action::PinProperties => {
                 let mut prefs = self.preferences.clone();
                 match action {
                     Action::SystemAppearance => {
@@ -115,7 +114,7 @@ impl ViewportWindow {
                     Action::ToggleAntialiasing => prefs.antialiasing = !prefs.antialiasing,
                     Action::ToggleSharpen => prefs.sharpen = !prefs.sharpen,
                     Action::PinProperties => prefs.pin_properties = !prefs.pin_properties,
-                    _ => prefs.pin_timing = !prefs.pin_timing,
+                    _ => unreachable!(),
                 }
                 prefs.save(&self.preferences_path)?;
                 self.preferences = prefs;
@@ -125,11 +124,12 @@ impl ViewportWindow {
                         .performance_monitor
                         .then(PerformanceMonitor::new);
                 }
-                if matches!(action, Action::PinProperties | Action::PinTiming) {
+                if action == Action::PinProperties {
                     self.close_ui_panel();
                 }
                 self.window.request_redraw();
             }
+            Action::DragProperties | Action::ResizeProperties => {}
             Action::MessageConfirm => self.confirm_message()?,
             Action::MessageReject => {
                 self.confirm_close = true;
@@ -217,6 +217,12 @@ impl ViewportWindow {
                 self.chart.refresh_timeline();
                 self.ui.scroll = 0;
             }
+            Action::TimingTab(tab) => {
+                self.commit_field();
+                self.ui.dropdown = None;
+                self.ui.scroll = 0;
+                self.ui.timing_tab = tab;
+            }
             Action::Close => {
                 self.confirm_close = false;
                 self.close_ui_panel();
@@ -242,6 +248,9 @@ impl ViewportWindow {
                 if action == NoteAction::Cancel {
                     self.dismiss_empty_properties();
                 }
+            }
+            Action::MirrorTransfer => {
+                self.chart.editor.toggle_transfer_mirror()?;
             }
             Action::SelectParent => self.chart.editor.select_parent_arc()?,
             Action::SeparateArcTaps => self.chart.editor.separate_arc_taps()?,
@@ -307,6 +316,27 @@ impl ViewportWindow {
                 self.chart.editor.clone_timing(id)?;
             }
             Action::RemoveTiming(id) => self.chart.editor.remove_timing(id)?,
+            Action::SceneControlChoice(index) => {
+                if usize::from(index) < scene_control::TYPES.len() {
+                    self.ui.scene_control_kind = index;
+                }
+                self.ui.dropdown = None;
+            }
+            Action::AddSceneControl => {
+                let control = SceneControl {
+                    timing: self.chart.time(),
+                    action: scene_control::TYPES[usize::from(self.ui.scene_control_kind)]
+                        .1
+                        .clone(),
+                };
+                self.chart
+                    .editor
+                    .add_scene_control(self.chart.editor.group(), control)?;
+            }
+            Action::CloneSceneControl(id) => {
+                self.chart.editor.clone_scene_control(id)?;
+            }
+            Action::RemoveSceneControl(id) => self.chart.editor.remove_scene_control(id)?,
             Action::FontLicense => {
                 self.messages
                     .push_back(crate::platform::ui::Message::font_license(
@@ -353,6 +383,7 @@ impl ViewportWindow {
                 })?
             }
             Action::TimingGroupOptions
+            | Action::SceneControlOptions
             | Action::PropertyOptions(_)
             | Action::Language
             | Action::Resolution

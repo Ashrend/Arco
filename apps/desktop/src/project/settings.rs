@@ -103,7 +103,8 @@ pub struct Preferences {
     #[serde(with = "locale_tag")]
     pub ui_locale: arco_presentation::ui::FontLocale,
     pub pin_properties: bool,
-    pub pin_timing: bool,
+    pub properties_pos: Option<[f32; 2]>,
+    pub properties_scale: f32,
     pub vsync: bool,
     pub antialiasing: bool,
     pub sharpen: bool,
@@ -150,7 +151,8 @@ impl Default for Preferences {
             appearance: Appearance::System,
             ui_locale: Default::default(),
             pin_properties: false,
-            pin_timing: false,
+            properties_pos: None,
+            properties_scale: 1.0,
             vsync: true,
             antialiasing: false,
             sharpen: false,
@@ -195,6 +197,8 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub const PROPERTIES_SCALE: [f32; 2] = [0.65, 1.60];
+
     pub fn load(path: &Path) -> ProjectResult<Self> {
         let mut settings: Self = match fs::read(config_read_path(path)) {
             Ok(bytes) => {
@@ -204,6 +208,8 @@ impl Preferences {
             Err(error) => return Err(error.into()),
         };
         settings.velocity = settings.velocity.clamp(30, 195);
+        let [min, max] = Self::PROPERTIES_SCALE;
+        settings.properties_scale = settings.properties_scale.clamp(min, max);
         settings.arc_node_time_tolerance_ms = settings.arc_node_time_tolerance_ms.min(50);
         settings.arc_node_position_tolerance = settings.arc_node_position_tolerance.clamp(0., 0.5);
         settings.music_volume = settings.music_volume.min(100);

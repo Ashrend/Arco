@@ -10,7 +10,7 @@ use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
         Action, Align, EditMark, EditorHud, Frame, Layout, Panel, Rect, Sprite, TextField,
-        editor_hud,
+        TimingPanelTab, editor_hud,
     },
 };
 use winit::keyboard::KeyCode;
@@ -29,6 +29,7 @@ mod performance_probe;
 #[cfg(all(test, windows))]
 mod play_toggle_test;
 pub(super) mod radial;
+mod scene_control;
 mod songlist;
 #[cfg(all(test, windows))]
 mod spectrum_probe;
@@ -50,6 +51,7 @@ pub(super) struct UiState {
     clipboard: Option<arboard::Clipboard>,
     pressed: Option<Action>,
     slider: Option<Rect>,
+    properties_gesture: Option<input::PropertiesGesture>,
     chart_clock: bool,
     playback: Transition,
     held: Option<HeldPlayback>,
@@ -57,6 +59,8 @@ pub(super) struct UiState {
     scroll_repeat: Option<hotkeys::ScrollRepeat>,
     dropdown: Option<Action>,
     scroll: usize,
+    timing_tab: TimingPanelTab,
+    scene_control_kind: u8,
     skin_choices: Vec<String>,
     skin_backgrounds: Vec<crate::project::BackgroundChoice>,
     skin_search: String,
@@ -303,7 +307,6 @@ impl ViewportWindow {
             },
             self.window.scale_factor() as f32,
             loaded && self.preferences.pin_properties,
-            loaded && self.preferences.pin_timing,
         )
     }
 
@@ -936,12 +939,7 @@ pub(super) fn cursor_information(
     }
     let lines = lines.trim_start_matches('\n');
     let height = lines.lines().count() as f32 * 27. + 18.;
-    let x = layout.bounds.width
-        - if layout.timing_docked {
-            layout.right_rail + Layout::TIMING + 280.
-        } else {
-            640.
-        };
+    let x = layout.bounds.width - 640.;
     let rect = Rect::new(x, 80., 268., height);
     ui.surface(rect);
     ui.text(rect.inset(8.), lines, 23., ui.colors.text, Align::Left);

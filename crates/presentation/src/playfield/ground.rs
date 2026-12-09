@@ -6,8 +6,8 @@ use super::{
     CameraMode, CameraRig, GuideAxis, NoteHit, NoteQuad, Preview, SkinSide, Texture, Vertex,
     flash::LongFlashes,
     mesh::{
-        EDITOR_GRID_HALF_PIXELS, EDITOR_GRID_MAJOR_HALF_PIXELS, Material, floor_corners,
-        selected_tint, strip,
+        EDITOR_GRID_HALF_PIXELS, EDITOR_GRID_MAJOR_HALF_PIXELS, MINIMUM_HALF_PIXELS, Material,
+        draft_tint, floor_corners, strip,
     },
     track::lane_center,
 };
@@ -44,19 +44,23 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
         if line.distance.abs() < 0.001 {
             continue;
         }
-        let half_width = 0.135 - 0.012 * f32::from(line.importance);
-        let minimum = if line.importance <= 1 {
-            EDITOR_GRID_MAJOR_HALF_PIXELS
+        let half_width = 0.115 - 0.010 * f32::from(line.importance);
+        let distance = ((line.distance - 15.0) / 70.0).clamp(0.0, 1.0);
+        let fade = distance * distance * (3.0 - 2.0 * distance);
+        let mut color = colors[usize::from(line.importance)];
+        let (near, far) = if line.importance <= 1 {
+            (EDITOR_GRID_MAJOR_HALF_PIXELS, MINIMUM_HALF_PIXELS)
         } else {
-            EDITOR_GRID_HALF_PIXELS
+            color[3] *= 1.0 - 0.52 * fade;
+            (EDITOR_GRID_HALF_PIXELS, 0.50)
         };
-        Material::solid(colors[usize::from(line.importance)]).floor_guide(
+        Material::solid(color).floor_guide(
             vertices,
             [-edge, edge],
             strip(-line.distance, half_width),
             0.025,
             GuideAxis::Beat,
-            minimum,
+            near + (far - near) * fade,
         );
     }
 }
@@ -74,6 +78,24 @@ fn editor_grid_uses_wider_primary_beats() {
     assert_eq!(vertices[0].guide.minimum, EDITOR_GRID_MAJOR_HALF_PIXELS);
     assert_eq!(vertices[6].guide.minimum, EDITOR_GRID_HALF_PIXELS);
     assert!(vertices[0].guide.offset.abs() > vertices[6].guide.offset.abs());
+}
+
+#[cfg(test)]
+#[test]
+fn distant_subdivision_guides_are_thinner_and_less_opaque() {
+    let lines = [15.0, 50.0, 85.0].map(|distance| BeatLine {
+        time: ChartTimeMs(100),
+        distance,
+        importance: 2,
+    });
+    let mut vertices = Vec::new();
+    draw_grid(&mut vertices, 8.5, &lines);
+    assert_eq!(
+        vertices[6].guide.minimum,
+        (EDITOR_GRID_HALF_PIXELS + 0.50) * 0.5
+    );
+    assert_eq!(vertices[12].guide.minimum, 0.50);
+    assert!(vertices[12].color[3] < vertices[6].color[3]);
 }
 
 #[derive(Clone, Copy)]
@@ -219,7 +241,6 @@ fn draw_group<'a>(
         if !is_draft && preview.draft.is_some_and(|draft| draft.hides(event.id)) {
             continue;
         }
-        let selected = is_draft;
         let hit = (!is_draft).then_some(NoteHit {
             id: event.id,
             parent_arc: None,
@@ -254,7 +275,7 @@ fn draw_group<'a>(
                     CameraRig::ArcadePlus => NOTE_HALF_WIDTH,
                 };
                 let material = Material {
-                    color: selected_tint(if is_draft { alpha * 0.65 } else { alpha }, selected),
+                    color: tap_tint(alpha, is_draft),
                     note: hit,
                     ..Material::sprite(Texture::Tap(side))
                 };
@@ -271,7 +292,7 @@ fn draw_group<'a>(
             EventKind::Hold(note)
                 if note.lane.is_valid() && preview.note_visible(note.end_timing, no_input) =>
             {
-                let judging = preview.auto_judge && !no_input && note.timing <= now;
+                let judging = !is_draft && preview.auto_judge && !no_input && note.timing <= now;
                 let offsets = indexed.map_or_else(
                     || {
                         [
@@ -300,39 +321,38 @@ fn draw_group<'a>(
                     note.timing
                 };
                 if let Some(bounds) = span {
-                    let brightness = if judging && !is_draft {
+                    let brightness = if is_draft {
+                        1.0
+                    } else if judging {
                         flashes.brightness(event.id, 4)
                     } else if !judging && fade_after < now {
                         0.5
                     } else {
                         1.0
                     };
-                    let (hold_half_width, color) = match rig {
+                    let (hold_half_width, mut color) = match rig {
                         CameraRig::Native => {
                             // The flash/miss multiplier modulates hold alpha.
-                            let alpha =
-                                hold_opacity * brightness * if is_draft { 0.65 } else { 1.0 };
-                            if alpha == 0.0 {
-                                continue;
-                            }
-                            (NATIVE_HOLD_HALF_WIDTH, selected_tint(alpha, selected))
+                            (
+                                NATIVE_HOLD_HALF_WIDTH,
+                                [1.0, 1.0, 1.0, hold_opacity * brightness],
+                            )
                         }
-                        CameraRig::ArcadePlus => {
-                            let alpha = hold_opacity * if is_draft { 0.65 } else { 1.0 };
-                            if alpha == 0.0 {
-                                continue;
-                            }
-                            let mut color = selected_tint(alpha, selected);
-                            for channel in &mut color[..3] {
-                                *channel *= brightness;
-                            }
-                            (NOTE_HALF_WIDTH, color)
-                        }
+                        CameraRig::ArcadePlus => (
+                            NOTE_HALF_WIDTH,
+                            [brightness, brightness, brightness, hold_opacity],
+                        ),
                     };
+                    if is_draft {
+                        color = draft_tint(0.72);
+                    }
+                    if color[3] == 0.0 {
+                        continue;
+                    }
                     let material = Material {
                         color,
                         note: hit,
-                        ..Material::sprite(Texture::Hold(side, selected || judging))
+                        ..Material::sprite(Texture::Hold(side, judging))
                     };
                     layers.quad(
                         material,
@@ -349,7 +369,7 @@ fn draw_group<'a>(
                 if (-100.0..100.0).contains(&distance) && alpha > 0.0 {
                     let material = Material {
                         note: hit,
-                        color: selected_tint(alpha * if is_draft { 0.65 } else { 1.0 }, selected),
+                        color: tap_tint(alpha, is_draft),
                         ..Material::sprite(Texture::Flick)
                     };
                     layers.quad(
@@ -361,6 +381,14 @@ fn draw_group<'a>(
             }
             _ => {}
         }
+    }
+}
+
+fn tap_tint(alpha: f32, is_draft: bool) -> [f32; 4] {
+    if is_draft {
+        draft_tint(alpha * 0.78)
+    } else {
+        [1.0, 1.0, 1.0, alpha]
     }
 }
 

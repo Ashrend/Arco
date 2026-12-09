@@ -103,7 +103,6 @@ pub struct Layout {
     pub right_rail: f32,
     pub bar_height: f32,
     pub properties_docked: bool,
-    pub timing_docked: bool,
 }
 
 impl Layout {
@@ -112,16 +111,10 @@ impl Layout {
     pub const TIMING: f32 = 460.;
 
     pub fn new(size: [u32; 2], player: f32) -> Option<Self> {
-        Self::desktop(size, player, 1., false, false)
+        Self::desktop(size, player, 1., false)
     }
 
-    pub fn desktop(
-        size: [u32; 2],
-        player: f32,
-        _dpi: f32,
-        properties: bool,
-        timing: bool,
-    ) -> Option<Self> {
+    pub fn desktop(size: [u32; 2], player: f32, _dpi: f32, properties: bool) -> Option<Self> {
         let [w, h] = size.map(|v| v as f32);
         if w == 0. || h == 0. {
             return None;
@@ -137,10 +130,7 @@ impl Layout {
         let left_rail = right_rail;
         let bar_height = (64. * skin_scale.max(desktop)).round() / desktop;
         let bounds = Rect::new(0., 0., w / scale, h / scale);
-        let reserved = left_rail
-            + right_rail
-            + if properties { Self::PROPERTIES } else { 0. }
-            + if timing { Self::TIMING } else { 0. };
+        let reserved = left_rail + right_rail + if properties { Self::PROPERTIES } else { 0. };
         let fits = bounds.width - reserved >= 860. && w >= 960.;
         Some(Self {
             bounds,
@@ -151,7 +141,6 @@ impl Layout {
             right_rail,
             bar_height,
             properties_docked: properties && fits,
-            timing_docked: timing && fits,
         })
     }
 
@@ -162,12 +151,14 @@ impl Layout {
 
     pub fn viewport(&self) -> Option<Viewport> {
         let factor = (1. - self.player) * self.scale;
-        let inset = |rail, docked, panel| {
-            let width: f32 = rail + if docked { panel } else { 0. };
-            (width * factor).round() as u32
-        };
-        let left = inset(self.left_rail, self.properties_docked, Self::PROPERTIES);
-        let right = inset(self.right_rail, self.timing_docked, Self::TIMING);
+        let left = self.left_rail
+            + if self.properties_docked {
+                Self::PROPERTIES
+            } else {
+                0.
+            };
+        let left = (left * factor).round() as u32;
+        let right = (self.right_rail * factor).round() as u32;
         let y = (self.bar_height * factor).round() as u32;
         Viewport::new(
             [left, y],

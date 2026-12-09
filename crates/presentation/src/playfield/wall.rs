@@ -2,15 +2,16 @@ use super::{
     GuideAxis, TrackStyle, Vertex,
     arcs::world,
     camera::Ray,
-    mesh::{EDITOR_GRID_HALF_PIXELS, MINIMUM_HALF_PIXELS, Material, strip},
+    mesh::{Material, strip},
 };
 
 pub(super) const X_GRID: [f32; 9] = [-0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
 pub(super) const Y_GRID: [f32; 7] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 0.5];
 const BOUNDARY_CORNERS: [[f32; 2]; 4] = [[-0.5, 0.0], [0.0, 1.0], [1.0, 1.0], [1.5, 0.0]];
-const BOUNDARY_COLOR: [f32; 4] = [0.16, 0.88, 0.72, 0.92];
-const BOUNDARY_FILL: [f32; 4] = [0.16, 0.88, 0.72, 0.06];
-const BOUNDARY_HALF_PIXELS: f32 = 1.85;
+const BOUNDARY_COLOR: [f32; 4] = [0.95, 0.76, 0.38, 0.72];
+const BOUNDARY_FILL: [f32; 4] = [0.95, 0.78, 0.42, 0.045];
+const BOUNDARY_HALF_PIXELS: f32 = 1.45;
+const CROSSHAIR_HALF_PIXELS: f32 = 1.05;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallHit {
@@ -58,35 +59,37 @@ impl Wall<'_> {
         let z = self.depth;
         let edge = self.track.edge();
         let height = self.height();
-        Material::solid([0.08, 0.32, 0.50, 0.15]).wall(vertices, [-edge, edge], [0.0, height], z);
+        Material::solid([0.06, 0.09, 0.14, 0.22]).wall(vertices, [-edge, edge], [0.0, height], z);
         if self.grid {
             Material::solid(BOUNDARY_FILL).quad(
                 vertices,
                 BOUNDARY_CORNERS.map(|point| world(point, z + 0.004)),
             );
             for &x in self.positions[0] {
+                let (color, minimum) = grid_style(matches!(x, 0.0 | 0.5 | 1.0));
                 let [x, _, _] = world([x, 0.0], z);
                 if x.abs() <= edge {
-                    Material::solid([1.0, 0.81, 0.0, 0.70]).wall_guide(
+                    Material::solid(color).wall_guide(
                         vertices,
                         strip(x, 0.024),
                         [0.0, height],
                         z + 0.007,
                         GuideAxis::WallLane,
-                        EDITOR_GRID_HALF_PIXELS,
+                        minimum,
                     );
                 }
             }
             for &y in self.positions[1] {
+                let (color, minimum) = grid_style(matches!(y, 0.0 | 1.0));
                 let [_, y, _] = world([0.0, y], z);
                 if y <= height {
-                    Material::solid([1.0, 0.70, 0.0, 0.70]).wall_guide(
+                    Material::solid(color).wall_guide(
                         vertices,
                         [-edge, edge],
                         strip(y, 0.024),
                         z + 0.007,
                         GuideAxis::WallBeat,
-                        EDITOR_GRID_HALF_PIXELS,
+                        minimum,
                     );
                 }
             }
@@ -112,14 +115,14 @@ impl Wall<'_> {
         }
         if let Some(hit) = cursor {
             let [x, y, _] = hit.position;
-            let material = Material::solid([0.13, 0.75, 0.92, 1.0]);
+            let material = Material::solid([0.90, 0.97, 1.0, 0.90]);
             material.wall_guide(
                 vertices,
                 [-edge, edge],
                 strip(y, 0.021),
                 z + 0.014,
                 GuideAxis::WallBeat,
-                MINIMUM_HALF_PIXELS,
+                CROSSHAIR_HALF_PIXELS,
             );
             material.wall_guide(
                 vertices,
@@ -127,13 +130,21 @@ impl Wall<'_> {
                 [0.0, height],
                 z + 0.014,
                 GuideAxis::WallLane,
-                MINIMUM_HALF_PIXELS,
+                CROSSHAIR_HALF_PIXELS,
             );
         }
     }
 
     fn height(&self) -> f32 {
         5.5 + self.track.camera_widen * 2.745
+    }
+}
+
+fn grid_style(major: bool) -> ([f32; 4], f32) {
+    if major {
+        ([0.88, 0.93, 0.99, 0.46], 1.25)
+    } else {
+        ([0.76, 0.83, 0.92, 0.28], 1.05)
     }
 }
 

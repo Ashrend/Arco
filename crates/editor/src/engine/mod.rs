@@ -1037,7 +1037,7 @@ fn validate_group_attributes(attributes: &TimingGroupAttributes) -> Result<(), E
 fn validate_arc_spec(spec: &ArcSpec, has_taps: bool) -> Result<(), EngineError> {
     validate_time_i32(spec.timing)?;
     validate_time_i32(spec.end_timing)?;
-    if spec.timing > spec.end_timing || (spec.timing == spec.end_timing && has_taps) {
+    if spec.timing > spec.end_timing {
         return Err(EngineError::new(
             EngineErrorKind::InvalidTime,
             "Arc 起止时刻无效",

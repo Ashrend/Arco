@@ -18,7 +18,7 @@ use super::{
     NoteHit, NoteSkin, Preview, SkinSide, Texture, Vertex,
     camera::Camera,
     flash::LongFlashes,
-    mesh::{Material, strip},
+    mesh::{Material, draft_color, strip},
     track::lane_center,
 };
 
@@ -403,7 +403,7 @@ impl ArcDraw<'_> {
         let body_texture = if self.uses_gold_trace() {
             Texture::TraceBodyGold
         } else {
-            Texture::ArcBody(self.is_void() || self.ghost || judging)
+            Texture::ArcBody(self.is_void() || judging)
         };
         let material = Material {
             color: material_color,
@@ -897,7 +897,7 @@ impl ArcDraw<'_> {
     /// Official v7.0.0 `timinggroup(tracecol...)` golden trace: applies only to `arctype=true`
     /// (`ArcLineType::Void`) traces when `tracecol` is present on the owning timing group.
     fn uses_gold_trace(&self) -> bool {
-        !self.ghost && self.trace_col && self.note.spec.line_type == ArcLineType::Void
+        self.trace_col && self.note.spec.line_type == ArcLineType::Void
     }
 
     fn is_judging(&self) -> bool {
@@ -969,11 +969,11 @@ impl ArcDraw<'_> {
                 width,
                 shadow_depth_scale,
                 position,
-                alpha: (240.0 / 255.0) * alpha * if self.ghost { 0.65 } else { 1.0 },
+                alpha: alpha * if self.ghost { 0.78 } else { 240.0 / 255.0 },
                 sfx: self.note.spec.effect.ends_with("_wav"),
                 designant: (self.note.spec.line_type == ArcLineType::Designant)
                     .then_some(self.skin.tap_designant.unwrap_or([1.0, 0.2, 0.4, 0.0])),
-                selected: self.ghost,
+                draft: self.ghost,
             },
             self.skin.sfx_model.as_ref(),
         );
@@ -1045,9 +1045,6 @@ impl ArcDraw<'_> {
     fn color(&self, height: f32) -> [f32; 4] {
         let spec = &self.note.spec;
         let default = arc_color(spec);
-        if self.ghost {
-            return [0.46, 1.0, 0.69, 0.62];
-        }
         let mut color = match spec.line_type {
             ArcLineType::Void if self.uses_gold_trace() => {
                 [244.0 / 255.0, 185.0 / 255.0, 66.0 / 255.0, 1.0]
@@ -1079,6 +1076,10 @@ impl ArcDraw<'_> {
                 }
             }
         };
+        if self.ghost {
+            let alpha = if self.is_void() { 0.68 } else { 0.74 };
+            return draft_color(color, alpha);
+        }
         color[3] = match (self.rig, spec.line_type) {
             // Gold trace uses `0.65 * (188/255)`, normal Trace uses
             // `0.4166667`, normal Arc uses `(225/255)^2`.

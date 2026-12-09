@@ -531,7 +531,7 @@ fn run_custom_menu(app: &mut ViewportWindow) {
     let curve = menu_action(app, "曲线 Si");
     aim(app, curve);
     for (size, dpi) in [([800, 450], 1.), ([1200, 675], 1.5), ([1600, 900], 2.)] {
-        let layout = Layout::desktop(size, 0., dpi, false, false).unwrap();
+        let layout = Layout::desktop(size, 0., dpi, false).unwrap();
         let origin = [layout.bounds.right() - 2., layout.bounds.bottom() - 2.];
         let wheel = Wheel::for_menu(&app.ui.menu_items, origin, layout.bounds);
         assert_eq!(wheel.item_at(wheel.hub.center), None);

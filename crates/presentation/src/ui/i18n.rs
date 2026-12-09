@@ -74,6 +74,8 @@ catalog! {
     EditorTimeOutsideTheAffRangeChooseAnother => "时间超出 AFF 范围，重新定位", "時間超出 AFF 范圍，重新定位", "AFF の時間範囲外です。位置を指定し直してください", "Time outside the AFF range; choose another position";
     EditorPlaceCopy => "定位复制", "定位複製", "コピー先を指定", "Place copy";
     EditorPlaceCutNotes => "定位剪切", "定位剪切", "移動先を指定", "Place cut notes";
+    EditorPlaceMirroredCopy => "定位复制（镜像）", "定位複製（鏡像）", "反転コピー先を指定", "Place mirrored copy";
+    EditorPlaceMirroredCut => "定位剪切（镜像）", "定位剪切（鏡像）", "反転した移動先を指定", "Place mirrored cut";
     EditorPasteCopiedNotes => "复制粘贴音符", "複製粘貼音符", "コピーしたノーツを貼り付け", "Paste copied notes";
     EditorPasteCutNotes => "剪切粘贴音符", "剪切粘貼音符", "切り取ったノーツを貼り付け", "Paste cut notes";
     EditorMirrorSelectedNotes => "镜像所选音符", "鏡像所選音符", "選択ノーツを反転", "Mirror selected notes";
@@ -93,6 +95,8 @@ catalog! {
     EditorDeleteTheTargetsOrSelectedNotes => "删除指定目标集合或当前所选音符", "刪除指定目標集合或目前所選音符", "指定または選択したノーツを削除します", "Delete the targets or selected notes";
     EditorDeleteNotes => "删除音符", "刪除音符", "ノーツを削除", "Delete notes";
     EditorMirror => "镜像", "鏡像", "反転", "Mirror";
+    EditorMirrorTransferPreview => "水平镜像定位复制或剪切的预览", "水平鏡像定位複製或剪切的預覽", "コピーまたは移動のプレビューを左右反転します", "Mirror the copy or cut preview horizontally";
+    MirrorWhileCopying => "复制中镜像", "複製中鏡像", "コピー中反転", "Mirror while copying";
     EditorMirrorTheLanesPositionsAndArcColors => "水平镜像目标音符的轨道、坐标与红蓝颜色", "水平鏡像目標音符的軌道、坐標與紅藍顏色", "レーン・位置・Arc の色を左右反転します", "Mirror the lanes, positions and Arc colors";
     EditorMirrorNotes => "镜像音符", "鏡像音符", "ノーツを反転", "Mirror notes";
     EditorSnap => "时间对齐", "時間對齊", "スナップ", "Snap";
@@ -360,6 +364,7 @@ catalog! {
     StartPosition => "开始位置", "開始位置", "開始位置", "Start position";
     EndPosition => "结束位置", "結束位置", "終了位置", "End position";
     Curve => "曲线类型", "曲線類型", "曲線", "Curve";
+    Smoothness => "平滑度", "平滑度", "滑らかさ", "Smoothness";
     Color => "颜色", "顏色", "色", "Color";
     ArcType => "虚实", "虛實", "Arc の種類", "Arc type";
     TimingGroup => "时间组", "時間組", "タイミンググループ", "Timing group";
@@ -372,6 +377,8 @@ catalog! {
     Pin => "固定", "固定", "固定", "Pin";
     SelectNoteHint => "选择音符以查看属性", "選擇音符以查看屬性", "属性を表示するにはノーツを選択してください", "Select a note to view its properties";
     TimingEditor => "Timing 编辑", "Timing 編輯", "タイミング編集", "Timing editor";
+    SceneControl => "Scenecontrol", "Scenecontrol", "Scenecontrol", "Scenecontrol";
+    SceneControlFormat => "请输入有效的场景控制语句，例如 1500, trackdisplay, 1.00, 0", "請輸入有效的場景控制語句，例如 1500, trackdisplay, 1.00, 0", "有効なシーン制御を入力してください（例 1500, trackdisplay, 1.00, 0）", "Enter a valid scene control, for example 1500, trackdisplay, 1.00, 0";
     ActiveGroup => "当前时间组", "目前時間組", "現在のグループ", "Active group";
     NewGroup => "+ 新建时间组", "+ 新建時間組", "＋ グループ追加", "+ New group";
     LocalMcpServerRunning => "本地 MCP 服务 · 运行中", "本地 MCP 服務 · 運行中", "ローカル MCP · 稼働中", "Local MCP server · Running";

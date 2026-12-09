@@ -1,4 +1,7 @@
-use arco_chart::{EventId, EventKind, Timing, TimingGroupAttributes, TimingGroupId};
+use arco_chart::{
+    EventId, EventKind, SceneAction, SceneControl, SceneParameter, Timing, TimingGroupAttributes,
+    TimingGroupId,
+};
 
 use super::{EditError, Editor, Transaction, batch::valid_time};
 
@@ -97,6 +100,70 @@ impl Editor {
         Ok(group)
     }
 
+    pub fn scene_controls(
+        &self,
+        group: Option<TimingGroupId>,
+    ) -> Result<Vec<(EventId, &SceneControl)>, EditError> {
+        self.query()
+            .scene_controls_in_group(group)
+            .ok_or(EditError::UnknownTimingGroup)
+    }
+
+    pub fn add_scene_control(
+        &mut self,
+        group: Option<TimingGroupId>,
+        control: SceneControl,
+    ) -> Result<EventId, EditError> {
+        self.require_idle()?;
+        validate_scene_control(&control)?;
+        let mut tx = Transaction::new("添加 Scenecontrol");
+        tx.create_event(group, EventKind::SceneControl(control));
+        let change = self.commit_user_tx(tx)?;
+        Ok(change.created_events[0])
+    }
+
+    pub fn clone_scene_control(&mut self, id: EventId) -> Result<EventId, EditError> {
+        let (group, control) = self.locate_scene_control(id)?;
+        self.add_scene_control(group, control.clone())
+    }
+
+    pub fn edit_scene_control(
+        &mut self,
+        id: EventId,
+        control: SceneControl,
+    ) -> Result<(), EditError> {
+        self.require_idle()?;
+        self.locate_scene_control(id)?;
+        validate_scene_control(&control)?;
+        let mut tx = Transaction::new("修改 Scenecontrol");
+        tx.replace_event(id, EventKind::SceneControl(control));
+        self.commit_user_tx(tx)?;
+        Ok(())
+    }
+
+    pub fn remove_scene_control(&mut self, id: EventId) -> Result<(), EditError> {
+        self.require_idle()?;
+        self.locate_scene_control(id)?;
+        let mut tx = Transaction::new("删除 Scenecontrol");
+        tx.delete_event(id);
+        self.commit_user_tx(tx)?;
+        Ok(())
+    }
+
+    fn locate_scene_control(
+        &self,
+        id: EventId,
+    ) -> Result<(Option<TimingGroupId>, &SceneControl), EditError> {
+        let note = self
+            .chart()
+            .locate_note(id)
+            .ok_or(EditError::UnknownEvent)?;
+        match &note.event.kind {
+            EventKind::SceneControl(control) => Ok((note.location.group, control)),
+            _ => Err(EditError::UnsupportedSelection),
+        }
+    }
+
     pub fn remove_timing_group(&mut self, id: TimingGroupId) -> Result<(), EditError> {
         self.require_idle()?;
         let mut tx = Transaction::new("删除 Timing Group");
@@ -125,4 +192,21 @@ fn validate_timing(timing: &Timing) -> Result<(), EditError> {
         return Err(EditError::InvalidValue);
     }
     Ok(())
+}
+
+fn validate_scene_control(control: &SceneControl) -> Result<(), EditError> {
+    valid_time(i128::from(control.timing.0))?;
+    let valid = match &control.action {
+        SceneAction::TrackDisplay { duration, .. }
+        | SceneAction::EnwidenCamera { duration, .. }
+        | SceneAction::EnwidenLanes { duration, .. } => duration.is_finite(),
+        SceneAction::Redline { duration, .. }
+        | SceneAction::ArcahvDistort { duration, .. }
+        | SceneAction::ArcahvDebris { duration, .. } => duration.is_finite() && *duration >= 0.0,
+        SceneAction::Unknown { parameters, .. } => parameters.iter().all(
+            |parameter| !matches!(parameter, SceneParameter::Decimal(value) if !value.is_finite()),
+        ),
+        SceneAction::TrackHide | SceneAction::TrackShow | SceneAction::HideGroup { .. } => true,
+    };
+    valid.then_some(()).ok_or(EditError::InvalidValue)
 }

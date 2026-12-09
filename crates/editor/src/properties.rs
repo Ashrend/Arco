@@ -15,19 +15,21 @@ pub enum PropertyField {
     StartPosition,
     EndPosition,
     Curve,
+    Smoothness,
     Color,
     Void,
     Group,
 }
 
 impl PropertyField {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Timing,
         Self::EndTiming,
         Self::Lane,
         Self::StartPosition,
         Self::EndPosition,
         Self::Curve,
+        Self::Smoothness,
         Self::Color,
         Self::Void,
         Self::Group,
@@ -52,6 +54,9 @@ impl PropertyField {
                 Some(Property::EndPosition(note.spec.end_position))
             }
             (Self::Curve, EventKind::Arc(note)) => Some(Property::Curve(note.spec.curve)),
+            (Self::Smoothness, EventKind::Arc(note)) => {
+                Some(Property::Smoothness(note.spec.smoothness))
+            }
             (Self::Color, EventKind::Arc(note)) => Some(Property::Color(note.spec.color)),
             (Self::Void, EventKind::Arc(note)) => {
                 Some(Property::Void(note.spec.line_type != ArcLineType::Normal))
@@ -70,6 +75,7 @@ pub enum Property {
     StartPosition([f32; 2]),
     EndPosition([f32; 2]),
     Curve(ArcCurve),
+    Smoothness(Option<f32>),
     Color(i32),
     Void(bool),
     Group(Option<TimingGroupId>),
@@ -84,6 +90,7 @@ impl Property {
             Self::StartPosition(_) => PropertyField::StartPosition,
             Self::EndPosition(_) => PropertyField::EndPosition,
             Self::Curve(_) => PropertyField::Curve,
+            Self::Smoothness(_) => PropertyField::Smoothness,
             Self::Color(_) => PropertyField::Color,
             Self::Void(_) => PropertyField::Void,
             Self::Group(_) => PropertyField::Group,
@@ -99,6 +106,9 @@ impl Property {
                 valid_time(i128::from(time.0))?;
             }
             Self::Lane(lane) if !lane.is_valid() => return Err(EditError::InvalidValue),
+            Self::Smoothness(Some(value)) if !value.is_finite() || value <= 0.0 => {
+                return Err(EditError::InvalidValue);
+            }
             Self::StartPosition(point) | Self::EndPosition(point)
                 if point.into_iter().any(|coord| !coord.is_finite()) =>
             {
@@ -314,7 +324,9 @@ fn apply(
     kind: &mut EventKind,
     selected: &HashSet<EventId>,
 ) -> Result<(), EditError> {
-    use Property::{Color, Curve, EndPosition, EndTiming, Lane, StartPosition, Timing, Void};
+    use Property::{
+        Color, Curve, EndPosition, EndTiming, Lane, Smoothness, StartPosition, Timing, Void,
+    };
     match (property, kind) {
         (Timing(time), EventKind::Tap(note)) => note.timing = time,
         (Timing(time), EventKind::Hold(note)) if time < note.end_timing => note.timing = time,
@@ -348,6 +360,7 @@ fn apply(
         (StartPosition(position), EventKind::Arc(note)) => note.spec.start_position = position,
         (EndPosition(position), EventKind::Arc(note)) => note.spec.end_position = position,
         (Curve(curve), EventKind::Arc(note)) => note.spec.curve = curve,
+        (Smoothness(value), EventKind::Arc(note)) => note.spec.smoothness = value,
         (Color(color), EventKind::Arc(note)) => note.spec.color = color,
         (Void(value), EventKind::Arc(note)) => {
             if !value && !note.taps().is_empty() {
@@ -362,4 +375,30 @@ fn apply(
         _ => return Err(EditError::InvalidTime),
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn smoothness_requires_a_positive_value_and_can_restore_the_default() {
+    let mut chart = arco_chart::Chart::default();
+    let spec = draft::standalone(ChartTimeMs(100), [0.25, 0.5], 0);
+    let id = chart.push_arc(spec, [ChartTimeMs(100)]);
+    let mut editor = Editor::new(chart);
+    editor.set_selection([id]);
+    assert_eq!(
+        editor.set_property(Property::Smoothness(Some(0.0))),
+        Err(EditError::InvalidValue)
+    );
+    editor
+        .set_property(Property::Smoothness(Some(1.25)))
+        .unwrap();
+    assert_eq!(
+        editor.property(PropertyField::Smoothness),
+        PropertyState::Uniform(Property::Smoothness(Some(1.25)))
+    );
+    editor.set_property(Property::Smoothness(None)).unwrap();
+    assert_eq!(
+        editor.property(PropertyField::Smoothness),
+        PropertyState::Uniform(Property::Smoothness(None))
+    );
 }

@@ -1,6 +1,6 @@
 use arco_chart::{
-    ArcLineType, Chart, ChartFault, ChartTimeMs, Event, EventId, EventKind, Timing, TimingGroupId,
-    scan_faults,
+    ArcLineType, Chart, ChartFault, ChartTimeMs, Event, EventId, EventKind, SceneControl, Timing,
+    TimingGroupId, scan_faults,
 };
 
 /// Declarative query filter for inspecting chart events without touching selection.
@@ -251,6 +251,23 @@ impl<'a> ChartQuery<'a> {
             return None;
         };
         Some(arc.spec.coordinates_at(arc.spec.fraction_at(time)))
+    }
+
+    pub fn scene_controls_in_group(
+        &self,
+        group: Option<TimingGroupId>,
+    ) -> Option<Vec<(EventId, &'a SceneControl)>> {
+        let mut rows: Vec<_> = self
+            .chart
+            .events_in(group)?
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::SceneControl(control) => Some((event.id, control)),
+                _ => None,
+            })
+            .collect();
+        rows.sort_by_key(|(_, control)| control.timing);
+        Some(rows)
     }
 }
 
