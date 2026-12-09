@@ -2,8 +2,8 @@ use arco_presentation::ui::i18n::{self, Text};
 use std::{io, path::PathBuf, str::FromStr};
 
 use crate::project::{
-    AudioOutputSettings, Preferences, ProjectResult, SnapshotKind, audio_api_choices,
-    available_audio_apis, parse_resolution, resolve_background,
+    AudioOutputSettings, AudioSyncMode, Preferences, ProjectResult, SnapshotKind,
+    audio_api_choices, available_audio_apis, parse_resolution, resolve_background,
 };
 
 use super::{ViewportWindow, system::open_path};
@@ -176,6 +176,7 @@ impl ViewportWindow {
             | "velocity"
             | "undo"
             | "arcade-compat"
+            | "audio-sync"
             | "sync"
             | "auto"
             | "audio-api"
@@ -291,8 +292,15 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         "velocity" => settings.velocity = parse::<u32>(value)?.clamp(30, 195),
         "undo" => settings.undo_buffer_size = parse(value)?,
         "arcade-compat" => settings.arcade_compat_mode = toggle(value)?,
-        "sync" => settings.playback_sync = toggle(value)?,
-        "force-audio-sync" => settings.force_audio_sync = toggle(value)?,
+        "sync" => settings.set_legacy_follow_audio(toggle(value)?),
+        "force-audio-sync" => settings.set_legacy_strict_audio(toggle(value)?),
+        "audio-sync" => {
+            let mode = AudioSyncMode::CHOICES
+                .iter()
+                .find_map(|&(mode, name)| (value == name).then_some(mode))
+                .ok_or_else(|| invalid(Text::UseAudioSyncMode.get(locale)))?;
+            settings.set_audio_sync_mode(mode);
+        }
         "auto-audio-latency" => settings.auto_audio_latency = toggle(value)?,
         "audio-api" => {
             let (name, driver) = value
@@ -405,4 +413,29 @@ fn toggle(value: &str) -> ProjectResult<bool> {
 
 fn optional(value: &str) -> Option<&str> {
     (!value.is_empty() && value != "default").then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_sync_commands_preserve_legacy_overrides() {
+        use AudioSyncMode::{Clock, FollowAudio, StrictAudio};
+
+        let mut preferences = Preferences::default();
+        for (command, value, expected) in [
+            ("sync", "on", FollowAudio),
+            ("force-audio-sync", "on", StrictAudio),
+            ("force-audio-sync", "off", FollowAudio),
+            ("audio-sync", "strict", StrictAudio),
+            ("sync", "off", StrictAudio),
+            ("force-audio-sync", "off", Clock),
+            ("audio-sync", "follow", FollowAudio),
+            ("audio-sync", "clock", Clock),
+        ] {
+            patch_preference(&mut preferences, command, value).unwrap();
+            assert_eq!(preferences.audio_sync_mode, expected);
+        }
+    }
 }

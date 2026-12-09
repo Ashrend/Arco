@@ -95,6 +95,22 @@ impl AudioOutputSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum AudioSyncMode {
+    #[default]
+    Clock,
+    FollowAudio,
+    StrictAudio,
+}
+
+impl AudioSyncMode {
+    pub const CHOICES: [(Self, &str); 3] = [
+        (Self::Clock, "clock"),
+        (Self::FollowAudio, "follow"),
+        (Self::StrictAudio, "strict"),
+    ];
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
@@ -120,8 +136,10 @@ pub struct Preferences {
     pub arc_node_editing: bool,
     pub arc_node_time_tolerance_ms: u32,
     pub arc_node_position_tolerance: f32,
-    pub playback_sync: bool,
-    pub force_audio_sync: bool,
+    pub audio_sync_mode: AudioSyncMode,
+    // Legacy console commands can edit the fallback mode while strict sync is active.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) audio_sync_resume_follow: bool,
     pub auto_audio_latency: bool,
     pub audio_output: AudioOutputSettings,
     pub spectrum: SpectrumPreferences,
@@ -168,8 +186,8 @@ impl Default for Preferences {
             arc_node_editing: true,
             arc_node_time_tolerance_ms: 5,
             arc_node_position_tolerance: 0.02,
-            playback_sync: false,
-            force_audio_sync: false,
+            audio_sync_mode: AudioSyncMode::Clock,
+            audio_sync_resume_follow: false,
             auto_audio_latency: true,
             audio_output: AudioOutputSettings::default(),
             spectrum: SpectrumPreferences::default(),
@@ -201,9 +219,7 @@ impl Preferences {
 
     pub fn load(path: &Path) -> ProjectResult<Self> {
         let mut settings: Self = match fs::read(config_read_path(path)) {
-            Ok(bytes) => {
-                serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?
-            }
+            Ok(bytes) => Self::decode(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error.into()),
         };
@@ -245,6 +261,57 @@ impl Preferences {
             .external_background
             .map(|path| dunce::simplified(&path).to_path_buf());
         Ok(settings)
+    }
+
+    fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut json: serde_json::Value = serde_json::from_slice(bytes)?;
+        let legacy = json
+            .as_object_mut()
+            .filter(|object| !object.contains_key("AudioSyncMode"));
+        let sync = if let Some(object) = legacy {
+            let mut read_flag = |name| {
+                object
+                    .remove(name)
+                    .map_or(Ok(false), serde_json::from_value::<bool>)
+            };
+            Some((read_flag("PlaybackSync")?, read_flag("ForceAudioSync")?))
+        } else {
+            None
+        };
+        let mut settings: Self = serde_json::from_value(json)?;
+        if let Some((follow, strict)) = sync {
+            settings.set_legacy_audio_sync(follow, strict);
+        }
+        Ok(settings)
+    }
+
+    pub fn set_audio_sync_mode(&mut self, mode: AudioSyncMode) {
+        if mode == AudioSyncMode::StrictAudio {
+            self.set_legacy_strict_audio(true);
+        } else {
+            self.audio_sync_mode = mode;
+            self.audio_sync_resume_follow = false;
+        }
+    }
+
+    pub fn set_legacy_follow_audio(&mut self, follow: bool) {
+        self.set_legacy_audio_sync(follow, self.audio_sync_mode == AudioSyncMode::StrictAudio);
+    }
+
+    fn set_legacy_audio_sync(&mut self, follow: bool, strict: bool) {
+        self.audio_sync_mode = match (follow, strict) {
+            (_, true) => AudioSyncMode::StrictAudio,
+            (true, false) => AudioSyncMode::FollowAudio,
+            (false, false) => AudioSyncMode::Clock,
+        };
+        self.audio_sync_resume_follow = follow && strict;
+    }
+
+    pub fn set_legacy_strict_audio(&mut self, strict: bool) {
+        let follow = self.audio_sync_mode == AudioSyncMode::FollowAudio
+            || (self.audio_sync_mode == AudioSyncMode::StrictAudio
+                && self.audio_sync_resume_follow);
+        self.set_legacy_audio_sync(follow, strict);
     }
 
     pub fn save(&self, path: &Path) -> ProjectResult<()> {
@@ -321,9 +388,45 @@ mod locale_tag {
     }
 }
 #[cfg(test)]
-mod locale_tests {
+mod tests {
     use super::*;
     use arco_presentation::ui::FontLocale;
+    #[test]
+    fn legacy_audio_flags_migrate_and_the_new_mode_takes_precedence() {
+        for (raw, expected) in [
+            (r#"{}"#, AudioSyncMode::Clock),
+            (r#"{"PlaybackSync":true}"#, AudioSyncMode::FollowAudio),
+            (
+                r#"{"PlaybackSync":false,"ForceAudioSync":true}"#,
+                AudioSyncMode::StrictAudio,
+            ),
+            (
+                r#"{"PlaybackSync":true,"ForceAudioSync":true}"#,
+                AudioSyncMode::StrictAudio,
+            ),
+            (
+                r#"{"PlaybackSync":true,"ForceAudioSync":true,"AudioSyncMode":"Clock"}"#,
+                AudioSyncMode::Clock,
+            ),
+        ] {
+            let preferences = Preferences::decode(raw.as_bytes()).unwrap();
+            assert_eq!(preferences.audio_sync_mode, expected);
+            let encoded = serde_json::to_vec(&preferences).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(
+                json["AudioSyncMode"],
+                serde_json::to_value(expected).unwrap()
+            );
+            assert!(json.get("PlaybackSync").is_none() && json.get("ForceAudioSync").is_none());
+            let mut reloaded = Preferences::decode(&encoded).unwrap();
+            assert_eq!(reloaded.audio_sync_mode, expected);
+            if preferences.audio_sync_resume_follow {
+                reloaded.set_legacy_strict_audio(false);
+                assert_eq!(reloaded.audio_sync_mode, AudioSyncMode::FollowAudio);
+            }
+        }
+    }
+
     #[test]
     fn old_preferences_default_to_chinese_and_all_locales_round_trip() {
         let mut prefs: Preferences = serde_json::from_str("{}").unwrap();

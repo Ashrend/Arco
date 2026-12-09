@@ -272,11 +272,12 @@ impl ViewportWindow {
                 && !self.selection_modifiers().multiple
                 && !self.chart.editor.has_operation()
                 && !self.chart.editor.selection().is_empty();
-            if self
-                .ui
-                .focus
-                .as_ref()
-                .is_some_and(|focus| action != Some(Action::Edit(focus.field)))
+            if action != Some(Action::Radial(arco_presentation::ui::RadialAction::Discard))
+                && self
+                    .ui
+                    .focus
+                    .as_ref()
+                    .is_some_and(|focus| action != Some(Action::Edit(focus.field)))
             {
                 self.commit_field();
             }
@@ -284,6 +285,7 @@ impl ViewportWindow {
                 self.ui.dropdown = None;
             }
             self.ui.pressed = action;
+            self.press_radial_sector(action);
             if let Some(action @ (Action::DragProperties | Action::ResizeProperties)) = action {
                 self.begin_properties_gesture(action == Action::ResizeProperties);
                 return true;
@@ -301,6 +303,9 @@ impl ViewportWindow {
         let Some(action) = self.ui.pressed.take() else {
             return hit.is_some();
         };
+        if self.release_radial_sector(hit.and_then(|hit| hit.action)) {
+            return true;
+        }
         if !is_slider(action) && hit.is_some_and(|hit| hit.action == Some(action)) {
             if let Action::Edit(field) = action {
                 self.focus_field(field, hit.map(|hit| hit.rect));
@@ -313,6 +318,7 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn ui_motion(&mut self) {
         self.move_properties_gesture();
+        self.update_radial_drag();
         self.drag_ui_slider();
         if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned)
             && let Some(layout) = self.ui_layout(Instant::now())
@@ -351,13 +357,8 @@ impl ViewportWindow {
             size,
             scale,
         });
-        self.preferences.pin_properties = false;
         self.preferences.properties_pos = Some(origin);
         self.preferences.properties_scale = scale;
-        if self.chart.editor.selection().is_empty() {
-            self.show_ui_panel(Panel::Properties);
-            self.ui.panel_opened = None;
-        }
     }
 
     fn move_properties_gesture(&mut self) {
@@ -489,6 +490,9 @@ impl ViewportWindow {
         self.ui_pointer_released();
         self.ui.button_motion = None;
         self.ui.pressed = None;
+        if let Some(draft) = &mut self.ui.radial {
+            draft.cancel_sector_press();
+        }
         self.close_marking_menu();
     }
 
@@ -1134,6 +1138,16 @@ fn is_dropdown(action: Action) -> bool {
             | Action::Resolution
             | Action::Fps
             | Action::AudioApi
+            | Action::Radial(
+                arco_presentation::ui::RadialAction::More
+                    | arco_presentation::ui::RadialAction::ConditionOptions
+                    | arco_presentation::ui::RadialAction::ParamOptions(_)
+                    | arco_presentation::ui::RadialAction::ParamChoice(_, _)
+                    | arco_presentation::ui::RadialAction::Condition(_)
+                    | arco_presentation::ui::RadialAction::Import
+                    | arco_presentation::ui::RadialAction::Export
+                    | arco_presentation::ui::RadialAction::Reset
+            )
             | Action::SelectAudioApi(_)
             | Action::SkinSelect(_)
             | Action::Group(_)

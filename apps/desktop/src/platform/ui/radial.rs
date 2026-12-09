@@ -6,6 +6,7 @@ mod view;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
+    time::{Duration, Instant},
 };
 
 use arco_chart::{Chart, ChartTimeMs, EventKind, GroundLane, Tap};
@@ -15,7 +16,7 @@ use arco_editor::{
     MenuScript, ParamSpec, ParamType, ParamValue, RadialMenuModel, RadialMenuProfile,
     ResolvedMenuItem, Tool, TransferMode,
 };
-use arco_presentation::ui::{FontLocale, RadialAction, RadialField};
+use arco_presentation::ui::{Action, FontLocale, RadialAction, RadialField};
 
 use super::ViewportWindow;
 use crate::{
@@ -43,6 +44,8 @@ const CONDITIONS: [(Text, MenuCondition); 5] = [
 ];
 const DIRECTIONS: [&str; 8] = ["上", "右上", "右", "右下", "下", "左下", "左", "左上"];
 const PICKER_ROWS: usize = 8;
+const SECTOR_DRAG_THRESHOLD: f32 = 8.;
+const SECTOR_DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const PARAM_ROWS: usize = 2;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -115,6 +118,18 @@ impl Choice {
     }
 }
 
+struct SectorPress {
+    index: usize,
+    origin: [f32; 2],
+    dragging: bool,
+}
+
+impl SectorPress {
+    fn update(&mut self, [x, y]: [f32; 2]) {
+        self.dragging |= (x - self.origin[0]).hypot(y - self.origin[1]) >= SECTOR_DRAG_THRESHOLD;
+    }
+}
+
 pub(super) struct RadialDraft {
     profile: RadialMenuProfile,
     page: String,
@@ -126,7 +141,9 @@ pub(super) struct RadialDraft {
     picker_category: PickerCategory,
     add_direction: Option<u8>,
     link_from_commands: bool,
-    advanced_open: bool,
+    rules_tab: bool,
+    sector_press: Option<SectorPress>,
+    sector_click: Option<(usize, Instant)>,
     search: String,
     invalid_params: BTreeMap<(String, String), String>,
     preview: [Editor; 3],
@@ -166,7 +183,9 @@ impl RadialDraft {
             picker_category: PickerCategory::All,
             add_direction: None,
             link_from_commands: false,
-            advanced_open: false,
+            rules_tab: false,
+            sector_press: None,
+            sector_click: None,
             search: String::new(),
             invalid_params: BTreeMap::new(),
             preview,
@@ -201,14 +220,36 @@ impl RadialDraft {
         self.param_page = 0;
     }
 
-    fn select_sector(&mut self, index: usize) {
-        if index == self.selected
-            && let Some(page) = self.item().and_then(child).cloned()
-        {
+    fn open_selected_submenu(&mut self) {
+        if let Some(page) = self.item().and_then(child).cloned() {
             self.parents.push(self.page.clone());
             self.open_page(page);
+        }
+    }
+
+    fn drop_sector(&mut self, from: usize, target: RadialAction) {
+        let page = self.page_mut();
+        let to = match target {
+            RadialAction::Item(index) => usize::from(index),
+            RadialAction::AddAtDirection(slot) if page.layout == MenuLayout::Fixed => {
+                page.entries[from].direction = Some(slot);
+                self.select(from);
+                return;
+            }
+            _ => return,
+        };
+        if from == to || to >= page.entries.len() {
+            return;
+        }
+        if page.layout == MenuLayout::Fixed {
+            let from_direction = page.entries[from].direction;
+            page.entries[from].direction = page.entries[to].direction;
+            page.entries[to].direction = from_direction;
+            self.select(from);
         } else {
-            self.select(index);
+            let entry = page.entries.remove(from);
+            page.entries.insert(to, entry);
+            self.select(to);
         }
     }
 
@@ -218,10 +259,6 @@ impl RadialDraft {
             self.parents.truncate(level);
             self.open_page(page);
         }
-    }
-
-    fn toggle_advanced(&mut self) {
-        self.advanced_open = !self.advanced_open;
     }
 
     fn reaches(&self, start: &str, target: &str) -> bool {
@@ -313,6 +350,7 @@ impl RadialDraft {
     fn open_page(&mut self, page: String) {
         self.page = page;
         self.select(0);
+        self.cancel_sector_press();
         self.reset_preview_path();
         let scene = self.parents.first().unwrap_or(&self.page);
         for editor in &mut self.preview[..2] {
@@ -348,7 +386,13 @@ impl RadialDraft {
         self.preview_path.clear();
     }
 
+    pub(super) fn cancel_sector_press(&mut self) {
+        self.sector_press = None;
+        self.sector_click = None;
+    }
+
     fn start_picker(&mut self, picker: Picker) {
+        self.cancel_sector_press();
         self.picker = Some(picker);
         self.picker_page = 0;
         self.picker_category = PickerCategory::All;
@@ -385,9 +429,14 @@ impl RadialDraft {
             && (self.page().layout == MenuLayout::Automatic || self.free_direction().is_some())
     }
 
-    fn add(&mut self, node: MenuNode, script: Option<MenuScript>) -> ProjectResult<()> {
+    fn add(
+        &mut self,
+        locale: FontLocale,
+        node: MenuNode,
+        script: Option<MenuScript>,
+    ) -> ProjectResult<()> {
         if !self.can_add() {
-            return Err(invalid("本层已满，请把菜单项移到子菜单"));
+            return Err(invalid(Text::PageFullMoveItemsIntoASubmenu.get(locale)));
         }
         let id = (1..)
             .map(|n| format!("item-{n}"))
@@ -400,7 +449,7 @@ impl RadialDraft {
             .expect("finite profile");
         let direction = if let Some(slot) = self.add_direction {
             if self.page().layout != MenuLayout::Fixed || !self.direction_is_free(slot) {
-                return Err(invalid("需要一个未占用的方向"));
+                return Err(invalid(Text::EditorChooseAFreeDirection.get(locale)));
             }
             Some(slot)
         } else if self.page().layout == MenuLayout::Fixed {
@@ -426,6 +475,7 @@ impl RadialDraft {
             .find(|id| !self.profile.pages.contains_key(id))
             .expect("finite profile");
         self.add(
+            locale,
             MenuNode::submenu(title, &id, None, MenuCondition::Always),
             None,
         )?;
@@ -519,6 +569,82 @@ impl RadialDraft {
 impl ViewportWindow {
     pub(super) fn open_radial_settings(&mut self) {
         self.ui.radial = Some(RadialDraft::new(self.radial_menu.profile().clone()));
+    }
+
+    pub(super) fn press_radial_sector(&mut self, action: Option<Action>) {
+        if self.ui.radial.is_none() {
+            return;
+        }
+        let point = self
+            .ui_layout(Instant::now())
+            .zip(self.pointer)
+            .map(|(layout, pointer)| layout.logical_point(pointer));
+        if let Some(draft) = &mut self.ui.radial {
+            if let (Some(Action::Radial(RadialAction::Item(index))), Some(origin)) = (action, point)
+            {
+                draft.sector_press = Some(SectorPress {
+                    index: usize::from(index),
+                    origin,
+                    dragging: false,
+                });
+            } else {
+                draft.cancel_sector_press();
+            }
+        }
+    }
+
+    pub(super) fn update_radial_drag(&mut self) {
+        if self
+            .ui
+            .radial
+            .as_ref()
+            .is_none_or(|draft| draft.sector_press.is_none())
+        {
+            return;
+        }
+        if let Some((layout, pointer)) = self.ui_layout(Instant::now()).zip(self.pointer)
+            && let Some(press) = self
+                .ui
+                .radial
+                .as_mut()
+                .and_then(|draft| draft.sector_press.as_mut())
+        {
+            press.update(layout.logical_point(pointer));
+        }
+    }
+
+    pub(super) fn release_radial_sector(&mut self, action: Option<Action>) -> bool {
+        self.update_radial_drag();
+        let Some(draft) = &mut self.ui.radial else {
+            return false;
+        };
+        let Some(press) = draft.sector_press.take() else {
+            return false;
+        };
+        if let Some(Action::Radial(target)) = action {
+            if press.dragging {
+                draft.drop_sector(press.index, target);
+                draft.sector_click = None;
+                return true;
+            }
+            if target == RadialAction::Item(press.index as u8) {
+                let now = Instant::now();
+                let double_click = draft.sector_click.is_some_and(|(index, time)| {
+                    index == press.index
+                        && now.saturating_duration_since(time) <= SECTOR_DOUBLE_CLICK
+                });
+                draft.select(press.index);
+                if double_click {
+                    draft.sector_click = None;
+                    draft.open_selected_submenu();
+                } else {
+                    draft.sector_click = Some((press.index, now));
+                }
+                return true;
+            }
+        }
+        draft.sector_click = None;
+        true
     }
 
     pub(super) fn search_radial(&mut self, value: &str) {
@@ -771,7 +897,19 @@ impl ViewportWindow {
             return Ok(());
         };
         match action {
+            RadialAction::More | RadialAction::ConditionOptions | RadialAction::ParamOptions(_) => {
+                let control = Action::Radial(action);
+                self.ui.dropdown = (self.ui.dropdown != Some(control)).then_some(control);
+                return Ok(());
+            }
+            RadialAction::Discard => {
+                self.ui.focus = None;
+                self.window.set_ime_allowed(false);
+                self.open_radial_settings();
+                return Ok(());
+            }
             RadialAction::ParamChoice(index, choice) => {
+                self.ui.dropdown = None;
                 let descriptor = draft.item().and_then(|item| self.radial_descriptor(item));
                 if let Some(command) = descriptor {
                     self.ui
@@ -790,6 +928,7 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::Import => {
+                self.ui.dropdown = None;
                 if let Some(path) = self
                     .file_dialog(Text::ImportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
@@ -800,6 +939,7 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::Export => {
+                self.ui.dropdown = None;
                 if let Some(path) = self
                     .file_dialog(Text::ExportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
@@ -855,7 +995,7 @@ impl ViewportWindow {
                     draft.select_preview_scene();
                 }
             }
-            RadialAction::Item(index) => draft.select_sector(usize::from(index)),
+            RadialAction::Item(index) => draft.select(usize::from(index)),
             RadialAction::Preview(_) => {
                 if draft.preview_actual
                     && let Some(preview) = preview_item
@@ -892,14 +1032,10 @@ impl ViewportWindow {
                 draft.preview_actual = actual;
             }
             RadialAction::Breadcrumb(level) => draft.breadcrumb(level),
-            RadialAction::OpenChild => {
-                if let Some(page) = draft.item().and_then(child).cloned() {
-                    draft.parents.push(draft.page.clone());
-                    draft.open_page(page);
-                }
-            }
+            RadialAction::OpenChild => draft.open_selected_submenu(),
             RadialAction::NewPage if draft.can_add() => {
                 draft.create_submenu(locale)?;
+                draft.finish_picker();
             }
             RadialAction::RemovePage if draft.can_remove_page() => {
                 draft.profile.pages.remove(&draft.page);
@@ -950,23 +1086,25 @@ impl ViewportWindow {
             RadialAction::Pick(_) => {
                 if let Some(choice) = choice {
                     match choice {
-                        Choice::Command(command) => bind_command(draft, command)?,
+                        Choice::Command(command) => bind_command(draft, command, locale)?,
                         Choice::Page(id)
                             if matches!(draft.picker, Some(Picker::Pages { link: true })) =>
                         {
                             let title = draft.profile.pages[&id].title.clone();
                             draft.add(
+                                locale,
                                 MenuNode::submenu(title, id, None, MenuCondition::Always),
                                 None,
                             )?;
                         }
                         Choice::Page(id) if matches!(draft.picker, Some(Picker::MoveItem)) => {
-                            move_to_page(draft, &id)?;
+                            move_to_page(draft, &id, locale)?;
                         }
                         Choice::Page(id) => draft.open_listed_page(id),
                         Choice::Slot(index) => {
                             let (label, id) = SLOT_CHOICES[index];
                             draft.add(
+                                locale,
                                 MenuNode::ExtensionSlot {
                                     slot_id: id.into(),
                                     submenu_label: Some(label.into()),
@@ -999,9 +1137,6 @@ impl ViewportWindow {
                     .saturating_add_signed(isize::from(delta))
                     .min(picker_pages)
             }
-            RadialAction::SelectAdjacent(delta) => {
-                draft.select(draft.selected.saturating_add_signed(isize::from(delta)))
-            }
             RadialAction::ParamPage(delta) => {
                 draft.param_page = draft
                     .param_page
@@ -1014,25 +1149,20 @@ impl ViewportWindow {
                 draft.invalid_params.retain(|(id, _), _| id != &removed.id);
                 draft.select(index);
             }
-            RadialAction::Move(delta) => {
-                let from = draft.selected;
-                let to = from.saturating_add_signed(isize::from(delta));
-                if from < draft.page().entries.len() && to < draft.page().entries.len() {
-                    draft.page_mut().entries.swap(from, to);
-                    draft.select(to);
-                }
-            }
             RadialAction::Layout(fixed) => {
                 if fixed {
-                    set_fixed_layout(draft.page_mut())?;
+                    set_fixed_layout(draft.page_mut(), locale)?;
                 } else {
                     draft.page_mut().layout = MenuLayout::Automatic;
                 }
             }
-            RadialAction::Direction(slot) => change_direction(draft, slot)?,
-            RadialAction::ToggleAdvanced => draft.toggle_advanced(),
-            RadialAction::Condition(index) => draft.set_condition(index),
+            RadialAction::RulesTab(open) => draft.rules_tab = open,
+            RadialAction::Condition(index) => {
+                draft.set_condition(index);
+                self.ui.dropdown = None;
+            }
             RadialAction::Reset => {
+                self.ui.dropdown = None;
                 *draft = RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone())
             }
             _ => {}
@@ -1177,7 +1307,11 @@ fn enum_parameters(command: &MenuCommand, spec: &ParamSpec) -> &'static [&'stati
     }
 }
 
-fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<()> {
+fn bind_command(
+    draft: &mut RadialDraft,
+    command: MenuCommand,
+    locale: FontLocale,
+) -> ProjectResult<()> {
     let args = command
         .params
         .into_iter()
@@ -1231,6 +1365,7 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
         }
     } else {
         draft.add(
+            locale,
             MenuNode::Item {
                 label: command.label,
                 command: invocation,
@@ -1244,9 +1379,9 @@ fn bind_command(draft: &mut RadialDraft, command: MenuCommand) -> ProjectResult<
     Ok(())
 }
 
-fn set_fixed_layout(page: &mut MenuPage) -> ProjectResult<()> {
+fn set_fixed_layout(page: &mut MenuPage, locale: FontLocale) -> ProjectResult<()> {
     if page.entries.len() > 8 {
-        return Err(invalid("固定方向每层最多八项，请先把部分项目移到子菜单"));
+        return Err(invalid(Text::FixedPagesHoldEightItemsMoveSome.get(locale)));
     }
     let mut used = [false; 8];
     for entry in &mut page.entries {
@@ -1300,7 +1435,7 @@ impl RadialDraft {
     }
 }
 
-fn move_to_page(draft: &mut RadialDraft, id: &str) -> ProjectResult<()> {
+fn move_to_page(draft: &mut RadialDraft, id: &str, locale: FontLocale) -> ProjectResult<()> {
     let destination = &draft.profile.pages[id];
     let direction = if destination.layout == MenuLayout::Fixed {
         Some(
@@ -1311,13 +1446,13 @@ fn move_to_page(draft: &mut RadialDraft, id: &str) -> ProjectResult<()> {
                         .iter()
                         .all(|entry| entry.direction != Some(*slot))
                 })
-                .ok_or_else(|| invalid("目标页面方向已满"))?,
+                .ok_or_else(|| invalid(Text::AllDirectionsOnTheTargetPageAre.get(locale)))?,
         )
     } else {
         None
     };
     if destination.entries.len() >= 12 {
-        return Err(invalid("目标页面已满"));
+        return Err(invalid(Text::TargetPageIsFull.get(locale)));
     }
     let index = draft.selected;
     let mut entry = draft.page_mut().entries.remove(index);
@@ -1335,29 +1470,6 @@ fn move_to_page(draft: &mut RadialDraft, id: &str) -> ProjectResult<()> {
         .entries
         .push(entry);
     draft.select(index);
-    Ok(())
-}
-
-fn change_direction(draft: &mut RadialDraft, slot: u8) -> ProjectResult<()> {
-    if slot >= 8 || draft.item().is_none() || draft.preview_actual {
-        return Ok(());
-    }
-    let index = draft.selected;
-    let page = draft.page_mut();
-    if page.layout != MenuLayout::Fixed {
-        set_fixed_layout(page)?;
-    }
-    let from = page.entries[index].direction;
-    if from != Some(slot) {
-        if let Some(other) = page
-            .entries
-            .iter_mut()
-            .find(|entry| entry.direction == Some(slot))
-        {
-            other.direction = from;
-        }
-        page.entries[index].direction = Some(slot);
-    }
     Ok(())
 }
 
@@ -1465,7 +1577,7 @@ mod tests {
         let mut draft = draft();
         draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
         draft.page_mut().entries.clear();
-        set_fixed_layout(draft.page_mut()).unwrap();
+        set_fixed_layout(draft.page_mut(), FontLocale::ZhCn).unwrap();
         let mut frame = Frame::new(None, None);
         let wheel = Wheel::for_editor(&[], Rect::new(0., 0., 400., 400.), true);
         wheel.draw_add_targets(&mut frame, None);
@@ -1488,19 +1600,49 @@ mod tests {
             panic!("expected an add target");
         };
         draft.add_at_direction(direction);
-        bind_command(&mut draft, command("edit.cancel")).unwrap();
+        bind_command(&mut draft, command("edit.cancel"), FontLocale::ZhCn).unwrap();
         assert_eq!(draft.item().unwrap().direction, Some(5));
+    }
+
+    #[test]
+    fn dragging_sectors_swaps_directions_or_reorders_the_page() {
+        let mut draft = draft();
+        draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
+        let initial: Vec<_> = draft
+            .page()
+            .entries
+            .iter()
+            .map(|item| item.id.clone())
+            .collect();
+        draft.drop_sector(0, RadialAction::Item(2));
+        assert_eq!(
+            draft
+                .page()
+                .entries
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>(),
+            [&initial[1], &initial[2], &initial[0]]
+        );
+        assert_eq!(draft.selected, 2);
+
+        set_fixed_layout(draft.page_mut(), FontLocale::ZhCn).unwrap();
+        let occupied = draft.page().entries[0].direction;
+        let source = draft.page().entries[2].direction;
+        draft.drop_sector(2, RadialAction::Item(0));
+        assert_eq!(draft.page().entries[0].direction, source);
+        assert_eq!(draft.item().unwrap().direction, occupied);
+        draft.drop_sector(2, RadialAction::AddAtDirection(7));
+        assert_eq!(draft.item().unwrap().direction, Some(7));
+        assert!(draft.direction_is_free(occupied.unwrap()));
+        draft.profile.validate().unwrap();
     }
 
     #[test]
     fn submenu_category_uses_the_pending_slot_and_keeps_breadcrumbs() {
         let mut draft = draft();
         draft.open_page(RadialMenuModel::PAGE_OPERATION.into());
-        assert!(!draft.advanced_open);
-        draft.toggle_advanced();
-        assert!(draft.advanced_open);
-
-        set_fixed_layout(draft.page_mut()).unwrap();
+        set_fixed_layout(draft.page_mut(), FontLocale::ZhCn).unwrap();
         draft.add_at_direction(7);
         let choices = command_choices(
             vec![command("edit.mirror"), command("tool.arc.set_color")],
@@ -1544,8 +1686,6 @@ mod tests {
             .find(|entry| child(entry) == Some(&submenu))
             .unwrap();
         assert_eq!(entry.direction, Some(7));
-        draft.toggle_advanced();
-        assert!(!draft.advanced_open);
         draft.profile.validate().unwrap();
     }
 
@@ -1557,7 +1697,7 @@ mod tests {
             replace: false,
             enter: false,
         });
-        bind_command(&mut draft, command("tool.arc.set_color")).unwrap();
+        bind_command(&mut draft, command("tool.arc.set_color"), FontLocale::ZhCn).unwrap();
         draft
             .choose_parameter(FontLocale::EnUs, &command("tool.arc.set_color"), 0, 2)
             .unwrap();

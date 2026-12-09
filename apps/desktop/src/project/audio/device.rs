@@ -668,7 +668,7 @@ impl MusicStream {
         self.buffers.get().unwrap()
     }
 
-    pub fn chart_time(&mut self) -> Option<i64> {
+    pub fn chart_time(&mut self, hold_underrun: bool) -> Option<i64> {
         if !self.playing {
             return None;
         }
@@ -684,12 +684,16 @@ impl MusicStream {
             }
             self.clock_anchor = Some(anchor);
         }
-        self.clock_anchor.map(|anchor| {
-            self.chart_ms.saturating_add(
-                self.timing
-                    .elapsed_ms(anchor.frames_at(now, self.hz), self.hz),
-            )
-        })
+        self.clock_anchor
+            .filter(|anchor| {
+                hold_underrun || anchor.frames_at(now, self.hz) < anchor.first + anchor.frames
+            })
+            .map(|anchor| {
+                self.chart_ms.saturating_add(
+                    self.timing
+                        .elapsed_ms(anchor.frames_at(now, self.hz), self.hz),
+                )
+            })
     }
 
     pub fn status(&self) -> AudioStatus {
@@ -754,7 +758,7 @@ mod tests {
         let wait_for_position = |audio: &mut PreviewAudio, chart_ms| {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if let Some(time) = audio.position() {
+                if let Some(time) = audio.position(true) {
                     assert!((chart_ms..chart_ms + 300).contains(&time), "anchor: {time}");
                     break;
                 }
@@ -778,7 +782,7 @@ mod tests {
         let seek_submit = before.elapsed();
         wait_for_position(&mut audio, 100);
         audio.stop();
-        assert_eq!(audio.position(), None);
+        assert_eq!(audio.position(true), None);
         assert!(!audio.has_stream());
         assert!(Arc::ptr_eq(
             &session,

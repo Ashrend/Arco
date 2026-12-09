@@ -53,8 +53,6 @@ fn checks_text_at_desktop_resolutions_on_vulkan() {
         appearance: Appearance::Light,
         pin_properties: true,
         ui_motion: false,
-        playback_sync: false,
-        force_audio_sync: false,
         auto_audio_latency: false,
         ..Preferences::default()
     }
@@ -217,7 +215,7 @@ impl ApplicationHandler for Probe {
                 save(app, layout, &output, "editor");
                 app.toasts.clear();
             }
-            Case::Properties if !layout.properties_docked => {
+            Case::Properties => {
                 app.show_ui_panel(Panel::Properties);
                 save(app, layout, &output, "properties");
             }
@@ -225,11 +223,10 @@ impl ApplicationHandler for Probe {
                 app.show_ui_panel(Panel::Timing);
                 save(app, layout, &output, "timing");
             }
-            Case::Properties => {}
             Case::Settings => {
                 app.show_ui_panel(Panel::Settings);
                 if size == [1280, 720] {
-                    use arco_presentation::ui::{Action, i18n::Text};
+                    use arco_presentation::ui::{Action, TextField, i18n::Text};
                     for language in FontLocale::ALL {
                         app.execute_ui_action(Action::Language).unwrap();
                         let hit_frame = app.ui_hit_frame(layout);
@@ -254,6 +251,39 @@ impl ApplicationHandler for Probe {
                             .unwrap();
                         let frame = app.ui_frame(layout);
                         assert!(frame.paint.iter().any(|p| matches!(p,Paint::Label{value,..} if value==Text::ArcadeCompatibilityMode.get(language))));
+                        for enabled in [false, true] {
+                            app.execute_ui_action(Action::ToggleArcNodeEditing).unwrap();
+                            let frame = app.ui_hit_frame(layout);
+                            for field in [
+                                TextField::ArcNodeTimeTolerance,
+                                TextField::ArcNodePositionTolerance,
+                            ] {
+                                assert_eq!(
+                                    frame.control_rect(Action::Edit(field)).is_some(),
+                                    enabled
+                                );
+                            }
+                        }
+                        app.execute_ui_action(Action::SettingsPage(SettingsPage::Volume))
+                            .unwrap();
+                        for (index, hint) in [
+                            Text::AudioSyncClockHint,
+                            Text::AudioSyncFollowHint,
+                            Text::PauseTheClockWhileTheDeviceWaits,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            app.execute_ui_action(Action::SetAudioSyncMode(index as u8))
+                                .unwrap();
+                            assert!(app.ui_frame(layout).paint.iter().any(
+                                |p| matches!(p,Paint::Label{value,..} if value==hint.get(language))
+                            ));
+                        }
+                        save(app, layout, &output, &format!("audio-{}", language.tag()));
+                        app.execute_ui_action(Action::SettingsPage(SettingsPage::RadialMenu))
+                            .unwrap();
+                        save(app, layout, &output, &format!("radial-{}", language.tag()));
                         app.execute_ui_action(Action::SettingsPage(SettingsPage::Appearance))
                             .unwrap();
                     }

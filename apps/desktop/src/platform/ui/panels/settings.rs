@@ -1,7 +1,7 @@
 use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_dropdown};
 use crate::{
     platform::ui::input::volume_text,
-    project::{Appearance, SpectrumFrequency, SpectrumPreferences},
+    project::{Appearance, AudioSyncMode, SpectrumFrequency, SpectrumPreferences},
 };
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
@@ -77,7 +77,11 @@ const PAGES: [(SettingsPage, Text, Sprite); 10] = [
         Text::SpectrumStyle,
         Sprite::Spectrum,
     ),
-    (SettingsPage::RadialMenu, Text::RadialMenu, Sprite::Settings),
+    (
+        SettingsPage::RadialMenu,
+        Text::RadialMenu,
+        Sprite::RadialMenu,
+    ),
     (SettingsPage::Agent, Text::AiMcp, Sprite::Agent),
     (SettingsPage::About, Text::About, Sprite::Folder),
 ];
@@ -435,7 +439,12 @@ impl ViewportWindow {
             body,
             2,
             Text::FrameLimit.get(locale),
-            Text::MaximumFrameRateDuringPlaybackAndRedraws.get(locale),
+            if prefs.vsync {
+                Text::VsyncFrameLimitHint
+            } else {
+                Text::MaximumFrameRateDuringPlaybackAndRedraws
+            }
+            .get(locale),
         ));
         let fps_labels = [Text::Auto.get(locale), "30", "60", "90", "120", "144"];
         let rate = if prefs.target_frame_rate < 0 {
@@ -494,89 +503,116 @@ impl ViewportWindow {
     fn spectrum_settings(&self, frame: &mut Frame, body: Rect) {
         let locale = frame.font_locale;
         let prefs = self.preferences.spectrum;
-        let playback = frame.setting_card_reserved(
-            body,
-            0,
-            Text::HideDuringPlayback.get(locale),
-            Text::AlsoHideInPreviewAndObsRecordings.get(locale),
+        let row = |index| settings_card_row(body, index, 6);
+        let card = row(0);
+        frame.setting_card_in(
+            card,
+            Text::TrackSpectrum.get(locale),
+            Text::TrackSpectrumHint.get(locale),
             118.,
         );
-        toggle(
-            frame,
-            playback,
-            Action::ToggleSpectrumPlayback,
-            prefs.hide_in_playback,
+        toggle(frame, card, Action::ToggleSpectrum, prefs.enabled);
+        frame.slide_layer(
+            [0., 0.],
+            if prefs.enabled { 1. } else { 0.5 },
+            prefs.enabled,
+            |frame| {
+                let accent = frame.colors.accent;
+                if !prefs.enabled {
+                    frame.colors.accent = frame.colors.disabled;
+                }
+                let playback = row(1);
+                frame.setting_card_in(
+                    playback,
+                    Text::HideDuringPlayback.get(locale),
+                    Text::AlsoHideInPreviewAndObsRecordings.get(locale),
+                    118.,
+                );
+                toggle(
+                    frame,
+                    playback,
+                    Action::ToggleSpectrumPlayback,
+                    prefs.hide_in_playback,
+                );
+                let frequency = row(2);
+                frame.setting_card_in(
+                    frequency,
+                    Text::FrequencyLayout.get(locale),
+                    Text::ChooseWhereLowFrequenciesAppear.get(locale),
+                    382.,
+                );
+                frame.segmented_control(
+                    Rect::new(
+                        frequency.right() - 380.,
+                        frequency.center()[1] - 25.,
+                        354.,
+                        50.,
+                    ),
+                    &[
+                        SegmentedItem::new(
+                            Action::SpectrumFrequency(false),
+                            Text::BassLeft.get(locale),
+                            prefs.frequency == SpectrumFrequency::LeftToRight,
+                        ),
+                        SegmentedItem::new(
+                            Action::SpectrumFrequency(true),
+                            Text::Centered.get(locale),
+                            prefs.frequency == SpectrumFrequency::Centered,
+                        ),
+                    ],
+                    tokens::FONT_BUTTON,
+                );
+                for (i, (title, description, action, value, [min, max])) in [
+                    (
+                        Text::NoiseFloor.get(locale),
+                        Text::HideFrequenciesBelowThisThreshold.get(locale),
+                        Action::SpectrumFloor,
+                        prefs.floor_db,
+                        SpectrumPreferences::FLOOR,
+                    ),
+                    (
+                        Text::Gain.get(locale),
+                        Text::AdjustSpectrumIntensity.get(locale),
+                        Action::SpectrumGain,
+                        prefs.gain_db,
+                        SpectrumPreferences::GAIN,
+                    ),
+                    (
+                        Text::Opacity.get(locale),
+                        Text::AdjustHowMuchOfTheTrackShows.get(locale),
+                        Action::SpectrumOpacity,
+                        prefs.opacity,
+                        SpectrumPreferences::OPACITY,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let card = row(i + 3);
+                    frame.setting_card_in(card, title, description, 474.);
+                    frame.slider(
+                        Rect::new(card.right() - 466., card.center()[1] - 18., 304., 36.),
+                        action,
+                        (value - min) / (max - min),
+                        true,
+                        false,
+                    );
+                    let label = frame.label_value(|| match action {
+                        Action::SpectrumOpacity => format!("{:.0}%", value * 100.),
+                        Action::SpectrumGain if value > 0. => format!("{value:+.0} dB"),
+                        _ => format!("{value:.0} dB"),
+                    });
+                    frame.text(
+                        Rect::new(card.right() - 148., card.center()[1] - 24., 122., 48.),
+                        &label,
+                        tokens::FONT_BUTTON,
+                        frame.colors.text,
+                        Align::Center,
+                    );
+                }
+                frame.colors.accent = accent;
+            },
         );
-        let frequency = frame.setting_card_reserved(
-            body,
-            1,
-            Text::FrequencyLayout.get(locale),
-            Text::ChooseWhereLowFrequenciesAppear.get(locale),
-            382.,
-        );
-        frame.segmented_control(
-            Rect::new(frequency.right() - 380., frequency.y + 25., 354., 50.),
-            &[
-                SegmentedItem::new(
-                    Action::SpectrumFrequency(false),
-                    Text::BassLeft.get(locale),
-                    prefs.frequency == SpectrumFrequency::LeftToRight,
-                ),
-                SegmentedItem::new(
-                    Action::SpectrumFrequency(true),
-                    Text::Centered.get(locale),
-                    prefs.frequency == SpectrumFrequency::Centered,
-                ),
-            ],
-            tokens::FONT_BUTTON,
-        );
-        for (i, (title, description, action, value, [min, max])) in [
-            (
-                Text::NoiseFloor.get(locale),
-                Text::HideFrequenciesBelowThisThreshold.get(locale),
-                Action::SpectrumFloor,
-                prefs.floor_db,
-                SpectrumPreferences::FLOOR,
-            ),
-            (
-                Text::Gain.get(locale),
-                Text::AdjustSpectrumIntensity.get(locale),
-                Action::SpectrumGain,
-                prefs.gain_db,
-                SpectrumPreferences::GAIN,
-            ),
-            (
-                Text::Opacity.get(locale),
-                Text::AdjustHowMuchOfTheTrackShows.get(locale),
-                Action::SpectrumOpacity,
-                prefs.opacity,
-                SpectrumPreferences::OPACITY,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let card = frame.setting_card_reserved(body, i + 2, title, description, 474.);
-            frame.slider(
-                Rect::new(card.right() - 466., card.y + 32., 304., 36.),
-                action,
-                (value - min) / (max - min),
-                true,
-                false,
-            );
-            let label = frame.label_value(|| match action {
-                Action::SpectrumOpacity => format!("{:.0}%", value * 100.),
-                Action::SpectrumGain if value > 0. => format!("{value:+.0} dB"),
-                _ => format!("{value:.0} dB"),
-            });
-            frame.text(
-                Rect::new(card.right() - 148., card.y + 26., 122., 48.),
-                &label,
-                tokens::FONT_BUTTON,
-                frame.colors.text,
-                Align::Center,
-            );
-        }
     }
 
     fn editing_settings(&self, frame: &mut Frame, body: Rect) {
@@ -617,6 +653,7 @@ impl ViewportWindow {
                     prefs.arc_node_position_tolerance.to_string(),
                 ),
             ],
+            prefs.arc_node_editing,
         );
         for (i, (title, description, field, value)) in [
             (
@@ -690,6 +727,7 @@ impl ViewportWindow {
         frame: &mut Frame,
         card: Rect,
         fields: [(&str, TextField, String); 2],
+        enabled: bool,
     ) {
         let field_height = 40.;
         let y = card.y + (card.height - 66.) * 0.5;
@@ -698,8 +736,12 @@ impl ViewportWindow {
             frame.text(
                 Rect::new(x, y, 196., 24.),
                 name,
-                21.,
-                frame.colors.secondary,
+                tokens::FONT_CAPTION,
+                if enabled {
+                    frame.colors.secondary
+                } else {
+                    frame.colors.disabled
+                },
                 Align::Left,
             );
             self.draw_left_field(
@@ -707,7 +749,7 @@ impl ViewportWindow {
                 Rect::new(x, y + 26., 196., field_height),
                 field,
                 &value,
-                true,
+                enabled,
             );
         }
     }
@@ -715,7 +757,7 @@ impl ViewportWindow {
     fn audio_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
         let locale = frame.font_locale;
         let prefs = &self.preferences;
-        let row = |index| audio_card(body, index);
+        let row = |index| editing_card(body, index);
         for (i, (label, description, field, value)) in [
             (
                 Text::MusicVolume.get(locale),
@@ -795,6 +837,7 @@ impl ViewportWindow {
                     prefs.audio_output.input_frames.to_string(),
                 ),
             ],
+            true,
         );
         let latency = frame.label_value(|| {
             status
@@ -809,38 +852,55 @@ impl ViewportWindow {
                 })
                 .unwrap_or_else(|| Text::OutputTimeHint.get(locale).into())
         });
-        for (i, (title, description, action, enabled)) in [
-            (
-                Text::SyncToAudio,
-                Text::MatchPreviewTimingToTheAudioDevice.get(locale),
-                Action::ToggleSync,
-                prefs.playback_sync,
-            ),
-            (
-                Text::ForceAudioSync,
-                Text::PauseTheClockWhileTheDeviceWaits.get(locale),
-                Action::ToggleForceAudioSync,
-                prefs.force_audio_sync,
-            ),
-            (
-                Text::CompensateOutputLatency,
-                latency.as_str(),
-                Action::ToggleAutoAudioLatency,
-                prefs.auto_audio_latency,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let card = row(i + 4);
-            frame.setting_card_in(card, title.get(locale), description, 236.);
-            toggle(frame, card, action, enabled);
-        }
-        let card = row(7);
+        let card = row(4);
+        let description = match prefs.audio_sync_mode {
+            AudioSyncMode::Clock => Text::AudioSyncClockHint,
+            AudioSyncMode::FollowAudio => Text::AudioSyncFollowHint,
+            AudioSyncMode::StrictAudio => Text::PauseTheClockWhileTheDeviceWaits,
+        };
+        frame.setting_card_in(
+            card,
+            Text::AudioSyncMode.get(locale),
+            description.get(locale),
+            484.,
+        );
+        let modes = [
+            Text::AudioSyncClock,
+            Text::AudioSyncFollow,
+            Text::AudioSyncStrict,
+        ];
+        let segments = std::array::from_fn::<_, 3, _>(|index| {
+            SegmentedItem::new(
+                Action::SetAudioSyncMode(index as u8),
+                modes[index].get(locale),
+                prefs.audio_sync_mode == AudioSyncMode::CHOICES[index].0,
+            )
+        });
+        frame.segmented_control(
+            Rect::new(card.right() - 482., card.center()[1] - 24., 456., 48.),
+            &segments,
+            tokens::FONT_BUTTON,
+        );
+
+        let card = row(5);
+        frame.setting_card_in(
+            card,
+            Text::CompensateOutputLatency.get(locale),
+            &latency,
+            236.,
+        );
+        toggle(
+            frame,
+            card,
+            Action::ToggleAutoAudioLatency,
+            prefs.auto_audio_latency,
+        );
+
+        let card = row(6);
         frame.setting_card_in(
             card,
             Text::GlobalAudioOffset.get(locale),
-            Text::Milliseconds.get(locale),
+            Text::GlobalAudioOffsetHint.get(locale),
             236.,
         );
         self.draw_left_field(
@@ -867,20 +927,14 @@ impl ViewportWindow {
     }
 }
 
-fn audio_card(body: Rect, index: usize) -> Rect {
-    let gap = 8.;
-    let height = (body.height - gap * 7.) / 8.;
-    Rect::new(
-        body.x,
-        body.y + index as f32 * (height + gap),
-        body.width,
-        height,
-    )
+fn editing_card(body: Rect, index: usize) -> Rect {
+    settings_card_row(body, index, 7)
 }
 
-fn editing_card(body: Rect, index: usize) -> Rect {
+fn settings_card_row(body: Rect, index: usize, count: usize) -> Rect {
     let gap = 10.;
-    let height = ((body.height - gap * 6.) / 7.).min(tokens::SETTING_CARD_HEIGHT);
+    let height =
+        ((body.height - gap * (count - 1) as f32) / count as f32).min(tokens::SETTING_CARD_HEIGHT);
     Rect::new(
         body.x,
         body.y + index as f32 * (height + gap),

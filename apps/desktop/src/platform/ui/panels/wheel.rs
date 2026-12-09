@@ -1,18 +1,26 @@
 use std::f32::consts::{PI, TAU};
 
-use arco_presentation::ui::{Action, Color, Font, Frame, RadialAction, Rect, Sector};
+use arco_presentation::ui::{Action, Color, Font, Frame, RadialAction, Rect, Sector, tokens};
 
 use crate::platform::radial_menu::MenuItem;
 
 pub(in crate::platform::ui) const MENU_RADIUS_COMPACT: f32 = 182.;
 pub(in crate::platform::ui) const MENU_RADIUS_LARGE: f32 = 212.;
-pub(in crate::platform::ui) const PREVIEW_RADIUS: f32 = 186.;
+pub(in crate::platform::ui) const PREVIEW_RADIUS: f32 = 212.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WheelMode {
+    Runtime,
+    Trial,
+    Edit,
+}
 
 pub(in crate::platform::ui) struct Wheel {
     pub ring: Sector,
     pub hub: Sector,
     pub slices: Vec<WheelSlice>,
     fixed_editor: bool,
+    mode: WheelMode,
 }
 
 pub(in crate::platform::ui) struct WheelSlice {
@@ -27,7 +35,7 @@ impl Wheel {
         } else {
             MENU_RADIUS_COMPACT
         };
-        Self::layout(items, origin, bounds, radius, false)
+        Self::layout(items, origin, bounds, radius, false, WheelMode::Runtime)
     }
 
     pub fn for_preview(items: &[MenuItem], canvas: Rect) -> Self {
@@ -37,6 +45,7 @@ impl Wheel {
             canvas.inset(4.),
             PREVIEW_RADIUS,
             false,
+            WheelMode::Trial,
         )
     }
 
@@ -47,6 +56,7 @@ impl Wheel {
             canvas.inset(4.),
             PREVIEW_RADIUS,
             fixed,
+            WheelMode::Edit,
         )
     }
 
@@ -56,6 +66,7 @@ impl Wheel {
         bounds: Rect,
         radius: f32,
         fixed_editor: bool,
+        mode: WheelMode,
     ) -> Self {
         let margin = 8.;
         let radius = radius
@@ -125,6 +136,7 @@ impl Wheel {
             hub,
             slices,
             fixed_editor,
+            mode,
         }
     }
 
@@ -225,7 +237,9 @@ impl Wheel {
 
         // Floating translucent center hub separated by the open annular gap.
         let has_active_highlight = selected.is_some()
-            || hovered.is_some_and(|index| items[index].availability.is_enabled());
+            || hovered.is_some_and(|index| {
+                self.mode == WheelMode::Edit || items[index].availability.is_enabled()
+            });
         let hub_shade = Sector {
             center: [self.hub.center[0], self.hub.center[1] + 3.],
             ..self.hub
@@ -270,7 +284,7 @@ impl Wheel {
                 continue;
             };
             let item = &items[index];
-            let enabled = item.availability.is_enabled();
+            let enabled = self.mode == WheelMode::Edit || item.availability.is_enabled();
             let is_selected = selected == Some(index);
             let highlighted = is_selected || hovered == Some(index) && enabled;
             let (fill, stroke, text) = match (highlighted, enabled) {
@@ -329,7 +343,17 @@ impl Wheel {
             }
             frame.sector_region(slice.sector, label, action(index));
             if frame.paints() {
-                let title = if item.item.submenu.is_some() {
+                let title = if self.mode != WheelMode::Runtime {
+                    let label = item.item.label.trim_end_matches([' ', '·']);
+                    if label.is_ascii()
+                        && label.len() > 12
+                        && let Some((first, rest)) = label.split_once(' ')
+                    {
+                        format!("{first}\n{rest}")
+                    } else {
+                        label.to_owned()
+                    }
+                } else if item.item.submenu.is_some() {
                     format!("{} ›", item.item.label.trim_end_matches([' ', '·']))
                 } else {
                     item.item.label.clone()
@@ -337,7 +361,7 @@ impl Wheel {
                 frame.fitted_text(
                     label,
                     title,
-                    22.,
+                    tokens::FONT_BUTTON,
                     with_opacity(text, opacity),
                     Font::Semibold,
                 );
@@ -349,6 +373,16 @@ impl Wheel {
         let [x, y] = self.hub.center;
         let radius = self.hub.outer;
         let half = radius * 0.78;
+        if self.mode != WheelMode::Runtime {
+            frame.fitted_text(
+                Rect::new(x - half, y - half * 0.5, 2. * half, half),
+                title,
+                tokens::FONT_BODY,
+                with_opacity(frame.colors.text, opacity),
+                Font::Semibold,
+            );
+            return;
+        }
         frame.fitted_text(
             Rect::new(x - half, y - radius * 0.56, 2. * half, radius * 0.60),
             title,

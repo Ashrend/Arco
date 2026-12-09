@@ -222,12 +222,32 @@ impl ApplicationHandler for Probe {
             }
             app.execute_ui_action(Action::SettingsPage(SettingsPage::Spectrum))
                 .unwrap();
+            app.preferences.ui_motion = false;
+            let toggle = app
+                .ui_frame(&layout)
+                .control_rect(Action::ToggleSpectrum)
+                .unwrap();
+            app.pointer = Some(toggle.center().map(|value| f64::from(value * layout.scale)));
+            for enabled in [false, true] {
+                assert!(app.ui_left(true));
+                app.ui_pointer_released();
+                assert!(app.ui_left(false));
+                assert_eq!(app.preferences.spectrum.enabled, enabled);
+                let settings = app.ui_frame(&layout);
+                for action in [
+                    Action::ToggleSpectrumPlayback,
+                    Action::SpectrumFrequency(true),
+                    Action::SpectrumFloor,
+                    Action::SpectrumGain,
+                    Action::SpectrumOpacity,
+                ] {
+                    assert_eq!(settings.control_rect(action).is_some(), enabled);
+                }
+            }
             let ui = app.ui_frame(&layout);
-            assert!(!ui.paint.iter().any(|paint| matches!(paint,
-                Paint::Label { value, .. } if value == "启用轨道频谱"
-            )));
             for text in [
                 "频谱样式",
+                "启用轨道频谱",
                 "播放与录制时隐藏",
                 "频率分布",
                 "左低右高",

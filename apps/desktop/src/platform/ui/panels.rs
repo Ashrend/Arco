@@ -46,10 +46,10 @@ impl ViewportWindow {
         let interactive = !self.ui.playback.player && player < 0.01;
         let left_shift = (layout.left_rail + Layout::PROPERTIES) * player;
         let props = self.chart.document.is_some()
-            && self.ui.menu.is_none()
-            && (layout.properties_docked
-                || !self.chart.editor.selection().is_empty()
-                || self.ui.panel == Some(Panel::Properties));
+            && (self.preferences.pin_properties
+                || (self.ui.menu.is_none()
+                    && (!self.chart.editor.selection().is_empty()
+                        || self.ui.panel == Some(Panel::Properties))));
         let opening = self.entrance(self.ui.panel_opened);
         if props {
             frame.slide_layer([-left_shift, 0.], opacity, interactive, |f| {
@@ -150,7 +150,7 @@ impl ViewportWindow {
         );
         frame.transform_layer(origin, scale, |frame| {
             let panel = Rect::new(0., 0., Layout::PROPERTIES, height);
-            float_panel(frame, panel, !layout.properties_docked);
+            float_panel(frame, panel, true);
             frame.control(
                 Rect::new(panel.x, panel.y, panel.width - 138., tokens::HEADER_HEIGHT),
                 Action::DragProperties,
@@ -344,9 +344,6 @@ impl ViewportWindow {
 
     pub(super) fn properties_geometry(&self, layout: &Layout, rows: usize) -> ([f32; 2], f32, f32) {
         let [x, y] = properties_origin(layout);
-        if layout.properties_docked {
-            return ([x, y], 1.0, layout.bounds.bottom() - layout.bar_height - y);
-        }
         let area = properties_area(layout);
         let size = properties_size(layout, rows);
         let scale = self.preferences.properties_scale.min(properties_max_scale(
@@ -1197,11 +1194,11 @@ fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
     )
 }
 
-fn below(rect: Rect) -> Rect {
+pub(super) fn below(rect: Rect) -> Rect {
     Rect::new(rect.x, rect.bottom(), rect.width, FLYOUT_ROW)
 }
 
-fn fit_dropdown(bounds: Rect, anchor: Rect, count: usize) -> Rect {
+pub(super) fn fit_dropdown(bounds: Rect, anchor: Rect, count: usize) -> Rect {
     let height = count as f32 * FLYOUT_ROW + FLYOUT_PADDING;
     let y = if anchor.y + height > bounds.bottom() {
         (anchor.y - height - anchor.height).max(bounds.y)
@@ -1211,7 +1208,7 @@ fn fit_dropdown(bounds: Rect, anchor: Rect, count: usize) -> Rect {
     Rect::new(anchor.x, y, anchor.width, height)
 }
 
-fn dropdown_row(rect: Rect, index: usize) -> Rect {
+pub(super) fn dropdown_row(rect: Rect, index: usize) -> Rect {
     Rect::new(
         rect.x + 3.,
         rect.y + FLYOUT_PADDING * 0.5 + index as f32 * FLYOUT_ROW,

@@ -8,7 +8,7 @@ use winit::window::Window;
 
 use super::super::ImageJob;
 
-const COMMAND_COUNT: u32 = Sprite::ExternalTools as u32 - Sprite::Save as u32 + 1;
+const COMMAND_COUNT: u32 = Sprite::RadialMenu as u32 - Sprite::Save as u32 + 1;
 const COMMAND_SHEET: &[u8] = include_bytes!("../../../icons/commands.png");
 const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
@@ -1176,9 +1176,10 @@ mod spectrum_icon_tests {
     fn appended_icons_fill_command_sheet_and_spectrum_keeps_five_bars() {
         let sheet = decode(COMMAND_SHEET).unwrap();
         let cell = Sprite::Spectrum as u32 - Sprite::Save as u32;
-        let last_cell = Sprite::ExternalTools as u32 - Sprite::Save as u32;
+        let last_cell = Sprite::RadialMenu as u32 - Sprite::Save as u32;
         assert_eq!(Sprite::Spectrum as u32, Sprite::Agent as u32 + 1);
         assert_eq!(Sprite::ExternalTools as u32, Sprite::ToastInfo as u32 + 1);
+        assert_eq!(Sprite::RadialMenu as u32, Sprite::ExternalTools as u32 + 1);
         assert_eq!(sheet.dimensions(), ((last_cell + 1) * 96, 96));
         for sprite in [
             Sprite::ToastSuccess,
@@ -1186,6 +1187,7 @@ mod spectrum_icon_tests {
             Sprite::ToastWarning,
             Sprite::ToastInfo,
             Sprite::ExternalTools,
+            Sprite::RadialMenu,
         ] {
             let offset = (sprite as u32 - Sprite::Save as u32) * 96;
             let tile = image::imageops::crop_imm(&sheet, offset, 0, 96, 96).to_image();

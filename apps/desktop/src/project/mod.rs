@@ -31,8 +31,8 @@ pub(crate) use recovery::AutosaveJob;
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};
 pub(crate) use settings::config_read_path;
 pub use settings::{
-    Appearance, AudioOutputSettings, Preferences, SpectrumFrequency, SpectrumPreferences,
-    config_directory, parse_resolution,
+    Appearance, AudioOutputSettings, AudioSyncMode, Preferences, SpectrumFrequency,
+    SpectrumPreferences, config_directory, parse_resolution,
 };
 pub(crate) use skin::join_rel;
 pub use skin::{BackgroundChoice, SkinAssets, SkinSounds, background_folder, resolve_background};

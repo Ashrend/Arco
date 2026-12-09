@@ -81,14 +81,7 @@ pub fn editor_toasts<'a>(
     const TEXT_INSET: f32 = 70.;
     let chrome = 1. - layout.player;
     let right = layout.bounds.right() - MARGIN - chrome * layout.right_rail;
-    let left = MARGIN
-        + chrome
-            * (layout.left_rail
-                + if layout.properties_docked {
-                    Layout::PROPERTIES
-                } else {
-                    0.
-                });
+    let left = MARGIN + chrome * layout.left_rail;
     let available = right - left;
     if available <= TEXT_INSET {
         return;
@@ -560,18 +553,12 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     let right = width - rail;
     let bar = layout.bar_height;
     let bottom = height - bar;
-    let left_shift = (layout.left_rail
-        + if layout.properties_docked {
-            Layout::PROPERTIES
-        } else {
-            0.
-        })
-        * player;
+    let left_shift = layout.left_rail * player;
     let right_shift = rail * player;
     let rail_top = bar * (1. - player);
     let rail_height = (height - 2. * rail_top).max(0.);
 
-    // Left rail slides left (together with docked Properties if pinned) flush with the viewport edge.
+    // Left rail slides left flush with the viewport edge.
     frame.slide_layer([-left_shift, 0.], opacity, interactive, |frame| {
         let rect = Rect::new(0., rail_top, layout.left_rail, rail_height);
         frame.fill(rect, frame.colors.layer);

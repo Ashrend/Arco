@@ -137,7 +137,7 @@ impl ViewportWindow {
                         .then(PerformanceMonitor::new);
                 }
                 if action == Action::PinProperties {
-                    self.close_ui_panel();
+                    self.dismiss_empty_properties();
                 }
                 self.window.request_redraw();
             }
@@ -357,11 +357,17 @@ impl ViewportWindow {
             } else {
                 "fullscreen on"
             })?,
-            Action::ToggleSync => self.run_ui_command(if self.preferences.playback_sync {
-                "sync off"
-            } else {
-                "sync on"
-            })?,
+            Action::SetAudioSyncMode(index) => {
+                if let Some(&(mode, _)) =
+                    crate::project::AudioSyncMode::CHOICES.get(usize::from(index))
+                {
+                    let mut prefs = self.preferences.clone();
+                    prefs.set_audio_sync_mode(mode);
+                    prefs.save(&self.preferences_path)?;
+                    self.preferences = prefs;
+                    self.chart.configure(&self.preferences);
+                }
+            }
             Action::ToggleArcadeCompat => {
                 self.run_ui_command(if self.preferences.arcade_compat_mode {
                     "arcade-compat off"
@@ -375,13 +381,6 @@ impl ViewportWindow {
                 prefs.save(&self.preferences_path)?;
                 self.preferences = prefs;
                 self.chart.configure(&self.preferences);
-            }
-            Action::ToggleForceAudioSync => {
-                self.run_ui_command(if self.preferences.force_audio_sync {
-                    "force-audio-sync off"
-                } else {
-                    "force-audio-sync on"
-                })?
             }
             Action::ToggleAutoAudioLatency => {
                 self.run_ui_command(if self.preferences.auto_audio_latency {

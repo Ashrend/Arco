@@ -138,7 +138,7 @@ impl ApplicationHandler for Probe {
             .unwrap();
 
         for size in [[800, 450], [450, 800]] {
-            let compact = Layout::desktop(size, 0., 1., false).unwrap();
+            let compact = Layout::desktop(size, 0., 1.).unwrap();
             let mut ui = Frame::default();
             monitor.paint(&mut ui, &compact, app.graphics.rendering_api(), snapshot_at);
             let rect = ui

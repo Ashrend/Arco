@@ -1,3 +1,4 @@
+use crate::project::AudioSyncMode;
 use arco_presentation::ui::i18n::{self, Text};
 use std::{
     cell::Cell,
@@ -278,9 +279,8 @@ impl ChartView {
             || self.preferences.auto_audio_latency != preferences.auto_audio_latency;
         let adjust_timeline = self.preferences.velocity != preferences.velocity;
         let chart_changed = self.editor.revision() != self.timeline_revision;
-        let adjust_clock = adjust_audio
-            || self.preferences.playback_sync != preferences.playback_sync
-            || self.preferences.force_audio_sync != preferences.force_audio_sync;
+        let adjust_clock =
+            adjust_audio || self.preferences.audio_sync_mode != preferences.audio_sync_mode;
         if self.is_playing() && adjust_clock {
             self.advance(Instant::now());
         }
@@ -525,9 +525,12 @@ impl ChartView {
             return;
         }
         let retry = retry_audio && self.audio.should_resume(now);
-        let follow_device = self.preferences.playback_sync || self.preferences.force_audio_sync;
-        let device = if follow_device || self.pending_latency_alignment {
-            self.audio.position().map(ChartTimeMs)
+        let mode = self.preferences.audio_sync_mode;
+        let strict = mode == AudioSyncMode::StrictAudio;
+        let follow = mode == AudioSyncMode::FollowAudio;
+        let align = mode == AudioSyncMode::Clock && self.pending_latency_alignment;
+        let device = if strict || follow || align {
+            self.audio.position(!follow).map(ChartTimeMs)
         } else {
             None
         };
@@ -535,14 +538,12 @@ impl ChartView {
             self.pending_latency_alignment = false;
         }
         let has_audio = self.is_project();
-        let wait = has_audio
-            && (self.preferences.force_audio_sync
-                || ((follow_device || self.pending_latency_alignment) && self.audio.has_stream()));
+        let wait = has_audio && (strict || align && self.audio.has_stream());
         let device = device.or_else(|| wait.then(|| self.time()));
         let before = self.time();
         self.transport.advance(now, device, self.timeline.end());
         if let Some(previous) = self.track_phase_sample.replace(now)
-            && (!self.preferences.force_audio_sync || !has_audio || self.time() > before)
+            && (!strict || !has_audio || self.time() > before)
         {
             let elapsed = now
                 .saturating_duration_since(previous)
@@ -557,7 +558,10 @@ impl ChartView {
             self.stop_playback_audio();
             self.transport.seek(self.start_time(), now);
         } else if retry {
+            // A recovered device starts at the current chart time. Keep the running clock anchored.
+            let align = self.pending_latency_alignment;
             self.start_audio(false);
+            self.pending_latency_alignment &= align;
         }
     }
 

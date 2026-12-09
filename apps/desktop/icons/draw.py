@@ -97,11 +97,16 @@ def tool(name):
             stroke(*pts)
         sparkle(10.0, 13.0, 7.2, pull=0.15)
         sparkle(18.0, 5.8, 3.2, pull=0.22)
+    elif name=='RadialMenu':
+        arc(12, 12, 9, 9)
+        arc(12, 12, 3.2, 3.2)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            stroke((12 + 3.2*dx, 12 + 3.2*dy), (12 + 9*dx, 12 + 9*dy))
     return image.resize((96,96),Image.Resampling.LANCZOS)
 
 
 NAMES = ('Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys '
-         'Check Power Refresh Swap Songlist Agent Spectrum ToastSuccess ToastError ToastWarning ToastInfo ExternalTools').split()
+         'Check Power Refresh Swap Songlist Agent Spectrum ToastSuccess ToastError ToastWarning ToastInfo ExternalTools RadialMenu').split()
 sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')

@@ -108,11 +108,11 @@ impl PreviewAudio {
         }
         self.retry_at.is_some_and(|at| now >= at)
     }
-    pub fn position(&mut self) -> Option<i64> {
+    pub fn position(&mut self, hold_underrun: bool) -> Option<i64> {
         self.music
             .as_mut()
             .filter(|stream| !stream.failed())
-            .and_then(MusicStream::chart_time)
+            .and_then(|stream| stream.chart_time(hold_underrun))
     }
     pub fn has_stream(&self) -> bool {
         self.music.as_ref().is_some_and(MusicStream::is_playing)

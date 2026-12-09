@@ -90,6 +90,7 @@ impl ApplicationHandler for Probe {
         app.messages.clear();
         assert_eq!(*app.radial_menu.profile(), custom);
         show_settings(&mut app);
+        press(&mut app, R::More);
         press(&mut app, R::Reset);
         press(&mut app, R::Apply);
         assert_eq!(
@@ -228,6 +229,24 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     press(app, R::Remove);
     add_command(app, "edit.mirror");
     app.draw().unwrap();
+    press(app, R::RulesTab(true));
+    press(app, R::ConditionOptions);
+    press(app, R::Condition(2));
+    assert!(matches!(
+        app.ui
+            .radial
+            .as_ref()
+            .unwrap()
+            .item()
+            .map(|item| &item.node),
+        Some(arco_editor::MenuNode::Item {
+            when: arco_editor::MenuCondition::HasSelection,
+            ..
+        })
+    ));
+    press(app, R::ConditionOptions);
+    press(app, R::Condition(1));
+    press(app, R::RulesTab(false));
     let draft = app.ui.radial.as_ref().unwrap();
     let preview = app.radial_preview(draft);
     assert_eq!(draft.preview_state, 2);
@@ -254,12 +273,14 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
         &editor.preview().unwrap().notes[0].event.kind,
         EventKind::Tap(tap) if tap.lane == GroundLane::Number(4)
     ));
+    drag_sector(app, R::Item(2), R::Item(0));
+    let draft = app.ui.radial.as_ref().unwrap();
+    assert_eq!(draft.selected, 0);
+    assert_eq!(draft.page().entries[0].id, preview[2].item.id);
+    drag_sector(app, R::Item(0), R::Item(2));
+    press(app, R::Layout(true));
     let before = aim(app, Action::Radial(R::Item(2))).center();
-
-    for slot in 0..8 {
-        aim(app, Action::Radial(R::Direction(slot)));
-    }
-    press(app, R::Direction(4));
+    drag_sector(app, R::Item(2), R::AddAtDirection(4));
     let draft = app.ui.radial.as_ref().unwrap();
     assert_eq!(draft.page().layout, arco_editor::MenuLayout::Fixed);
     assert_eq!(draft.item().and_then(|item| item.direction), Some(4));
@@ -285,7 +306,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
             .map(super::entry_label),
         Some("取消")
     );
-    press(app, R::Direction(4));
+    drag_sector(app, R::Item(0), R::Item(2));
     let entries = &app.ui.radial.as_ref().unwrap().page().entries;
     assert_eq!(entries[0].direction, Some(4));
     assert_eq!(entries[2].direction, Some(0));
@@ -312,6 +333,11 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
         app.radial_menu.profile().pages["operation"].entries[2].direction,
         Some(0)
     );
+    let applied = app.radial_menu.profile().clone();
+    field(app, F::Label, "待放弃的修改");
+    press(app, R::Discard);
+    assert_eq!(app.ui.radial.as_ref().unwrap().profile, applied);
+    press(app, R::More);
     press(app, R::Reset);
     press(app, R::Apply);
     assert_eq!(*app.radial_menu.profile(), initial);
@@ -334,7 +360,12 @@ fn check_fitted_wheel(app: &mut ViewportWindow, root: &Path) {
     let layout = app.ui_layout(Instant::now()).unwrap();
     let frame = app.ui_frame(&layout);
     assert_eq!(app.window.inner_size(), PhysicalSize::new(800, 450));
-    assert_fitted_wheel(&frame, chinese, mixed, 186.);
+    assert_fitted_wheel(
+        &frame,
+        chinese,
+        mixed,
+        crate::platform::ui::panels::wheel::PREVIEW_RADIUS,
+    );
     assert_eq!(fitted_label_copies(&frame, mixed), 1);
     let scene =
         app.playfield
@@ -378,6 +409,7 @@ fn check_fitted_wheel(app: &mut ViewportWindow, root: &Path) {
     let _ = app.window.request_inner_size(original_size);
     app.draw().unwrap();
     show_settings(app);
+    press(app, R::More);
     press(app, R::Reset);
     press(app, R::Apply);
     assert_eq!(*app.radial_menu.profile(), initial);
@@ -403,18 +435,29 @@ fn fitted_label_copies(frame: &Frame, label: &str) -> usize {
 
 fn configure_menu(app: &mut ViewportWindow, root: &Path) -> arco_editor::RadialMenuProfile {
     show_settings(app);
+    press(app, R::OpenPages);
     press(app, R::NewPage);
+    press(app, R::OpenPages);
     field(app, F::Title, "常用工具");
     press(app, R::NewPage);
+    press(app, R::OpenPages);
     field(app, F::Title, "工具动作");
+    press(app, R::ClosePicker);
+    press(app, R::Breadcrumb(1));
+    press(app, R::Item(0));
+    assert_eq!(app.ui.radial.as_ref().unwrap().page().title, "常用工具");
+    press(app, R::Item(0));
+    assert_eq!(app.ui.radial.as_ref().unwrap().page().title, "工具动作");
     press(app, R::Layout(true));
     add_command(app, "tool.arc.set_curve");
+    press(app, R::ParamOptions(0));
     press(app, R::ParamChoice(0, 2));
     field(app, F::Label, "曲线 Si");
     add_command(app, "tool.arc.set_curve");
+    press(app, R::ParamOptions(0));
     press(app, R::ParamChoice(0, 3));
     field(app, F::Label, "曲线 So");
-    press(app, R::Direction(3));
+    drag_sector(app, R::Item(1), R::AddAtDirection(3));
     add_command(app, "edit.mirror");
     add_command(app, "place.lua");
     let initial = app.chart.editor.chart().events().len();
@@ -448,8 +491,7 @@ fn run_custom_menu(app: &mut ViewportWindow) {
         app.ui
             .menu_items
             .iter()
-            .any(|item| item.item.label == "曲线 Si"
-                && matches!(item.availability, arco_editor::Availability::Disabled(_)))
+            .any(|item| item.item.label == "曲线 Si" && item.availability.is_enabled())
     );
     app.close_marking_menu();
     app.chart.editor.activate(arco_editor::Tool::Arc);
@@ -549,7 +591,7 @@ fn run_custom_menu(app: &mut ViewportWindow) {
     let curve = menu_action(app, "曲线 Si");
     aim(app, curve);
     for (size, dpi) in [([800, 450], 1.), ([1200, 675], 1.5), ([1600, 900], 2.)] {
-        let layout = Layout::desktop(size, 0., dpi, false).unwrap();
+        let layout = Layout::desktop(size, 0., dpi).unwrap();
         let origin = [layout.bounds.right() - 2., layout.bounds.bottom() - 2.];
         let wheel = Wheel::for_menu(&app.ui.menu_items, origin, layout.bounds);
         assert_eq!(wheel.item_at(wheel.hub.center), None);
@@ -604,6 +646,15 @@ fn field(app: &mut ViewportWindow, field: F, value: &str) {
 
 fn press(app: &mut ViewportWindow, action: R) {
     click(app, Action::Radial(action));
+}
+
+fn drag_sector(app: &mut ViewportWindow, source: R, target: R) {
+    aim(app, Action::Radial(source));
+    assert!(app.ui_left(true));
+    aim(app, Action::Radial(target));
+    app.ui_motion();
+    app.ui_pointer_released();
+    assert!(app.ui_left(false));
 }
 
 fn click(app: &mut ViewportWindow, action: Action) {

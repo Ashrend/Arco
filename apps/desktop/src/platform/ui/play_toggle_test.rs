@@ -164,13 +164,16 @@ impl ApplicationHandler for PlaybackWindow {
         press(&mut app, KeyCode::F13);
         assert!(!app.chart.is_playing());
 
+        app.preferences.pin_properties = true;
         click_play(&mut app);
         let player = app
             .ui_layout(Instant::now() + Duration::from_millis(350))
             .unwrap();
         assert!(app.chart.is_playing());
         assert_eq!(player.player, 1.);
-        assert!(app.ui_frame(&player).control_rect(Action::Save).is_none());
+        let frame = app.ui_frame(&player);
+        assert!(frame.control_rect(Action::Save).is_none());
+        assert!(frame.control_rect(Action::PinProperties).is_none());
         click_play(&mut app);
         assert!(!app.chart.is_playing());
         assert_eq!(
@@ -271,10 +274,18 @@ fn verify_blank_clicks(app: &mut ViewportWindow) {
         click_pointer(app);
         assert_eq!(app.chart.editor.selection(), &[note]);
     }
-    app.preferences.pin_properties = true;
     app.show_ui_panel(Panel::Properties);
-    let layout = app.ui_layout(Instant::now()).unwrap();
-    let frame = app.ui_hit_frame(&layout);
+    let before_pin = app
+        .ui_hit_frame(&layout)
+        .control_rect(Action::PinProperties)
+        .unwrap();
+    set_pointer(app, &layout, before_pin.center());
+    click_pointer(app);
+    assert!(app.preferences.pin_properties);
+    let pinned = app.ui_layout(Instant::now()).unwrap();
+    assert_eq!(layout.viewport(), pinned.viewport());
+    let frame = app.ui_hit_frame(&pinned);
+    assert_eq!(frame.control_rect(Action::PinProperties), Some(before_pin));
     let rail = rails[2];
     let point = (1..20)
         .map(|step| [rail.center()[0], rail.y + rail.height * step as f32 / 20.])
@@ -289,7 +300,37 @@ fn verify_blank_clicks(app: &mut ViewportWindow) {
             .control_rect(Action::PinProperties)
             .is_some()
     );
-    app.preferences.pin_properties = false;
+    for action in [Action::DragProperties, Action::ResizeProperties] {
+        let start = app
+            .ui_hit_frame(&layout)
+            .control_rect(action)
+            .unwrap()
+            .center();
+        set_pointer(app, &layout, start);
+        assert!(app.ui_left(true));
+        set_pointer(app, &layout, [start[0] + 66., start[1] + 42.]);
+        app.ui_motion();
+        app.ui_pointer_released();
+        app.ui_left(false);
+        let stored = crate::project::Preferences::load(&app.preferences_path).unwrap();
+        assert!(stored.pin_properties);
+        assert_eq!(stored.properties_pos, app.preferences.properties_pos);
+        assert_eq!(stored.properties_scale, app.preferences.properties_scale);
+    }
+    assert_ne!(
+        app.ui_hit_frame(&layout)
+            .control_rect(Action::PinProperties),
+        Some(before_pin)
+    );
+    assert!(app.preferences.properties_scale > 1.);
+    let pin = app
+        .ui_hit_frame(&layout)
+        .control_rect(Action::PinProperties)
+        .unwrap();
+    set_pointer(app, &layout, pin.center());
+    click_pointer(app);
+    assert!(!app.preferences.pin_properties);
+    assert_eq!(app.ui.panel, None);
     app.chart.editor.set_selection([note]);
     app.show_ui_panel(Panel::Properties);
     press(app, KeyCode::Escape);

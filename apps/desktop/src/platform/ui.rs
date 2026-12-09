@@ -354,7 +354,6 @@ impl Transition {
 impl ViewportWindow {
     pub(super) fn ui_layout(&self, now: Instant) -> Option<Layout> {
         let size = self.window.inner_size();
-        let loaded = self.chart.document.is_some();
         Layout::desktop(
             [size.width, size.height],
             if self.obs.is_recording() {
@@ -363,7 +362,6 @@ impl ViewportWindow {
                 self.ui.playback.value(now)
             },
             self.window.scale_factor() as f32,
-            loaded && self.preferences.pin_properties,
         )
     }
 
@@ -1123,13 +1121,7 @@ fn cursor_information(
 }
 
 fn cursor_information_rect(layout: &Layout, height: f32, right_panel_width: f32) -> Option<Rect> {
-    let left = layout.left_rail
-        + if layout.properties_docked {
-            Layout::PROPERTIES
-        } else {
-            0.
-        }
-        + 14.;
+    let left = layout.left_rail + 14.;
     let song_left = layout.bounds.width * (1509.3334 / 1920.);
     let right = song_left.min(layout.bounds.width - layout.right_rail - right_panel_width) - 18.;
     let width = (right - left).min(292.);
@@ -1208,7 +1200,7 @@ mod tests {
             ([1920, 1080], false, 0., 2, "Green", [76, 196, 128, 255]),
             ([2560, 1080], true, 0., 3, "Gray", [168, 174, 186, 255]),
         ] {
-            let layout = Layout::desktop(size, 0., 1., true).unwrap();
+            let layout = Layout::desktop(size, 0., 1.).unwrap();
             let mut playfield = Playfield::default();
             let mut viewport = playfield.prepare_frame(layout.viewport().unwrap(), None);
             viewport.track_time = Some(ChartTimeMs(-125));
