@@ -48,13 +48,15 @@ pub struct IndexedGround {
     pub timing: ChartTimeMs,
     pub end_timing: ChartTimeMs,
     pub offsets: [f64; 2],
-    pub velocity: f32,
+    pub velocity: f64,
     pub first_hold_judge: ChartTimeMs,
 }
 
 #[derive(Default)]
 pub struct StaticTraceData {
     pub generation: u64,
+    /// Ratio between current scroll offsets and the offsets at this generation's creation.
+    pub velocity_scale: f64,
     pub traces: Vec<StaticTrace>,
     pub slopes: Vec<StaticSlope>,
     /// For segment-dominated charts: sorted slope ranks and the bits still needing GPU depth culling.
@@ -289,6 +291,13 @@ impl ArcScroll {
         };
         start.min(end) <= 100.0 && start.max(end) >= -100.0
     }
+
+    fn scale_velocity(&mut self, factor: f64) {
+        self.start_offset *= factor;
+        self.start_velocity *= factor;
+        self.end_offset_plus *= factor;
+        self.native_travel *= factor;
+    }
 }
 
 pub struct IndexedArcTap {
@@ -297,7 +306,7 @@ pub struct IndexedArcTap {
     pub tap_id: EventId,
     pub timing: ChartTimeMs,
     pub offset: f64,
-    pub velocity: f32,
+    pub velocity: f64,
     pub coordinates: [f32; 2],
     pub width: f32,
     pub is_sized_tap: bool,
@@ -427,6 +436,16 @@ struct RangeKey {
 }
 
 impl OffsetRanges {
+    fn scale_velocity(&mut self, factor: f64) {
+        for key in &mut self.order {
+            key.min *= factor;
+            key.max *= factor;
+        }
+        for max in &mut self.prefix_max {
+            *max *= factor;
+        }
+    }
+
     fn new(ranges: impl Iterator<Item = [f64; 2]>) -> Self {
         Self::indexed(ranges.enumerate())
     }
@@ -637,11 +656,54 @@ impl RenderGroup {
 }
 
 impl RenderIndex {
+    pub(crate) fn scale_velocity(&mut self, factor: f64) {
+        for group in &mut self.groups {
+            for note in group
+                .taps
+                .iter_mut()
+                .chain(&mut group.flicks)
+                .chain(&mut group.holds)
+            {
+                note.offsets = note.offsets.map(|offset| offset * factor);
+                note.velocity *= factor;
+            }
+            for ranges in [
+                &mut group.hold_ranges,
+                &mut group.native_order,
+                &mut group.dynamic_native_order,
+                &mut group.static_native_order,
+                &mut group.flat_shadow_order,
+                &mut group.plus_order,
+            ] {
+                ranges.scale_velocity(factor);
+            }
+            for arc in &mut group.arcs {
+                arc.scroll.scale_velocity(factor);
+            }
+            for tap in &mut group.arctaps {
+                tap.offset *= factor;
+                tap.velocity *= factor;
+            }
+        }
+        for connection in self.connections.iter_mut().flatten() {
+            connection.offset *= factor;
+        }
+        for entry in &mut self.judge.normal_arcs.entries {
+            entry.value.scroll.scale_velocity(factor);
+        }
+        self.static_traces.velocity_scale *= factor;
+        for trace in &mut self.static_traces.traces {
+            trace.start_offset *= factor;
+            trace.native_travel *= factor;
+        }
+    }
+
     pub(crate) fn new(chart: &Chart, timeline: &Timeline) -> Self {
         let mut result = Self::default();
         static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         result.static_traces.generation =
             NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        result.static_traces.velocity_scale = 1.0;
         let mut connectable = Vec::new();
         let mut event_base = 0_u32;
         let groups = std::iter::once((None, chart.events(), false, false)).chain(
@@ -858,7 +920,7 @@ impl RenderIndex {
                                     tap_id,
                                     timing,
                                     offset,
-                                    velocity: velocity as f32,
+                                    velocity,
                                     coordinates,
                                     width,
                                     is_sized_tap,
@@ -1100,7 +1162,7 @@ fn index_ground(
                 scroll.offset_at(end)
             },
         ],
-        velocity: velocity as f32,
+        velocity,
         first_hold_judge: timing,
     }
 }
@@ -1120,6 +1182,105 @@ pub fn flick_world([x, y]: [f32; 2], z: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn velocity_scaling_matches_a_fresh_timeline() {
+        use arco_chart::{Flick, Hold, Tap, Timing, TimingGroupAttributes};
+
+        let mut chart = Chart::default();
+        let group = chart.push_timing_group(TimingGroupAttributes::default());
+        for (group, bpm) in [(None, 120.0), (Some(group), 180.0)] {
+            chart.push_event_in(
+                group,
+                EventKind::Timing(Timing {
+                    timing: ChartTimeMs(0),
+                    bpm,
+                    beats_per_line: 4.0,
+                }),
+            );
+        }
+        let timing = ChartTimeMs(375);
+        let lane = GroundLane::Number(2);
+        chart.push_event(EventKind::Tap(Tap { timing, lane }));
+        chart.push_event(EventKind::Flick(Flick {
+            timing,
+            position: [0.5, 0.5],
+            velocity: [1.0, 0.0],
+        }));
+        chart.push_event(EventKind::Hold(Hold {
+            timing,
+            end_timing: ChartTimeMs(700),
+            lane,
+        }));
+        chart.push_group_arc(
+            group,
+            ArcSpec {
+                timing: ChartTimeMs(200),
+                end_timing: ChartTimeMs(600),
+                start_position: [0.0, 0.0],
+                end_position: [1.0, 1.0],
+                curve: ArcCurve::B,
+                color: 0,
+                effect: "none".into(),
+                line_type: ArcLineType::Normal,
+                smoothness: None,
+            },
+            [timing],
+        );
+        let mut timeline = Timeline::for_aff(&chart);
+        let generation = timeline.render_index().static_traces.generation;
+        assert!(timeline.set_velocity(100.0, 51));
+        assert!(!timeline.set_velocity(100.0, 51));
+        let fresh = Timeline::new(&chart, 100.0, 51);
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
+        for slot in [None, Some(group)] {
+            near(
+                timeline.scroll(slot).offset_at(timing),
+                fresh.scroll(slot).offset_at(timing),
+            );
+        }
+        let actual = timeline.render_index();
+        let expected = fresh.render_index();
+        assert_eq!(actual.static_traces.generation, generation);
+        for (a, b) in actual.groups[0]
+            .taps
+            .iter()
+            .chain(&actual.groups[0].flicks)
+            .chain(&actual.groups[0].holds)
+            .zip(
+                expected.groups[0]
+                    .taps
+                    .iter()
+                    .chain(&expected.groups[0].flicks)
+                    .chain(&expected.groups[0].holds),
+            )
+        {
+            near(a.offsets[0], b.offsets[0]);
+            near(a.offsets[1], b.offsets[1]);
+        }
+        let a = actual.groups[1].arcs[0].scroll;
+        let b = expected.groups[1].arcs[0].scroll;
+        near(a.start_offset, b.start_offset);
+        near(a.native_travel, b.native_travel);
+        near(a.end_offset_plus, b.end_offset_plus);
+        let judgment = actual.judge.normal_arcs.active(timing).next().unwrap();
+        near(judgment.scroll.start_offset, b.start_offset);
+        near(judgment.scroll.native_travel, b.native_travel);
+        near(
+            actual.groups[1].arctaps[0].offset,
+            expected.groups[1].arctaps[0].offset,
+        );
+        assert!(!actual.static_traces.traces.is_empty());
+        for (a, b) in actual
+            .static_traces
+            .traces
+            .iter()
+            .zip(&expected.static_traces.traces)
+        {
+            near(a.start_offset, b.start_offset);
+            near(a.native_travel, b.native_travel);
+        }
+    }
 
     #[test]
     fn connection_ranges_union_across_groups_without_filling_gaps() {

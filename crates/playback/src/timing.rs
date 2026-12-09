@@ -56,6 +56,13 @@ impl ScrollMap {
         Self { points }
     }
 
+    pub(crate) fn scale_velocity(&mut self, factor: f64) {
+        for point in &mut self.points {
+            point.offset *= factor;
+            point.rate *= factor;
+        }
+    }
+
     /// Signed world units from the judgment plane. Future positive-BPM notes have positive distance.
     pub fn distance(&self, from: ChartTimeMs, to: ChartTimeMs) -> f64 {
         self.offset(to) - self.offset(from)

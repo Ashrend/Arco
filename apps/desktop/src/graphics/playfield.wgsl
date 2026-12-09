@@ -41,6 +41,11 @@ fn vertex_main(
             across = camera.transform[1];
             along = camera.transform[0];
         }
+        if guide.x >= 6. {
+            // Each slanted boundary runs 4.25 world units across and 4.5 up.
+            let slope = select(-4.25, 4.25, guide.x == 6.) / 4.5;
+            along = camera.transform[1] + across * slope;
+        }
         let center = clip - across * guide.y;
         let half_view = 0.5 * camera.viewport.xy;
         // Project the strip tangent and measure width perpendicular to it in physical pixels.

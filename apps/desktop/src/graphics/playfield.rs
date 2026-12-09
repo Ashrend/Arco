@@ -721,6 +721,8 @@ fn pack_vertex(vertex: &Vertex) -> GpuVertex {
             GuideAxis::Beat => 3.,
             GuideAxis::WallLane => 4.,
             GuideAxis::WallBeat => 5.,
+            GuideAxis::WallBoundaryLeft => 6.,
+            GuideAxis::WallBoundaryRight => 7.,
         }
     };
     GpuVertex {

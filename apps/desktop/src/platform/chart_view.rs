@@ -307,8 +307,16 @@ impl ChartView {
                 time_tolerance_ms: preferences.arc_node_time_tolerance_ms.into(),
                 position_tolerance: preferences.arc_node_position_tolerance,
             });
-        if adjust_timeline || chart_changed {
+        if chart_changed {
             self.rebuild_timeline();
+        } else if adjust_timeline {
+            let base_bpm = self.base_bpm();
+            self.timeline.set_velocity(base_bpm, preferences.velocity);
+            if let Some((_, velocity, timeline)) = &mut self.staging_timeline {
+                timeline.set_velocity(base_bpm, preferences.velocity);
+                *velocity = preferences.velocity;
+            }
+            self.score_cache.set(None);
         }
         if (adjust_clock || chart_changed) && self.is_playing() {
             self.start_audio(false);

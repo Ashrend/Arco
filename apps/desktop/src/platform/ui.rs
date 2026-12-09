@@ -452,6 +452,11 @@ impl ViewportWindow {
         if layout.player < 1. {
             self.draw_ui_panels(&mut frame, layout);
         }
+        arco_presentation::ui::editor_toasts(
+            &mut frame,
+            layout,
+            self.toasts.views(self.preferences.ui_motion),
+        );
         if let Some(shutter) = &self.ui.shutter {
             let amount = shutter.amount(Instant::now());
             // Size the shutter against the 1280 px design width.
@@ -459,12 +464,12 @@ impl ViewportWindow {
             let [left, right] = [1216. * scale, 425. * scale];
             let height = (965_f32 * scale).max(layout.bounds.height);
             frame.image(
-                Rect::new(-left * (1. - amount), 0., left, height),
-                Sprite::ShutterLeft,
-            );
-            frame.image(
                 Rect::new(layout.bounds.width - right * amount, 0., right, height),
                 Sprite::ShutterRight,
+            );
+            frame.image(
+                Rect::new(-left * (1. - amount), 0., left, height),
+                Sprite::ShutterLeft,
             );
             frame.block(layout.bounds);
         }
@@ -479,11 +484,6 @@ impl ViewportWindow {
         {
             frame.focus_ring(action);
         }
-        arco_presentation::ui::editor_toasts(
-            &mut frame,
-            layout,
-            self.toasts.views(self.preferences.ui_motion),
-        );
         frame
     }
 

@@ -5,17 +5,22 @@ use rustc_hash::FxHashMap;
 
 #[derive(Default)]
 pub(super) struct LongFlashes {
-    counts: FxHashMap<EventId, u8>,
-    advance: bool,
+    notes: FxHashMap<EventId, NoteFlash>,
     sample_time: Option<Instant>,
     last_global_time: Option<ChartTimeMs>,
     arcs: FxHashMap<EventId, ArcVisualState>,
     pub active: bool,
 }
 
+struct NoteFlash {
+    started: Instant,
+    brightness: f32,
+}
+
 impl LongFlashes {
     pub fn begin_sample(&mut self, timing: ChartTimeMs, time: Option<Instant>) {
         if self.last_global_time.is_some_and(|last| timing < last) {
+            self.notes.clear();
             self.arcs.clear();
         }
         self.last_global_time = Some(timing);
@@ -31,8 +36,7 @@ impl LongFlashes {
             }
         });
         self.sample_time = time;
-        self.advance = time.is_some();
-        if self.advance {
+        if time.is_some() {
             self.active = false;
         }
     }
@@ -42,24 +46,24 @@ impl LongFlashes {
     }
 
     pub fn brightness(&mut self, id: EventId, period: u8) -> f32 {
-        // Increment the flash frame on renderer updates, independent of chart
-        // speed. Pointer hit tests and other readbacks must not advance it.
-        if self.advance {
-            self.active = true;
-            let count = self.counts.entry(id).or_default();
-            *count = (*count + 1) % period;
-            if *count == 0 { 0.85 } else { 1.0 }
-        } else {
-            self.current_brightness(id)
-        }
+        let Some(now) = self.sample_time else {
+            return self.current_brightness(id);
+        };
+        self.active = true;
+        let flash = self.notes.entry(id).or_insert(NoteFlash {
+            started: now,
+            brightness: 1.0,
+        });
+        // Keep the reference 60 Hz cadence at any render rate or chart speed.
+        let ticks =
+            (now.saturating_duration_since(flash.started).as_secs_f64() * 60.0).floor() as u64;
+        let phase = (ticks + 1) % u64::from(period);
+        flash.brightness = if phase == 0 { 0.85 } else { 1.0 };
+        flash.brightness
     }
 
     pub fn current_brightness(&self, id: EventId) -> f32 {
-        if self.counts.get(&id) == Some(&0) {
-            0.85
-        } else {
-            1.0
-        }
+        self.notes.get(&id).map_or(1.0, |flash| flash.brightness)
     }
 }
 

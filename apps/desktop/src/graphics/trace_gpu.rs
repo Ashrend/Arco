@@ -29,7 +29,8 @@ struct Parameters {
     judgment_offset: u32,
     normal_palette: [[[f32; 4]; 4]; 2],
     word_offset: u32,
-    _pad: [u32; 3],
+    velocity_scale: f32,
+    _pad: [u32; 2],
 }
 
 pub(super) struct TraceGpu {
@@ -263,9 +264,11 @@ impl TraceGpu {
             let buffers = self.allocate(device, generation, count, frame.groups.len(), buckets);
             let mut records = Vec::with_capacity(count * TRACE_BYTES / 4);
             for trace in &frame.data.traces {
-                let start_offset = arco_playback::split_offset(trace.start_offset);
-                let end_offset =
-                    arco_playback::split_offset(trace.start_offset + trace.native_travel);
+                let start_offset =
+                    arco_playback::split_offset(trace.start_offset / frame.data.velocity_scale);
+                let end_offset = arco_playback::split_offset(
+                    (trace.start_offset + trace.native_travel) / frame.data.velocity_scale,
+                );
                 records.extend(
                     trace
                         .world_start
@@ -330,7 +333,8 @@ impl TraceGpu {
                 (2 * frame.arc_body_splits.len() + frame.excluded.len() + frame.judgment.len())
                     as u32
             },
-            _pad: [0; 3],
+            velocity_scale: frame.data.velocity_scale as f32,
+            _pad: [0; 2],
             normal_palette: frame.normal_palette,
         };
         // 16 bytes per group, in the same group order as the static table.

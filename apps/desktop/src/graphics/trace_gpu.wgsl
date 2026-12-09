@@ -28,10 +28,11 @@ struct Parameters {
     normal_low: array<vec4<f32>, 4>,
     normal_high: array<vec4<f32>, 4>,
     word_offset: u32,
+    velocity_scale: f32,
 }
 
-fn relative_z(now: vec2<f32>, endpoint: vec2<f32>) -> f32 {
-    return (now.x - endpoint.x) + (now.y - endpoint.y);
+fn relative_z(now: vec2<f32>, endpoint: vec2<f32>, velocity_scale: f32) -> f32 {
+    return ((now.x - endpoint.x) + (now.y - endpoint.y)) * velocity_scale;
 }
 
 // Compute entry points
@@ -78,7 +79,7 @@ fn visible(instance: u32) -> bool {
     if group.hidden != 0u {
         return false;
     }
-    let start = relative_z(group.now_offset, trace.start_offset);
+    let start = relative_z(group.now_offset, trace.start_offset, config.velocity_scale);
     if (trace.flags & 4u) != 0u {
         let expired = (trace.flags & 8u) != 0u && config.now > trace.zero_length_end_ms;
         if start > 0.0 || (config.now > trace.timing_ms && expired) {
@@ -89,7 +90,7 @@ fn visible(instance: u32) -> bool {
     if trace.timing_ms <= config.now {
         return false;
     }
-    let end = relative_z(group.now_offset, trace.end_offset);
+    let end = relative_z(group.now_offset, trace.end_offset, config.velocity_scale);
     return min(start, end) <= 90.0 && max(start, end) >= -90.0;
 }
 
@@ -301,8 +302,8 @@ fn trace_vertex(
         slope = instance & 1u;
         trace = traces[instance / 2u];
         let offset = groups[trace.group_slot].now_offset;
-        let start_z = relative_z(offset, trace.start_offset);
-        let end_z = select(relative_z(offset, trace.end_offset), start_z, (trace.flags & 4u) != 0u);
+        let start_z = relative_z(offset, trace.start_offset, config.velocity_scale);
+        let end_z = select(relative_z(offset, trace.end_offset, config.velocity_scale), start_z, (trace.flags & 4u) != 0u);
         depths = vec2<f32>(start_z, end_z);
     }
     let start = vec3<f32>(trace.world_start, depths.x);

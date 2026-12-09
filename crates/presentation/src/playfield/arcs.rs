@@ -132,7 +132,7 @@ pub(super) fn draw_notes(
                         coordinates: tap.coordinates,
                         width: tap.width,
                         offset: tap.offset,
-                        velocity: tap.velocity,
+                        velocity: tap.velocity as f32,
                     },
                     fall,
                 );

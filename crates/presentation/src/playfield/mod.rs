@@ -92,6 +92,10 @@ pub enum GuideAxis {
     WallLane,
     /// A wall line running along X, measured across Y.
     WallBeat,
+    /// The left play-area boundary, measured across X.
+    WallBoundaryLeft,
+    /// The right play-area boundary, measured across X.
+    WallBoundaryRight,
 }
 
 impl GuideAxis {
@@ -99,7 +103,9 @@ impl GuideAxis {
     pub(super) fn across(self) -> Option<usize> {
         match self {
             Self::None => None,
-            Self::Lane | Self::WallLane => Some(0),
+            Self::Lane | Self::WallLane | Self::WallBoundaryLeft | Self::WallBoundaryRight => {
+                Some(0)
+            }
             Self::WallBeat => Some(1),
             Self::Beat => Some(2),
         }
@@ -777,7 +783,7 @@ impl Playfield {
                 self.trace_groups
                     .extend(render.groups.iter().map(|group| StaticTraceGroupState {
                         now_offset: arco_playback::split_offset(
-                            self.note_scratch.offsets[group.scroll_slot],
+                            self.note_scratch.offsets[group.scroll_slot] / data.velocity_scale,
                         ),
                         hidden: u32::from(
                             group.id.is_some_and(|id| self.scene.is_group_hidden(id)),

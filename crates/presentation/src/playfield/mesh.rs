@@ -3,6 +3,8 @@ use super::{Guide, GuideAxis, NoteHit, NoteQuad, Texture, Vertex};
 /// A pixel centre lies at most half a pixel from any line, so this half-width reaches every
 /// pixel a line crosses.
 pub(super) const MINIMUM_HALF_PIXELS: f32 = 0.65;
+pub(super) const EDITOR_GRID_HALF_PIXELS: f32 = 1.65;
+pub(super) const EDITOR_GRID_MAJOR_HALF_PIXELS: f32 = 2.05;
 /// The divider skin paints only the middle half of its quad, so the quad needs twice the width.
 pub(super) const DIVIDER_HALF_PIXELS: f32 = 1.3;
 /// Measure bands stay twice as wide as the editor grid line drawn inside them.
@@ -136,6 +138,42 @@ impl Material {
         let start = vertices.len();
         self.wall(vertices, x, y, z);
         stamp_guide(&mut vertices[start..], axis, minimum);
+    }
+
+    pub fn slanted_wall_guide(
+        self,
+        vertices: &mut Vec<Vertex>,
+        [bottom, top]: [[f32; 3]; 2],
+        axis: GuideAxis,
+        minimum: f32,
+    ) {
+        let half_width = 0.045;
+        let [left, right] = strip(bottom[0], half_width);
+        let [top_left, top_right] = strip(top[0], half_width);
+        let start = vertices.len();
+        self.quad(
+            vertices,
+            [
+                [left, bottom[1], bottom[2]],
+                [top_left, top[1], top[2]],
+                [top_right, top[1], top[2]],
+                [right, bottom[1], bottom[2]],
+            ],
+        );
+        for (vertex, offset) in vertices[start..].iter_mut().zip([
+            -half_width,
+            -half_width,
+            half_width,
+            -half_width,
+            half_width,
+            half_width,
+        ]) {
+            vertex.guide = Guide {
+                axis,
+                offset,
+                minimum,
+            };
+        }
     }
 }
 

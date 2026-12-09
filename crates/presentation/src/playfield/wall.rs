@@ -2,11 +2,15 @@ use super::{
     GuideAxis, TrackStyle, Vertex,
     arcs::world,
     camera::Ray,
-    mesh::{MINIMUM_HALF_PIXELS, Material, strip},
+    mesh::{EDITOR_GRID_HALF_PIXELS, MINIMUM_HALF_PIXELS, Material, strip},
 };
 
 pub(super) const X_GRID: [f32; 9] = [-0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
 pub(super) const Y_GRID: [f32; 7] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 0.5];
+const BOUNDARY_CORNERS: [[f32; 2]; 4] = [[-0.5, 0.0], [0.0, 1.0], [1.0, 1.0], [1.5, 0.0]];
+const BOUNDARY_COLOR: [f32; 4] = [0.16, 0.88, 0.72, 0.92];
+const BOUNDARY_FILL: [f32; 4] = [0.16, 0.88, 0.72, 0.06];
+const BOUNDARY_HALF_PIXELS: f32 = 1.85;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallHit {
@@ -56,16 +60,20 @@ impl Wall<'_> {
         let height = self.height();
         Material::solid([0.08, 0.32, 0.50, 0.15]).wall(vertices, [-edge, edge], [0.0, height], z);
         if self.grid {
+            Material::solid(BOUNDARY_FILL).quad(
+                vertices,
+                BOUNDARY_CORNERS.map(|point| world(point, z + 0.004)),
+            );
             for &x in self.positions[0] {
                 let [x, _, _] = world([x, 0.0], z);
                 if x.abs() <= edge {
                     Material::solid([1.0, 0.81, 0.0, 0.70]).wall_guide(
                         vertices,
-                        strip(x, 0.016),
+                        strip(x, 0.024),
                         [0.0, height],
                         z + 0.007,
                         GuideAxis::WallLane,
-                        MINIMUM_HALF_PIXELS,
+                        EDITOR_GRID_HALF_PIXELS,
                     );
                 }
             }
@@ -75,12 +83,31 @@ impl Wall<'_> {
                     Material::solid([1.0, 0.70, 0.0, 0.70]).wall_guide(
                         vertices,
                         [-edge, edge],
-                        strip(y, 0.016),
+                        strip(y, 0.024),
                         z + 0.007,
                         GuideAxis::WallBeat,
-                        MINIMUM_HALF_PIXELS,
+                        EDITOR_GRID_HALF_PIXELS,
                     );
                 }
+            }
+            let [bottom_left, top_left, top_right, bottom_right] =
+                BOUNDARY_CORNERS.map(|point| world(point, z + 0.010));
+            let border = Material::solid(BOUNDARY_COLOR);
+            for [left, right] in [[bottom_left, bottom_right], [top_left, top_right]] {
+                border.wall_guide(
+                    vertices,
+                    [left[0], right[0]],
+                    strip(left[1], 0.04),
+                    left[2],
+                    GuideAxis::WallBeat,
+                    BOUNDARY_HALF_PIXELS,
+                );
+            }
+            for (points, axis) in [
+                ([bottom_left, top_left], GuideAxis::WallBoundaryLeft),
+                ([bottom_right, top_right], GuideAxis::WallBoundaryRight),
+            ] {
+                border.slanted_wall_guide(vertices, points, axis, BOUNDARY_HALF_PIXELS);
             }
         }
         if let Some(hit) = cursor {
@@ -152,4 +179,38 @@ fn snap(value: f32, positions: &[f32]) -> f32 {
         .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
         .filter(|candidate| (candidate - value).abs() < 0.3)
         .unwrap_or(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_wall_draws_the_play_area_at_its_current_depth() {
+        let wall = Wall {
+            depth: -15.0,
+            track: TrackStyle::default(),
+            grid: true,
+            positions: [&[], &[]],
+        };
+        let mut vertices = Vec::new();
+        wall.draw(&mut vertices, None);
+        let z = wall.depth + 0.004;
+        let corners = [
+            [-8.5, 1.0, z],
+            [-4.25, 5.5, z],
+            [4.25, 5.5, z],
+            [8.5, 1.0, z],
+        ];
+        let fill = &vertices[6..12];
+        assert_eq!([0, 1, 2, 5].map(|i| fill[i].position), corners);
+        assert!(fill.iter().all(|vertex| vertex.color == BOUNDARY_FILL));
+        let edges = &vertices[12..];
+        assert_eq!(edges.len(), 24);
+        assert!(edges.iter().all(|vertex| {
+            vertex.color == BOUNDARY_COLOR
+                && vertex.position[2] == wall.depth + 0.010
+                && vertex.guide.minimum == BOUNDARY_HALF_PIXELS
+        }));
+    }
 }

@@ -5,7 +5,10 @@ use arco_playback::{BeatLine, IndexedGround, SceneFrame, ScrollMap};
 use super::{
     CameraMode, CameraRig, GuideAxis, NoteHit, NoteQuad, Preview, SkinSide, Texture, Vertex,
     flash::LongFlashes,
-    mesh::{MINIMUM_HALF_PIXELS, Material, floor_corners, selected_tint, strip},
+    mesh::{
+        EDITOR_GRID_HALF_PIXELS, EDITOR_GRID_MAJOR_HALF_PIXELS, Material, floor_corners,
+        selected_tint, strip,
+    },
     track::lane_center,
 };
 
@@ -41,16 +44,36 @@ pub(super) fn draw_grid(vertices: &mut Vec<Vertex>, edge: f32, lines: &[BeatLine
         if line.distance.abs() < 0.001 {
             continue;
         }
-        let half_width = 0.1 - 0.0105 * f32::from(line.importance);
+        let half_width = 0.135 - 0.012 * f32::from(line.importance);
+        let minimum = if line.importance <= 1 {
+            EDITOR_GRID_MAJOR_HALF_PIXELS
+        } else {
+            EDITOR_GRID_HALF_PIXELS
+        };
         Material::solid(colors[usize::from(line.importance)]).floor_guide(
             vertices,
             [-edge, edge],
             strip(-line.distance, half_width),
             0.025,
             GuideAxis::Beat,
-            MINIMUM_HALF_PIXELS,
+            minimum,
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_grid_uses_wider_primary_beats() {
+    let lines = [1, 2].map(|importance| BeatLine {
+        time: ChartTimeMs(100),
+        distance: 10.0,
+        importance,
+    });
+    let mut vertices = Vec::new();
+    draw_grid(&mut vertices, 8.5, &lines);
+    assert_eq!(vertices[0].guide.minimum, EDITOR_GRID_MAJOR_HALF_PIXELS);
+    assert_eq!(vertices[6].guide.minimum, EDITOR_GRID_HALF_PIXELS);
+    assert!(vertices[0].guide.offset.abs() > vertices[6].guide.offset.abs());
 }
 
 #[derive(Clone, Copy)]
@@ -216,7 +239,7 @@ fn draw_group<'a>(
                         distance,
                         indexed.map_or_else(
                             || scroll.velocity_at(note.timing) as f32,
-                            |entry| entry.velocity,
+                            |entry| entry.velocity as f32,
                         ),
                     )
                 } else {

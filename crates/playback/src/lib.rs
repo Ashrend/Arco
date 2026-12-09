@@ -26,6 +26,9 @@ pub use score::{JudgmentKind, Score, calc_official_score, hp_damage, judge_windo
 pub use timing::{BeatLine, ScrollMap, Step};
 
 pub struct Timeline {
+    // Source events for the uncommon zero-speed and direction-change rebuilds.
+    chart: Chart,
+    render_chart: Option<Chart>,
     velocity_per_base: f64,
     explicit_end: Option<ChartTimeMs>,
     root: ScrollMap,
@@ -57,36 +60,68 @@ impl Timeline {
     }
 
     pub fn new(chart: &Chart, base_bpm: f32, speed_setting: u32) -> Self {
-        let velocity = f64::from(speed_setting / 3) * 2.65 / 1000.0;
-        let base = if base_bpm.is_finite() && base_bpm != 0.0 {
-            f64::from(base_bpm)
-        } else {
-            100.0
-        };
-        let velocity_per_base = velocity / base;
+        Self::build(chart.clone(), base_bpm, speed_setting)
+    }
+
+    fn build(chart: Chart, base_bpm: f32, speed_setting: u32) -> Self {
+        let velocity_per_base = velocity_per_base(base_bpm, speed_setting);
         let groups = chart
             .timing_groups()
             .iter()
             .map(|group| (group.id, ScrollMap::new(group.events(), velocity_per_base)))
             .collect();
         let mut timeline = Self {
+            chart: Chart::default(),
+            render_chart: None,
             velocity_per_base,
             explicit_end: None,
             root: ScrollMap::new(chart.events(), velocity_per_base),
             groups,
-            end: compute_chart_end(chart),
-            scene: scene::SceneTimeline::new(chart),
-            arc_relationships: arc_relationships::ArcRelationships::new(chart),
+            end: compute_chart_end(&chart),
+            scene: scene::SceneTimeline::new(&chart),
+            arc_relationships: arc_relationships::ArcRelationships::new(&chart),
             ground_taps: Vec::new(),
             render: RenderIndex::default(),
             render_successors: None,
             judge: score::JudgeTimeline::default(),
-            sounds: sounds::schedule(chart),
+            sounds: sounds::schedule(&chart),
         };
-        timeline.ground_taps = collect_ground_taps(chart, &timeline);
-        timeline.render = RenderIndex::new(chart, &timeline);
-        timeline.judge = score::JudgeTimeline::new(chart, &timeline);
+        timeline.ground_taps = collect_ground_taps(&chart, &timeline);
+        timeline.render = RenderIndex::new(&chart, &timeline);
+        timeline.judge = score::JudgeTimeline::new(&chart, &timeline);
+        timeline.chart = chart;
         timeline
+    }
+
+    /// Changes scroll speed, reusing sampled geometry and sorted indexes when direction is unchanged.
+    pub fn set_velocity(&mut self, base_bpm: f32, speed_setting: u32) -> bool {
+        let velocity = velocity_per_base(base_bpm, speed_setting);
+        if velocity == self.velocity_per_base {
+            return false;
+        }
+        let factor = velocity / self.velocity_per_base;
+        if factor.is_finite() && factor > 0.0 {
+            self.root.scale_velocity(factor);
+            for (_, scroll) in &mut self.groups {
+                scroll.scale_velocity(factor);
+            }
+            for tap in &mut self.ground_taps {
+                tap.offset *= factor;
+            }
+            self.render.scale_velocity(factor);
+            self.velocity_per_base = velocity;
+        } else {
+            let mut timeline =
+                Self::build(std::mem::take(&mut self.chart), base_bpm, speed_setting);
+            if let Some(chart) = self.render_chart.take() {
+                timeline.index_render_chart(chart);
+            }
+            if let Some(end) = self.explicit_end {
+                timeline = timeline.with_end(end);
+            }
+            *self = timeline;
+        }
+        true
     }
 
     /// Incrementally updates timeline caches using dirty flags from a chart `ChangeSet`.
@@ -130,6 +165,8 @@ impl Timeline {
         self.render = RenderIndex::new(chart, self);
         self.sounds = sounds::schedule(chart);
         self.judge = score::JudgeTimeline::new(chart, self);
+        self.chart.clone_from(chart);
+        self.render_chart = None;
     }
 
     pub fn scroll(&self, group: Option<TimingGroupId>) -> &ScrollMap {
@@ -160,9 +197,14 @@ impl Timeline {
 
     /// Index the committed events when staged timing and scene state drives a draft preview.
     pub fn with_render_chart(mut self, chart: &Chart) -> Self {
-        self.render_successors = Some(ArcSuccessors::new(chart));
-        self.render = RenderIndex::new(chart, &self);
+        self.index_render_chart(chart.clone());
         self
+    }
+
+    fn index_render_chart(&mut self, chart: Chart) {
+        self.render_successors = Some(ArcSuccessors::new(&chart));
+        self.render = RenderIndex::new(&chart, self);
+        self.render_chart = Some(chart);
     }
 
     fn arc_successors(&self) -> &ArcSuccessors {
@@ -277,6 +319,16 @@ fn compute_chart_end(chart: &Chart) -> ChartTimeMs {
         .unwrap_or_default();
     // AFF has no audio length. Keep the last event reachable when scrubbing a bare file.
     ChartTimeMs(end.0.max(0).saturating_add(4_000))
+}
+
+fn velocity_per_base(base_bpm: f32, speed_setting: u32) -> f64 {
+    let velocity = f64::from(speed_setting / 3) * 2.65 / 1000.0;
+    let base = if base_bpm.is_finite() && base_bpm != 0.0 {
+        f64::from(base_bpm)
+    } else {
+        100.0
+    };
+    velocity / base
 }
 
 fn collect_ground_taps(chart: &Chart, timeline: &Timeline) -> Vec<GroundTap> {
