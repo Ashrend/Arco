@@ -28,7 +28,11 @@ impl MenuBinding {
         script: Option<&MenuScript>,
     ) -> bool {
         match self {
-            Self::Native(id) => command.is_some_and(|command| command.id == *id),
+            Self::Native(id) => command.is_some_and(|command| {
+                command.id == *id
+                    || (id.as_str() == "edit.mirror"
+                        && command.id.as_str() == "edit.transfer_mirror")
+            }),
             Self::Script(binding) => script
                 .is_some_and(|script| binding.file == script.file && binding.tool == script.tool),
         }
@@ -75,8 +79,24 @@ impl ViewportWindow {
     }
 
     pub(super) fn decode_radial_menu(&self, bytes: &[u8]) -> ProjectResult<RadialMenuProfile> {
-        let profile = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?;
+        let mut profile: RadialMenuProfile =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?;
         self.validate_radial_menu(&profile)?;
+        for entry in profile
+            .pages
+            .values_mut()
+            .flat_map(|page| &mut page.entries)
+        {
+            if let MenuNode::ExtensionSlot {
+                slot_id,
+                submenu_label: Some(label),
+            } = &mut entry.node
+                && slot_id == RadialMenuModel::SLOT_ROOT_SCRIPTS
+                && label == "脚本 ·"
+            {
+                *label = RadialMenuModel::ROOT_SCRIPTS_LABEL.into();
+            }
+        }
         Ok(profile)
     }
 
@@ -164,6 +184,7 @@ impl ViewportWindow {
             .commands
             .descriptors()
             .into_iter()
+            .filter(|desc| desc.id.as_str() != "edit.transfer_mirror")
             .map(|desc| MenuCommand {
                 label: desc.title.clone(),
                 detail: desc.id.as_str().to_owned(),

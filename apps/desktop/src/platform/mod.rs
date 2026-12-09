@@ -793,6 +793,7 @@ impl ViewportWindow {
         self.global_menu_tools = global_tools;
         self.close_marking_menu();
         self.scripts = host;
+        self.reset_external_tool_draft();
         Ok(count)
     }
 

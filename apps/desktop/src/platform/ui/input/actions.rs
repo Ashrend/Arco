@@ -3,15 +3,20 @@ use std::time::Instant;
 
 use arco_chart::{SceneControl, Timing};
 use arco_editor::{
-    Availability, CommandExecContext, CommandInvocation, NoteAction, Property, PropertyField,
+    Availability, CommandArgs, CommandExecContext, CommandInvocation, NoteAction, Property,
+    PropertyField,
 };
 use arco_presentation::ui::{Action, Panel};
+use arco_script::{ExecutionMode, ScriptToolKind};
 
 use super::{ViewportWindow, is_dropdown, scene_control};
 use crate::{
     platform::{
-        ChartView, PerformanceMonitor, edit_panel::parse_property, project_commands::invalid,
-        system::open_path, ui::panels,
+        ChartView, PerformanceMonitor,
+        edit_panel::parse_property,
+        project_commands::invalid,
+        system::open_path,
+        ui::{ExternalToolDraft, panels},
     },
     project::{Difficulty, ProjectResult, SkinAssets, background_folder},
 };
@@ -279,18 +284,14 @@ impl ViewportWindow {
             }
             Action::PropertyChoice(field, index) => {
                 self.ui.dropdown = None;
-                let value = match field {
-                    PropertyField::Curve => panels::CURVES[index as usize],
-                    PropertyField::Color => panels::COLORS[index as usize],
-                    _ => {
-                        if index == 0 {
-                            "false"
-                        } else {
-                            "true"
-                        }
+                let property = match field {
+                    PropertyField::Curve => {
+                        parse_property(field, panels::CURVES[index as usize], &self.chart)?
                     }
+                    PropertyField::Color => Property::Color(i32::from(index)),
+                    PropertyField::Void => Property::Void(index != 0),
+                    _ => return Ok(()),
                 };
-                let property = parse_property(field, value, &self.chart)?;
                 self.chart.editor.set_property(property)?;
             }
             Action::AddTiming => {
@@ -613,6 +614,22 @@ impl ViewportWindow {
             Action::AgentReloadScripts => {
                 self.run_ui_command("scripts-reload")?;
             }
+            Action::SelectExternalTool(index) => {
+                if self
+                    .ui
+                    .external_tool
+                    .as_ref()
+                    .is_some_and(|draft| draft.index == index)
+                {
+                    self.ui.external_tool = None;
+                } else if let Some(tool) = self.scripts.tool_infos().nth(index)
+                    && let ScriptToolKind::Parameterized(specs) = &tool.kind
+                {
+                    self.ui.external_tool = Some(ExternalToolDraft::new(index, specs));
+                    self.ui.scroll = index;
+                }
+            }
+            Action::RunExternalTool(index) => self.run_external_tool(index)?,
             Action::Seek
             | Action::Flow
             | Action::VolumeSlider(_)
@@ -623,6 +640,35 @@ impl ViewportWindow {
             | Action::SkinScroll
             | Action::SettingsOptionsScroll
             | Action::Edit(_) => {}
+        }
+        Ok(())
+    }
+
+    fn run_external_tool(&mut self, index: usize) -> ProjectResult<()> {
+        if !self.can_run_external_tool() {
+            return Ok(());
+        }
+        let locale = self.preferences.ui_locale;
+        let Some(tool) = self.scripts.tool_infos().nth(index) else {
+            return Ok(());
+        };
+        let args = if let ScriptToolKind::Parameterized(specs) = &tool.kind {
+            let Some(draft) = self
+                .ui
+                .external_tool
+                .as_ref()
+                .filter(|draft| draft.index == index)
+            else {
+                return Ok(());
+            };
+            draft.args(locale, specs)?
+        } else {
+            CommandArgs::new()
+        };
+        let id = tool.id.clone();
+        self.run_lua_tool(&id, &args, ExecutionMode::Commit)?;
+        if self.chart.editor.active_prompt().is_some() {
+            self.close_ui_panel();
         }
         Ok(())
     }

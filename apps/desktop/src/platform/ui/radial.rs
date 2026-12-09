@@ -23,7 +23,10 @@ use crate::{
 };
 
 const SLOT_CHOICES: [(&str, &str); 3] = [
-    ("脚本 ·", RadialMenuModel::SLOT_ROOT_SCRIPTS),
+    (
+        RadialMenuModel::ROOT_SCRIPTS_LABEL,
+        RadialMenuModel::SLOT_ROOT_SCRIPTS,
+    ),
     ("AI ·", RadialMenuModel::SLOT_ROOT_AGENT),
     ("创建工具 ·", RadialMenuModel::SLOT_CREATION_TOOLS),
 ];
@@ -322,7 +325,7 @@ impl ViewportWindow {
                             command: Some(command),
                             ..
                         } if command.id.as_str() == "edit.mirror" => {
-                            if context.editor.has_operation() {
+                            if context.editor.has_operation() && !context.editor.is_transferring() {
                                 Text::FinishTheCurrentOperationBeforeMirroring.get(locale)
                             } else {
                                 Text::SelectNotesToMirror.get(locale)
@@ -1062,7 +1065,7 @@ fn change_direction(draft: &mut RadialDraft, slot: u8) -> ProjectResult<()> {
     Ok(())
 }
 
-fn show_value(value: &ParamValue) -> String {
+pub(super) fn show_value(value: &ParamValue) -> String {
     match value {
         ParamValue::String(text) => text.clone(),
         ParamValue::Int(value) => value.to_string(),
@@ -1085,7 +1088,7 @@ fn show_value(value: &ParamValue) -> String {
     }
 }
 
-fn read_value(
+pub(super) fn read_value(
     locale: arco_presentation::ui::FontLocale,
     spec: &ParamSpec,
     value: &str,
@@ -1115,6 +1118,7 @@ fn read_value(
             .map(|v| ParamValue::Timing(ChartTimeMs(v))),
         ParamType::Position => serde_json::from_str::<[f32; 2]>(value)
             .ok()
+            .filter(|point| point.iter().all(|value| value.is_finite()))
             .map(ParamValue::Position),
         ParamType::List => serde_json::from_str::<Vec<serde_json::Value>>(value)
             .ok()

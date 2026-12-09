@@ -575,8 +575,18 @@ fn register_builtins(reg: &mut CommandRegistry) {
         vec![],
         true,
         true,
-        idle_with_selection,
+        |ctx| {
+            if ctx.editor.is_transferring() {
+                Availability::Enabled
+            } else {
+                idle_with_selection(ctx)
+            }
+        },
         |ctx, inv| {
+            if ctx.editor.is_transferring() {
+                ctx.editor.toggle_transfer_mirror()?;
+                return Ok(CommandOutcome::default());
+            }
             if ctx.editor.has_operation() {
                 return Err(EngineError::new(
                     EngineErrorKind::OperationInProgress,
@@ -1422,10 +1432,43 @@ pub fn parse_curve(name: &str) -> Option<ArcCurve> {
 }
 
 #[cfg(test)]
-mod creation_tests {
+mod tests {
     use super::*;
     use crate::{GroundPoint, Pointer, SelectionModifiers};
-    use arco_chart::{ArcLineType, Chart};
+    use arco_chart::{ArcLineType, Chart, Tap};
+
+    #[test]
+    fn mirror_and_legacy_binding_flip_copy_and_cut_drafts() {
+        let time = ChartTimeMs(100);
+        for mode in [TransferMode::Copy, TransferMode::Cut] {
+            let mut chart = Chart::default();
+            let source = chart.push_event(EventKind::Tap(Tap {
+                timing: time,
+                lane: GroundLane::Number(1),
+            }));
+            let mut editor = Editor::new(chart);
+            editor.set_selection([source]);
+            editor.begin_transfer(mode).unwrap();
+            let read = CommandReadContext {
+                editor: &editor,
+                grid_enabled: false,
+                grid_density: 4.,
+            };
+            let mirror = CommandId::new("edit.mirror");
+            assert_eq!(
+                CommandRegistry::with_builtins().availability(&mirror, &read),
+                Availability::Enabled
+            );
+            for (id, lane) in [(mirror.as_str(), 4), ("edit.transfer_mirror", 1)] {
+                let outcome = run(&mut editor, CommandInvocation::new(id)).unwrap();
+                assert!(outcome.change.is_none());
+                assert!(matches!(
+                    &editor.preview().unwrap().notes[0].event.kind,
+                    EventKind::Tap(note) if note.lane == GroundLane::Number(lane)
+                ));
+            }
+        }
+    }
 
     fn run(
         editor: &mut Editor,

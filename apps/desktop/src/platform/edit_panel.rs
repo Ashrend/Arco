@@ -80,7 +80,13 @@ pub(super) fn parse_property(
             .then(|| parse(text))
             .transpose()?,
         ),
-        Color => Property::Color(parse(text)?),
+        Color => Property::Color(match text.trim().to_ascii_lowercase().as_str() {
+            "蓝" | "藍" | "青" | "blue" => 0,
+            "红" | "紅" | "赤" | "red" => 1,
+            "绿" | "綠" | "緑" | "green" => 2,
+            "灰" | "gray" | "grey" => 3,
+            _ => parse(text)?,
+        }),
         Void => Property::Void(parse(text)?),
         Group => {
             let number: usize = parse(text)?;
@@ -103,4 +109,30 @@ pub(super) fn parse_property(
 
 fn parse<T: std::str::FromStr>(text: &str) -> Result<T, EditError> {
     text.trim().parse().map_err(|_| EditError::InvalidValue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_color_names_preserve_aff_indices() {
+        let chart = ChartView::open(None, false).unwrap();
+        for (index, names) in [
+            ["0", "蓝", "藍", "青", " Blue "],
+            ["1", "红", "紅", "赤", "red"],
+            ["2", "绿", "綠", "緑", "green"],
+            ["3", "灰", "gray", "grey", "GREY"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for name in names {
+                assert_eq!(
+                    parse_property(PropertyField::Color, name, &chart).unwrap(),
+                    Property::Color(index as i32)
+                );
+            }
+        }
+    }
 }

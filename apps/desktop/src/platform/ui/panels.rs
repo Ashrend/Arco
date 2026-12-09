@@ -2,10 +2,11 @@ use arco_chart::TimingGroupId;
 use arco_editor::{Property, PropertyField, PropertyState, ReselectField};
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
-    Action, Align, FluentColumn, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage, Sprite,
-    TextField, TimingPanelTab, tokens,
+    Action, Align, FluentColumn, Font, Frame, Layout, Panel, Rect, SegmentedItem, SettingsPage,
+    Sprite, TextField, TimingPanelTab, tokens,
 };
 use arco_protocol::AgentPermissionMode;
+use arco_script::ScriptToolKind;
 
 use super::ViewportWindow;
 use super::input::timing_text;
@@ -33,7 +34,9 @@ const RESOLUTIONS: [&str; 10] = [
 ];
 pub(super) const FPS_VALUES: [&str; 6] = ["-1", "30", "60", "90", "120", "144"];
 pub(super) const CURVES: [&str; 8] = ["b", "s", "si", "so", "sisi", "siso", "sosi", "soso"];
-pub(super) const COLORS: [&str; 4] = ["0", "1", "2", "3"];
+const ARC_COLORS: [Text; 4] = [Text::Blue, Text::Red, Text::Green, Text::Gray];
+const EXTERNAL_TOOL_SUMMARY: f32 = 40.;
+const EXTERNAL_TOOL_ROW: f32 = 60.;
 pub(super) const SIDES: [&str; 4] = ["light", "conflict", "colorless", "lephon"];
 
 impl ViewportWindow {
@@ -68,6 +71,7 @@ impl ViewportWindow {
                     Panel::Timing => self.draw_timing(frame, layout),
                     Panel::Groups => self.draw_groups(frame, layout),
                     Panel::AgentMcp => self.draw_agent_mcp(frame, layout),
+                    Panel::ExternalTools => self.draw_external_tools(frame, layout),
                     panel => self.draw_dialog(frame, layout, panel),
                 });
             });
@@ -127,6 +131,9 @@ impl ViewportWindow {
                     PropertyState::Uniform(Property::Smoothness(None)) => {
                         Text::Default.get(locale).into()
                     }
+                    PropertyState::Uniform(Property::Color(color)) => ARC_COLORS
+                        .get(color as usize)
+                        .map_or_else(|| color.to_string(), |name| name.get(locale).into()),
                     PropertyState::Uniform(value) => property_value(value, &self.chart),
                 };
                 Some((field, label, reselect.filter(|_| single), value))
@@ -286,15 +293,18 @@ impl ViewportWindow {
                         0,
                         CURVES.iter().position(|choice| *choice == value),
                     ),
-                    Color => draw_choices(
-                        frame,
-                        local_bounds,
-                        anchor,
-                        &COLORS,
-                        |i| Action::PropertyChoice(field, i),
-                        0,
-                        COLORS.iter().position(|choice| *choice == value),
-                    ),
+                    Color => {
+                        let colors = ARC_COLORS.map(|name| name.get(locale));
+                        draw_choices(
+                            frame,
+                            local_bounds,
+                            anchor,
+                            &colors,
+                            |i| Action::PropertyChoice(field, i),
+                            0,
+                            colors.iter().position(|choice| *choice == value),
+                        );
+                    }
                     Void => draw_choices(
                         frame,
                         local_bounds,
@@ -695,9 +705,194 @@ impl ViewportWindow {
         self.draw_field(frame, entry, field, value, enabled);
     }
 
-    fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
+    pub(super) fn can_run_external_tool(&self) -> bool {
+        self.chart.document.is_some()
+            && !self.chart.is_playing()
+            && !self.chart.editor.has_operation()
+    }
+
+    pub(super) fn external_tool_last_row(&self, layout: &Layout) -> usize {
+        let expanded = self
+            .ui
+            .external_tool
+            .as_ref()
+            .map_or(0, |draft| draft.values.len() + 1);
+        (self.scripts.tool_infos().len() + expanded)
+            .saturating_sub(external_tool_capacity(timing_panel(layout, 668.)))
+    }
+
+    fn draw_external_tools(&self, frame: &mut Frame, layout: &Layout) {
         let locale = frame.font_locale;
         let rect = timing_panel(layout, 668.);
+        frame.side_panel(rect, false);
+        let content = frame.panel_header(rect, Text::ExternalTools.get(locale), true);
+        frame.icon(
+            Rect::new(rect.right() - 104., rect.y + 13., 40., 40.),
+            Action::AgentReloadScripts,
+            Sprite::Refresh,
+            false,
+        );
+        let tools = self.scripts.tool_infos().len();
+        let summary_width = content.width * 0.5;
+        frame.strong_text(
+            Rect::new(content.x, content.y, summary_width, EXTERNAL_TOOL_SUMMARY),
+            i18n::lua_tool_count(locale, tools),
+            tokens::FONT_SUBTITLE,
+            frame.colors.text,
+            Align::Left,
+        );
+        frame.text(
+            Rect::new(
+                content.x + summary_width,
+                content.y,
+                summary_width,
+                EXTERNAL_TOOL_SUMMARY,
+            ),
+            i18n::external_tool_selection(locale, self.chart.editor.selection().len()),
+            tokens::FONT_CAPTION,
+            frame.colors.secondary,
+            Align::Right,
+        );
+        let list_y = content.y + EXTERNAL_TOOL_SUMMARY;
+        if tools == 0 {
+            frame.fitted_text(
+                Rect::new(content.x + 8., list_y, content.width - 16., 60.),
+                Text::ExternalToolsEmpty.get(locale),
+                tokens::FONT_CAPTION,
+                frame.colors.secondary,
+                Font::Regular,
+            );
+            frame.button(
+                Rect::new(content.center()[0] - 140., list_y + 66., 280., 40.),
+                Action::SettingsPage(SettingsPage::Editing),
+                Text::OpenEditingSettings.get(locale),
+                tokens::FONT_BUTTON,
+                true,
+                false,
+            );
+            return;
+        }
+
+        let capacity = external_tool_capacity(rect);
+        let start = self.ui.scroll.min(self.external_tool_last_row(layout));
+        let row = |index: usize| {
+            Rect::new(
+                content.x,
+                list_y + (index - start) as f32 * EXTERNAL_TOOL_ROW,
+                content.width,
+                EXTERNAL_TOOL_ROW,
+            )
+        };
+        let draft = self.ui.external_tool.as_ref();
+        let specs =
+            draft.and_then(
+                |draft| match &self.scripts.tool_infos().nth(draft.index)?.kind {
+                    ScriptToolKind::Parameterized(specs) => Some(specs),
+                    _ => None,
+                },
+            );
+        let expanded = draft.map_or(tools..tools, |draft| {
+            draft.index + 1..draft.index + 2 + draft.values.len()
+        });
+        let total = tools + expanded.len();
+        let end = (start + capacity).min(total);
+        let card_start = expanded.start.max(start);
+        let card_end = expanded.end.min(end);
+        if card_start < card_end {
+            let card = row(card_start);
+            frame.card_section(Rect::new(
+                card.x,
+                card.y,
+                card.width,
+                (card_end - card_start) as f32 * EXTERNAL_TOOL_ROW,
+            ));
+        }
+        let enabled = self.can_run_external_tool();
+        for index in start..end {
+            let row = row(index);
+            if expanded.contains(&index)
+                && let Some(draft) = draft
+            {
+                let param = index - expanded.start;
+                if param == draft.values.len() {
+                    frame.button(
+                        Rect::new(row.right() - 152., row.y + 10., 140., 40.),
+                        Action::RunExternalTool(draft.index),
+                        Text::RunExternalTool.get(locale),
+                        tokens::FONT_BUTTON,
+                        enabled,
+                        false,
+                    );
+                } else if let Some(spec) = specs.and_then(|specs| specs.get(param))
+                    && let Ok(field) = u16::try_from(param)
+                {
+                    let entry = labeled_rect(frame, row.inset(10.), &spec.label);
+                    self.draw_left_field(
+                        frame,
+                        entry,
+                        TextField::ExternalToolParam(field),
+                        &draft.values[param],
+                        true,
+                    );
+                }
+                continue;
+            }
+
+            let tool_index = if index >= expanded.end {
+                index - expanded.len()
+            } else {
+                index
+            };
+            let tool = self.scripts.tool_infos().nth(tool_index).unwrap();
+            let parameterized = matches!(tool.kind, ScriptToolKind::Parameterized(_));
+            let selected = draft.is_some_and(|draft| draft.index == tool_index);
+            if parameterized {
+                frame.tool_button(
+                    row.inset(2.),
+                    Action::SelectExternalTool(tool_index),
+                    selected,
+                    true,
+                );
+            } else {
+                frame.button(
+                    Rect::new(row.right() - 152., row.y + 10., 140., 40.),
+                    Action::RunExternalTool(tool_index),
+                    Text::RunExternalTool.get(locale),
+                    tokens::FONT_BUTTON,
+                    enabled,
+                    false,
+                );
+            }
+            let text_width = row.width - if parameterized { 46. } else { 174. };
+            frame.strong_text(
+                Rect::new(row.x + 12., row.y + 5., text_width, 27.),
+                &tool.name,
+                tokens::FONT_BODY,
+                frame.colors.text,
+                Align::Left,
+            );
+            frame.text(
+                Rect::new(row.x + 12., row.y + 31., text_width, 24.),
+                &tool.source_name,
+                tokens::FONT_CAPTION,
+                frame.colors.secondary,
+                Align::Left,
+            );
+            if parameterized {
+                frame.text(
+                    Rect::new(row.right() - 36., row.y, 24., row.height),
+                    if selected { "−" } else { "+" },
+                    tokens::FONT_BUTTON,
+                    frame.colors.secondary,
+                    Align::Center,
+                );
+            }
+        }
+    }
+
+    fn draw_agent_mcp(&self, frame: &mut Frame, layout: &Layout) {
+        let locale = frame.font_locale;
+        let rect = timing_panel(layout, 586.);
         frame.side_panel(rect, false);
         let content = frame.panel_header(rect, Text::AiMcp.get(locale), true);
         frame.subtle_button(
@@ -875,29 +1070,6 @@ impl ViewportWindow {
                 false,
             );
         }
-
-        // 4. Lua script tools quick bar
-        if col.fits(68.) {
-            let script_card = col.next(68.);
-            frame.card_section(script_card);
-            let inner = script_card.inset(12.);
-            let script_count = self.scripts.tools().len();
-            frame.text(
-                Rect::new(inner.x + 6., inner.y, inner.width - 144., inner.height),
-                i18n::lua_tool_count(locale, script_count),
-                tokens::FONT_SUBTITLE,
-                frame.colors.secondary,
-                Align::Left,
-            );
-            frame.button(
-                Rect::new(inner.right() - 126., inner.y, 126., 44.),
-                Action::AgentReloadScripts,
-                Text::ReloadScripts.get(locale),
-                tokens::FONT_BUTTON,
-                true,
-                false,
-            );
-        }
     }
 }
 
@@ -983,6 +1155,11 @@ fn timing_panel(layout: &Layout, height: f32) -> Rect {
         Layout::TIMING,
         height.min(max_h),
     )
+}
+
+fn external_tool_capacity(panel: Rect) -> usize {
+    let reserved = tokens::HEADER_HEIGHT + 14. + tokens::PANEL_PAD + EXTERNAL_TOOL_SUMMARY;
+    ((panel.height - reserved) / EXTERNAL_TOOL_ROW) as usize
 }
 
 fn timing_list(layout: &Layout, tab: TimingPanelTab) -> Rect {

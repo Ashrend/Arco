@@ -224,6 +224,8 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     let initial = app.radial_menu.profile().clone();
     show_settings(app);
     press(app, R::Entry(2));
+    press(app, R::Item(2));
+    press(app, R::Remove);
     add_command(app, "edit.mirror");
     app.draw().unwrap();
     let draft = app.ui.radial.as_ref().unwrap();
@@ -233,9 +235,25 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
     assert_eq!(draft.item().map(super::entry_label), Some("镜像"));
     assert_eq!(*app.radial_menu.profile(), initial);
     assert_eq!(preview[2].item.label, "镜像");
-    assert!(
-        matches!(&preview[2].availability, arco_editor::Availability::Disabled(reason) if reason.contains("先完成当前操作"))
-    );
+    assert_eq!(preview[2].availability, arco_editor::Availability::Enabled);
+    let invocation = preview[2].item.command.as_ref().unwrap();
+    let editor = &mut app.ui.radial.as_mut().unwrap().preview[2];
+    app.commands
+        .execute(
+            invocation,
+            &mut arco_editor::CommandExecContext {
+                editor,
+                timeline: None,
+                grid_enabled: app.chart.show_grid,
+                grid_density: app.chart.grid_density,
+                current_time: ChartTimeMs(0),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        &editor.preview().unwrap().notes[0].event.kind,
+        EventKind::Tap(tap) if tap.lane == GroundLane::Number(4)
+    ));
     let before = aim(app, Action::Radial(R::Preview(2))).center();
 
     for slot in 0..8 {
@@ -284,7 +302,7 @@ fn check_edit_preview(app: &mut ViewportWindow, root: &Path) {
             .iter()
             .map(|item| item.item.label.as_str())
             .collect::<Vec<_>>(),
-        ["取消操作", "网格线"]
+        ["取消操作", "网格线", "镜像"]
     );
     press(app, R::PreviewActual(false));
     let draft = app.ui.radial.as_ref().unwrap();

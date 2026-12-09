@@ -510,7 +510,11 @@ impl ViewportWindow {
             && self.ui.panel.is_none_or(|p| {
                 matches!(
                     p,
-                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                    Panel::Properties
+                        | Panel::Timing
+                        | Panel::Groups
+                        | Panel::AgentMcp
+                        | Panel::ExternalTools
                 )
             });
         let mut preview = None;

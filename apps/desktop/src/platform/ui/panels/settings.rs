@@ -326,23 +326,6 @@ impl ViewportWindow {
                     TextField::McpPort,
                     self.preferences.mcp_port.to_string(),
                 );
-                let script_count = self.scripts.tools().len();
-                let scripts_sub = i18n::loaded_externaltools_lua_scripts(locale, script_count);
-                let scripts_card = frame.setting_card_reserved(
-                    body,
-                    4,
-                    Text::LuaTools.get(locale),
-                    &scripts_sub,
-                    264.,
-                );
-                frame.button(
-                    value_rect(scripts_card),
-                    Action::AgentReloadScripts,
-                    Text::ReloadScripts.get(locale),
-                    tokens::FONT_BUTTON,
-                    true,
-                    false,
-                );
             }
             SettingsPage::About => {
                 let fonts = setting_card(
@@ -599,12 +582,12 @@ impl ViewportWindow {
     fn editing_settings(&self, frame: &mut Frame, body: Rect) {
         let locale = frame.font_locale;
         let prefs = &self.preferences;
-        let card = setting_card(
-            frame,
-            body,
-            0,
+        let card = editing_card(body, 0);
+        frame.setting_card_in(
+            card,
             Text::ArcNodeEditing.get(locale),
             Text::ArcNodeEditingDescription.get(locale),
+            118.,
         );
         toggle(
             frame,
@@ -612,9 +595,9 @@ impl ViewportWindow {
             Action::ToggleArcNodeEditing,
             prefs.arc_node_editing,
         );
-        let card = frame.setting_card_reserved(
-            body,
-            1,
+        let card = editing_card(body, 1);
+        frame.setting_card_in(
+            card,
             Text::ArcNodeTolerance.get(locale),
             Text::ArcNodeToleranceDescription.get(locale),
             434.,
@@ -652,44 +635,53 @@ impl ViewportWindow {
         .into_iter()
         .enumerate()
         {
-            let card = frame.setting_card_reserved(
-                body,
-                i + 2,
-                title.get(locale),
-                description.get(locale),
-                420.,
-            );
+            let card = editing_card(body, i + 2);
+            frame.setting_card_in(card, title.get(locale), description.get(locale), 420.);
             self.draw_left_field(
                 frame,
-                Rect::new(card.right() - 422., card.y + 26., 398., 48.),
+                Rect::new(card.right() - 422., card.center()[1] - 24., 398., 48.),
                 field,
                 value,
                 true,
             );
         }
-        self.number_setting(
-            frame,
-            body,
-            4,
-            (
-                Text::UndoHistory.get(locale),
-                Text::NumberOfEditsToKeep.get(locale),
-            ),
-            TextField::UndoLimit,
-            prefs.undo_buffer_size.to_string(),
+        let card = editing_card(body, 4);
+        frame.setting_card_in(
+            card,
+            Text::UndoHistory.get(locale),
+            Text::NumberOfEditsToKeep.get(locale),
+            252.,
         );
-        let card = setting_card(
+        self.draw_left_field(
             frame,
-            body,
-            5,
+            value_rect(card),
+            TextField::UndoLimit,
+            &prefs.undo_buffer_size.to_string(),
+            true,
+        );
+        let card = editing_card(body, 5);
+        frame.setting_card_in(
+            card,
             Text::ArcadeCompatibilityMode.get(locale),
             Text::CompatibilityDescription.get(locale),
+            118.,
         );
         toggle(
             frame,
             card,
             Action::ToggleArcadeCompat,
             prefs.arcade_compat_mode,
+        );
+        let card = editing_card(body, 6);
+        let count = i18n::loaded_externaltools_lua_scripts(locale, self.scripts.tool_infos().len());
+        frame.setting_card_in(card, Text::ExternalTools.get(locale), &count, 264.);
+        frame.button(
+            value_rect(card),
+            Action::AgentReloadScripts,
+            Text::ReloadScripts.get(locale),
+            tokens::FONT_BUTTON,
+            true,
+            false,
         );
     }
 
@@ -885,6 +877,18 @@ fn audio_card(body: Rect, index: usize) -> Rect {
         height,
     )
 }
+
+fn editing_card(body: Rect, index: usize) -> Rect {
+    let gap = 10.;
+    let height = ((body.height - gap * 6.) / 7.).min(tokens::SETTING_CARD_HEIGHT);
+    Rect::new(
+        body.x,
+        body.y + index as f32 * (height + gap),
+        body.width,
+        height,
+    )
+}
+
 fn setting_card(
     frame: &mut Frame,
     body: Rect,
@@ -904,4 +908,19 @@ fn value_rect(card: Rect) -> Rect {
 }
 fn toggle(frame: &mut Frame, card: Rect, action: Action, on: bool) {
     frame.setting_toggle(card, action, on);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_settings_fit_all_seven_cards_with_equal_gaps() {
+        let body = Rect::new(0., 80., 960., 746.);
+        let cards = std::array::from_fn::<_, 7, _>(|index| editing_card(body, index));
+        assert!(cards[6].bottom() <= body.bottom());
+        assert!(cards.windows(2).all(|pair| {
+            pair[0].height == pair[1].height && (pair[1].y - pair[0].bottom() - 10.).abs() < 0.001
+        }));
+    }
 }

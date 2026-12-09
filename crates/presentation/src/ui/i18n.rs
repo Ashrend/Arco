@@ -307,8 +307,11 @@ catalog! {
     ListenOnTheLocalMcpPortWhen => "打开桌面编辑器时自动监听本地 MCP 端口", "打開桌面編輯器時自動監聽本地 MCP 連接埠", "エディター起動時にローカルポートで待ち受けます", "Listen on the local MCP port when Arco opens";
     McpPort => "MCP 监听端口", "MCP 監聽連接埠", "MCP ポート", "MCP port";
     LocalPortOn127001 => "本机 127.0.0.1 端口号（1024–65535）", "本機 127.0.0.1 連接埠號（1024–65535）", "127.0.0.1 のポート番号（1024～65535）", "Local port on 127.0.0.1 (1024–65535)";
-    LuaTools => "Lua 脚本工具", "Lua 腳本工具", "Lua ツール", "Lua tools";
-    ReloadScripts => "重载脚本", "重新載入腳本", "再読み込み", "Reload scripts";
+    ExternalTools => "外置工具", "外置工具", "外部ツール", "External tools";
+    ReloadScripts => "重载外置工具", "重新載入外置工具", "外部ツールを再読み込み", "Reload tools";
+    ExternalToolsEmpty => "将 .lua 文件放入 ExternalTools 目录，再点上方刷新或在编辑设置中重载。", "將 .lua 檔案放入 ExternalTools 目錄，再點上方重新整理或在編輯設定中重新載入。", "ExternalTools に .lua ファイルを入れ、上の更新ボタンか編集設定から再読み込みしてください。", "Place .lua files in ExternalTools, then refresh here or reload tools in Editing settings.";
+    OpenEditingSettings => "打开编辑设置", "開啟編輯設定", "編集設定を開く", "Open editing settings";
+    RunExternalTool => "运行", "執行", "実行", "Run";
     InterfaceFonts => "界面字体", "界面字體", "表示フォント", "Interface fonts";
     FontLicenses => "字体许可", "字體許可", "フォントライセンス", "Font licenses";
     VersionPrefix => "版本 ", "版本 ", "バージョン ", "Version ";
@@ -579,7 +582,7 @@ catalog! {
     Back => "返回", "返回", "戻る", "Back";
     NoMatches => "没有匹配的项目", "沒有匹配的項目", "該当なし", "No matches";
     SearchCommandsPagesOrSlots => "搜索命令、页面或扩展槽……", "搜索命令、頁面或擴展槽……", "コマンド・ページ・拡張枠を検索…", "Search commands, pages or slots…";
-    Scripts => "脚本 ·", "腳本 ·", "スクリプト ·", "Scripts ·";
+    Scripts => "外置工具 ·", "外置工具 ·", "外部ツール ·", "External tools ·";
     CreationToolsRadial => "创建工具 ·", "創建工具 ·", "作成ツール ·", "Creation tools ·";
     Always => "始终", "始終", "常時", "Always";
     GridEnabled => "网格开启", "網格開啟", "グリッド有効", "Grid enabled";
@@ -646,6 +649,8 @@ catalog! {
     Default => "默认", "預設", "既定", "Default";
     Blue => "蓝", "藍", "青", "Blue";
     Red => "红", "紅", "赤", "Red";
+    Green => "绿", "綠", "緑", "Green";
+    Gray => "灰", "灰", "灰", "Gray";
     Nstandalone => "\n单独创建", "\n單獨創建", "\n単独作成", "\nStandalone";
     NonArc => "\n加在 Arc 上", "\n加在 Arc 上", "\nArc 上に作成", "\nOn Arc";
     WelcomeToArco => "欢迎使用 Arco", "歡迎使用 Arco", "Arco へようこそ", "Welcome to Arco";
@@ -683,7 +688,7 @@ catalog! {
     SaveYourEditsOrAppendToThe => "请先保存当前编辑，或在命令末尾加 !", "請先儲存目前編輯，或在命令末尾加 !", "編集を保存するか、コマンドの末尾に ! を付けてください", "Save your edits, or append ! to the command";
     SkinReloaded => "皮肤已重载", "皮膚已重新載入", "スキンを再読み込みしました", "Skin reloaded";
     UsageLuaToolIdOrNameParam => "用法: lua <工具ID或名称> [参数=值 ...]", "用法: lua <工具ID或名稱> [參數=值 ...]", "使い方：lua <ツール ID または名前> [パラメーター=値 ...]", "Usage: lua <tool ID or name> [param=value ...]";
-    LuaToolNotFound => "未找到指定的 Lua 脚本工具", "未找到指定的 Lua 腳本工具", "Lua ツールが見つかりません", "Lua tool not found";
+    LuaToolNotFound => "未找到指定的外置工具", "未找到指定的外置工具", "外部ツールが見つかりません", "External tool not found";
     McpPortMustBe102465535 => "MCP 端口范围应为 1024–65535", "MCP 連接埠范圍應為 1024–65535", "MCP ポートは 1024～65535 にしてください", "MCP port must be 1024–65535";
     StoppedEnterMcpStartToStart => "未运行（输入 mcp-start 启动）", "未運行（輸入 mcp-start 啟動）", "停止中（mcp-start で起動）", "Stopped (enter mcp-start to start)";
     NoPendingProposal => "当前没有待审提案", "目前沒有待審提案", "未確認の提案はありません", "No pending proposal";
@@ -737,12 +742,10 @@ pub fn loaded_externaltools_lua_scripts(
     script_count: impl std::fmt::Display,
 ) -> String {
     match locale {
-        FontLocale::ZhCn => format!("已加载 {script_count} 个 ExternalTools Lua 脚本"),
-        FontLocale::ZhHk => format!("已載入 {script_count} 個 ExternalTools Lua 腳本"),
-        FontLocale::JaJp => {
-            format!("読み込み済みの ExternalTools Lua スクリプト：{script_count} 件")
-        }
-        FontLocale::EnUs => format!("Loaded ExternalTools Lua scripts: {script_count}"),
+        FontLocale::ZhCn => format!("已加载 {script_count} 个外置工具"),
+        FontLocale::ZhHk => format!("已載入 {script_count} 個外置工具"),
+        FontLocale::JaJp => format!("読み込み済みの外部ツール：{script_count} 件"),
+        FontLocale::EnUs => format!("Loaded external tools: {script_count}"),
     }
 }
 pub fn output_hz(
@@ -795,10 +798,22 @@ pub fn steps(
 }
 pub fn lua_tool_count(locale: FontLocale, script_count: impl std::fmt::Display) -> String {
     match locale {
-        FontLocale::ZhCn => format!("Lua 脚本工具 · {script_count} 个"),
-        FontLocale::ZhHk => format!("Lua 腳本工具 · {script_count} 個"),
-        FontLocale::JaJp => format!("Lua ツール：{script_count} 件"),
-        FontLocale::EnUs => format!("Lua tools: {script_count}"),
+        FontLocale::ZhCn => format!("外置工具 · {script_count} 个"),
+        FontLocale::ZhHk => format!("外置工具 · {script_count} 個"),
+        FontLocale::JaJp => format!("外部ツール：{script_count} 件"),
+        FontLocale::EnUs => format!("External tools: {script_count}"),
+    }
+}
+
+pub fn external_tool_selection(locale: FontLocale, count: usize) -> String {
+    if count == 0 {
+        return Text::NoSelection.get(locale).into();
+    }
+    match locale {
+        FontLocale::ZhCn => format!("已选 {count} 个物件"),
+        FontLocale::ZhHk => format!("已選取 {count} 個物件"),
+        FontLocale::JaJp => format!("{count} 個のノーツを選択中"),
+        FontLocale::EnUs => format!("{count} selected"),
     }
 }
 pub fn check_complete_errors(locale: FontLocale, count: impl std::fmt::Display) -> String {
@@ -1226,10 +1241,10 @@ pub fn check_complete_issues(
 }
 pub fn reloaded_lua_tools(locale: FontLocale, count: impl std::fmt::Display) -> String {
     match locale {
-        FontLocale::ZhCn => format!("已重载 {count} 个 Lua 脚本工具"),
-        FontLocale::ZhHk => format!("已重新載入 {count} 個 Lua 腳本工具"),
-        FontLocale::JaJp => format!("Lua ツールを {count} 件再読み込みしました"),
-        FontLocale::EnUs => format!("Reloaded Lua tools: {count}"),
+        FontLocale::ZhCn => format!("已重载 {count} 个外置工具"),
+        FontLocale::ZhHk => format!("已重新載入 {count} 個外置工具"),
+        FontLocale::JaJp => format!("外部ツールを {count} 件再読み込みしました"),
+        FontLocale::EnUs => format!("Reloaded external tools: {count}"),
     }
 }
 pub fn script_executed(locale: FontLocale, arg0: impl std::fmt::Display) -> String {

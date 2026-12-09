@@ -343,6 +343,7 @@ impl RadialMenuModel {
     pub const PAGE_ARCTAP: &'static str = "arctap";
 
     pub const SLOT_ROOT_SCRIPTS: &'static str = "marking.root.scripts";
+    pub const ROOT_SCRIPTS_LABEL: &'static str = "外置工具 ·";
     pub const SLOT_ROOT_AGENT: &'static str = "marking.root.agent";
     pub const SLOT_CREATION_TOOLS: &'static str = "marking.creation.tools";
 
@@ -366,8 +367,8 @@ impl RadialMenuModel {
                 ),
                 MenuNode::command(
                     "镜像",
-                    CommandInvocation::new("edit.transfer_mirror"),
-                    MenuCondition::CommandAvailable(CommandId::new("edit.transfer_mirror")),
+                    CommandInvocation::new("edit.mirror"),
+                    MenuCondition::CommandAvailable(CommandId::new("edit.mirror")),
                 ),
             ],
         );
@@ -422,7 +423,7 @@ impl RadialMenuModel {
                 ),
                 MenuNode::ExtensionSlot {
                     slot_id: Self::SLOT_ROOT_SCRIPTS.into(),
-                    submenu_label: Some("脚本 ·".into()),
+                    submenu_label: Some(Self::ROOT_SCRIPTS_LABEL.into()),
                 },
                 MenuNode::ExtensionSlot {
                     slot_id: Self::SLOT_ROOT_AGENT.into(),

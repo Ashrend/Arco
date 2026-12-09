@@ -501,7 +501,11 @@ impl ViewportWindow {
             && self.ui.panel.is_none_or(|panel| {
                 matches!(
                     panel,
-                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                    Panel::Properties
+                        | Panel::Timing
+                        | Panel::Groups
+                        | Panel::AgentMcp
+                        | Panel::ExternalTools
                 )
             })
     }
@@ -568,7 +572,13 @@ impl ViewportWindow {
             || self.ui.dropdown.is_some()
             || matches!(
                 self.ui.panel,
-                Some(Panel::Skin | Panel::Hotkeys | Panel::Timing | Panel::Groups)
+                Some(
+                    Panel::Skin
+                        | Panel::Hotkeys
+                        | Panel::Timing
+                        | Panel::Groups
+                        | Panel::ExternalTools
+                )
             )
     }
 
@@ -583,9 +593,15 @@ impl ViewportWindow {
                 |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
             );
         }
-        if self.ui.panel == Some(Panel::Timing) && self.ui.dropdown.is_none() {
+        if matches!(self.ui.panel, Some(Panel::Timing | Panel::ExternalTools))
+            && self.ui.dropdown.is_none()
+        {
             if let Some(layout) = self.ui_layout(Instant::now()) {
-                let last = self.timing_last_row(&layout);
+                let last = if self.ui.panel == Some(Panel::Timing) {
+                    self.timing_last_row(&layout)
+                } else {
+                    self.external_tool_last_row(&layout)
+                };
                 self.ui.scroll = self
                     .ui
                     .scroll
@@ -728,7 +744,11 @@ impl ViewportWindow {
             || self.ui.panel.is_some_and(|panel| {
                 !matches!(
                     panel,
-                    Panel::Properties | Panel::Timing | Panel::Groups | Panel::AgentMcp
+                    Panel::Properties
+                        | Panel::Timing
+                        | Panel::Groups
+                        | Panel::AgentMcp
+                        | Panel::ExternalTools
                 )
             })
     }
@@ -871,6 +891,13 @@ impl ViewportWindow {
             TextField::GridY => preferences.grid_y.clone(),
             TextField::SkinSearch => self.ui.skin_search.clone(),
             TextField::Radial(field) => self.radial_field(field),
+            TextField::ExternalToolParam(index) => self
+                .ui
+                .external_tool
+                .as_ref()
+                .and_then(|draft| draft.values.get(usize::from(index)))
+                .cloned()
+                .unwrap_or_default(),
             TextField::MusicVolume => volume_text(preferences.music_volume),
             TextField::EffectVolume => volume_text(preferences.effect_volume),
             TextField::AudioDeviceBuffer => preferences.audio_output.device_frames.to_string(),
@@ -916,7 +943,11 @@ impl ViewportWindow {
 
     fn apply_field(&mut self, field: TextField, input: &str) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        let input = input.trim();
+        let input = if matches!(field, TextField::ExternalToolParam(_)) {
+            input
+        } else {
+            input.trim()
+        };
         match field {
             TextField::Songlist(field) => {
                 if let Some(draft) = &mut self.ui.songlist {
@@ -926,6 +957,16 @@ impl ViewportWindow {
             TextField::Command => return self.run_ui_command(input),
             TextField::SkinSearch => return Ok(()),
             TextField::Radial(field) => return self.edit_radial_field(field, input),
+            TextField::ExternalToolParam(index) => {
+                if let Some(value) = self
+                    .ui
+                    .external_tool
+                    .as_mut()
+                    .and_then(|draft| draft.values.get_mut(usize::from(index)))
+                {
+                    *value = input.to_owned();
+                }
+            }
             TextField::Time => self.seek_displayed_time(i64::from(parse::<i32>(input)?)),
             TextField::Velocity => {
                 let velocity: f32 = parse(input)?;

@@ -1,6 +1,7 @@
 """Redraw Arco's desktop assets. Run with Python and Pillow from any directory."""
 from pathlib import Path
 from math import cos, sin, pi
+import sys
 from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parent
@@ -72,6 +73,11 @@ def tool(name):
                (21, 17.6), (21.2, 18.6), (20.7, 19.5), (19.7, 20),
                (4.3, 20), (3.3, 19.5), (2.8, 18.6), (3, 17.6), (10.7, 4.5))
         stroke((12, 9), (12, 13.3));stroke((12, 16.5), (12, 16.6))
+    elif name=='ExternalTools':
+        box(3,8,18,12,2)
+        stroke((8,8),(8,5),(16,5),(16,8))
+        stroke((3,13),(21,13))
+        box(10,12,4,3,.8)
     elif name=='Agent':
         # Clean dual-sparkle AI / MCP glyph using smooth quadratic Bezier four-point stars.
         def sparkle(cx, cy, r, pull=0.18):
@@ -95,7 +101,7 @@ def tool(name):
 
 
 NAMES = ('Save Undo Redo Watch Folder Camera Settings Timeline Skin Grid Volume Hotkeys '
-         'Check Power Refresh Swap Songlist Agent Spectrum ToastSuccess ToastError ToastWarning ToastInfo').split()
+         'Check Power Refresh Swap Songlist Agent Spectrum ToastSuccess ToastError ToastWarning ToastInfo ExternalTools').split()
 sheet=Image.new('RGBA',(96*len(NAMES),96))
 for i,name in enumerate(NAMES):sheet.paste(tool(name),(96*i,0))
 sheet.save(OUT/'commands.png')
@@ -120,8 +126,9 @@ def application_icon():
     return image
 
 
-icon = application_icon()
-icon.resize((256, 256), Image.Resampling.LANCZOS).save(OUT / 'arco.png')
-ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-icon.save(OUT / 'arco.ico', sizes=[(size, size) for size in ico_sizes])
-icon.save(OUT / 'arco.icns')
+if '--commands-only' not in sys.argv:
+    icon = application_icon()
+    icon.resize((256, 256), Image.Resampling.LANCZOS).save(OUT / 'arco.png')
+    ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+    icon.save(OUT / 'arco.ico', sizes=[(size, size) for size in ico_sizes])
+    icon.save(OUT / 'arco.icns')

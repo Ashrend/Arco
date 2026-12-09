@@ -94,6 +94,7 @@ pub enum Sprite {
     ToastError,
     ToastWarning,
     ToastInfo,
+    ExternalTools,
     Control,
     Knob,
     Card,
@@ -324,6 +325,7 @@ pub enum Panel {
     DeleteGroup,
     Recovery,
     AgentMcp,
+    ExternalTools,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -391,6 +393,7 @@ pub enum TextField {
     AudioInputBuffer,
     Radial(RadialField),
     Songlist(SonglistField),
+    ExternalToolParam(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -604,6 +607,8 @@ pub enum Action {
     AgentAcceptProposal,
     AgentRejectProposal,
     AgentReloadScripts,
+    SelectExternalTool(usize),
+    RunExternalTool(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

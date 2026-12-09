@@ -5,7 +5,7 @@ use std::{
 };
 
 use arco_chart::{ArcLineType, EventKind};
-use arco_editor::{Editor, Tool};
+use arco_editor::{CommandArgs, Editor, ParamSpec, ParamType, Tool};
 use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
@@ -59,6 +59,7 @@ pub(super) struct UiState {
     scroll_repeat: Option<hotkeys::ScrollRepeat>,
     dropdown: Option<Action>,
     scroll: usize,
+    external_tool: Option<ExternalToolDraft>,
     timing_tab: TimingPanelTab,
     scene_control_kind: u8,
     skin_choices: Vec<String>,
@@ -83,6 +84,62 @@ pub(super) struct UiState {
     last_nonzero_combo: u64,
     combo_pulsed: Option<Instant>,
     score_roll: ScoreRoll,
+}
+
+struct ExternalToolDraft {
+    index: usize,
+    values: Vec<String>,
+}
+
+impl ExternalToolDraft {
+    fn new(index: usize, specs: &[ParamSpec]) -> Self {
+        Self {
+            index,
+            values: specs
+                .iter()
+                .map(|spec| {
+                    spec.default
+                        .as_ref()
+                        .map_or_else(String::new, radial::show_value)
+                })
+                .collect(),
+        }
+    }
+
+    fn args(
+        &self,
+        locale: arco_presentation::ui::FontLocale,
+        specs: &[ParamSpec],
+    ) -> crate::project::ProjectResult<CommandArgs> {
+        let mut args = CommandArgs::new();
+        for (spec, value) in specs.iter().zip(&self.values) {
+            if let Some(default) = &spec.default
+                && radial::show_value(default) == *value
+            {
+                args.insert(spec.name.clone(), default.clone());
+                continue;
+            }
+            let value = if spec.param_type == ParamType::String {
+                value.as_str()
+            } else {
+                value.trim()
+            };
+            if value.is_empty()
+                && (spec.param_type != ParamType::String
+                    || (!spec.required && spec.default.is_none()))
+            {
+                if spec.required && spec.default.is_none() {
+                    return Err(super::project_commands::invalid(&i18n::missing_parameter(
+                        locale,
+                        &spec.label,
+                    )));
+                }
+                continue;
+            }
+            args.insert(spec.name.clone(), radial::read_value(locale, spec, value)?);
+        }
+        Ok(args)
+    }
 }
 
 /// Smoothly interpolate upward score changes over 0.5 s
@@ -434,6 +491,7 @@ impl ViewportWindow {
             auto: self.preferences.auto,
             sort_by_type: self.preferences.chart_sort_mode != 0,
             mcp_active: self.mcp_bridge.is_some(),
+            external_tools_open: self.ui.panel == Some(Panel::ExternalTools),
             has_proposal: self.chart.editor.staging().is_some(),
             focused: focused
                 .as_ref()
@@ -834,6 +892,7 @@ impl ViewportWindow {
         self.ui.focus = None;
         self.ui.dropdown = None;
         self.ui.scroll = 0;
+        self.ui.external_tool = None;
         self.ui.rebind = None;
         self.ui.fault_count = None;
         self.ui.songlist = None;
@@ -841,6 +900,16 @@ impl ViewportWindow {
         self.ui.skin_search.clear();
         self.ui.skin_page = 0;
         self.window.set_ime_allowed(false);
+    }
+
+    pub(super) fn reset_external_tool_draft(&mut self) {
+        if self.ui.panel == Some(Panel::ExternalTools) {
+            self.ui.external_tool = None;
+            self.ui.scroll = 0;
+            self.ui.focus = None;
+            self.ui.keyboard_focus = None;
+            self.window.set_ime_allowed(false);
+        }
     }
 
     fn file_dialog(&self, title: &str) -> rfd::FileDialog {
@@ -946,9 +1015,79 @@ pub(super) fn cursor_information(
 }
 
 #[cfg(test)]
-mod transition_tests {
-    use super::Transition;
+mod tests {
+    use super::{ExternalToolDraft, ParamSpec, ParamType, Transition};
+    use arco_chart::ChartTimeMs;
+    use arco_editor::ParamValue;
+    use arco_presentation::ui::FontLocale;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn external_tool_parameter_draft_parses_defaults_and_edited_values() {
+        let cases = [
+            (ParamType::Int, ParamValue::Int(7)),
+            (ParamType::Float, ParamValue::Float(1.25)),
+            (ParamType::String, ParamValue::String(" note ".into())),
+            (ParamType::Bool, ParamValue::Bool(true)),
+            (ParamType::Timing, ParamValue::Timing(ChartTimeMs(-20))),
+            (ParamType::Position, ParamValue::Position([0.5, 1.])),
+            (
+                ParamType::List,
+                ParamValue::List(vec![ParamValue::String("a,b".into())]),
+            ),
+        ];
+        let specs: Vec<_> = cases
+            .into_iter()
+            .enumerate()
+            .map(|(index, (param_type, default))| ParamSpec {
+                name: index.to_string(),
+                label: index.to_string(),
+                param_type,
+                required: true,
+                default: Some(default),
+            })
+            .collect();
+        let mut draft = ExternalToolDraft::new(0, &specs);
+        let locale = FontLocale::EnUs;
+        assert_eq!(
+            draft.values,
+            [
+                "7",
+                "1.25",
+                " note ",
+                "true",
+                "-20",
+                "[0.5, 1]",
+                "[\"a,b\"]"
+            ]
+        );
+        draft.values = [
+            " 42 ",
+            "2.5",
+            " text ",
+            "false",
+            "100",
+            "[1, 0.5]",
+            "[7, true]",
+        ]
+        .map(String::from)
+        .into();
+        let args = draft.args(locale, &specs).unwrap();
+        assert_eq!(
+            args.into_values().collect::<Vec<_>>(),
+            [
+                ParamValue::Int(42),
+                ParamValue::Float(2.5),
+                ParamValue::String(" text ".into()),
+                ParamValue::Bool(false),
+                ParamValue::Timing(ChartTimeMs(100)),
+                ParamValue::Position([1., 0.5]),
+                ParamValue::List(vec![ParamValue::Int(7), ParamValue::Bool(true)]),
+            ]
+        );
+        draft.values[0] = "invalid".into();
+        assert!(draft.args(locale, &specs).is_err());
+    }
 
     #[test]
     fn transition_blends_smoothly_and_reverses_mid_flight_without_jumping() {

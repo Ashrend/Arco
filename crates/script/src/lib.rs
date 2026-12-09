@@ -142,7 +142,11 @@ impl ScriptHost {
     }
 
     pub fn tools(&self) -> Vec<ScriptToolInfo> {
-        self.tools.iter().map(|t| t.info.clone()).collect()
+        self.tool_infos().cloned().collect()
+    }
+
+    pub fn tool_infos(&self) -> impl ExactSizeIterator<Item = &ScriptToolInfo> {
+        self.tools.iter().map(|t| &t.info)
     }
 
     pub fn tool_info(&self, id: &CommandId) -> Option<&ScriptToolInfo> {

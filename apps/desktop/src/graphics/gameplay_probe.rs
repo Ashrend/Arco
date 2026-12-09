@@ -374,6 +374,7 @@ fn editor_chrome_meets_playfield_pixels() {
         auto: true,
         sort_by_type: false,
         mcp_active: false,
+        external_tools_open: false,
         has_proposal: false,
         focused: None,
     };
@@ -568,6 +569,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             auto: true,
             sort_by_type: false,
             mcp_active: false,
+            external_tools_open: false,
             has_proposal: false,
             focused: None,
         };
@@ -800,6 +802,7 @@ fn preview_hud_official_alignment_default_and_external_skin() {
             auto: true,
             sort_by_type: false,
             mcp_active: false,
+            external_tools_open: false,
             has_proposal: false,
             focused: None,
         };
@@ -1498,6 +1501,7 @@ fn measure_chart_frames(
         auto: true,
         sort_by_type: false,
         mcp_active: false,
+        external_tools_open: false,
         has_proposal: false,
         focused: None,
     };

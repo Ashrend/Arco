@@ -38,6 +38,7 @@ pub struct EditorHud<'a> {
     pub spectrum: bool,
     pub sort_by_type: bool,
     pub mcp_active: bool,
+    pub external_tools_open: bool,
     pub has_proposal: bool,
     pub focused: Option<(TextField, &'a str, EditMark)>,
 }
@@ -592,7 +593,7 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
             frame.colors.stroke,
         );
         let top = width * (230. / 1920.) + 14.;
-        let scale = (rail / 100.).min((bottom - top) / 426.).max(0.01);
+        let scale = (rail / 100.).min((bottom - top) / 508.).max(0.01);
         let icon_size = 68. * scale;
         let icon_x = right + (rail - icon_size) * 0.5;
         let pitch = 82. * scale;
@@ -609,6 +610,12 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 Action::Show(Panel::AgentMcp),
                 Sprite::Agent,
                 state.mcp_active || state.has_proposal,
+                !state.full_window,
+            ),
+            (
+                Action::Show(Panel::ExternalTools),
+                Sprite::ExternalTools,
+                state.external_tools_open,
                 !state.full_window,
             ),
             (
@@ -957,7 +964,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_five_right_rail_buttons_fit_at_800_by_450() {
+    fn all_six_right_rail_buttons_fit_at_800_by_450() {
         let layout = Layout::new([800, 450], 0.0).unwrap();
         let hud = EditorHud {
             chart_loaded: true,
@@ -991,6 +998,7 @@ mod tests {
             spectrum: true,
             sort_by_type: false,
             mcp_active: false,
+            external_tools_open: true,
             has_proposal: false,
             focused: None,
         };
@@ -1001,6 +1009,7 @@ mod tests {
             Action::Show(Panel::Faults),
             Action::Show(Panel::Songlist),
             Action::Show(Panel::AgentMcp),
+            Action::Show(Panel::ExternalTools),
             Action::ToggleSpectrum,
         ];
         let rects = buttons.map(|action| {
@@ -1033,5 +1042,10 @@ mod tests {
             },
         );
         assert!(frame.control_rect(Action::ToggleSpectrum).is_none());
+        assert!(
+            frame
+                .control_rect(Action::Show(Panel::ExternalTools))
+                .is_none()
+        );
     }
 }
