@@ -7,8 +7,8 @@ mod widgets;
 pub use theme::{FontLocale, Palette};
 
 pub use editor::{
-    CUTOFF_SLOPE, CUTOFF_SPRITES, DIFFICULTY_OUTLINES, EditorHud, editor_hud, editor_toasts,
-    song_difficulty_cutoff, song_info_left, welcome_card,
+    BottomBarBadge, BottomBarLayout, CUTOFF_SLOPE, EditorHud, bottom_bar_layout, editor_hud,
+    editor_toasts, song_cover_rect, song_difficulty_cutoff, song_info_left, welcome_card,
 };
 pub use fluent::{FluentColumn, SegmentedItem, dialog_rect, drawer_rect, split_horizontal, tokens};
 pub use layout::{Layout, Rect, Sector};

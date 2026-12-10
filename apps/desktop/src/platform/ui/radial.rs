@@ -876,14 +876,23 @@ impl ViewportWindow {
 
     pub(super) fn apply_radial_action(&mut self, action: RadialAction) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
+        if matches!(
+            action,
+            RadialAction::ParamChoice(..)
+                | RadialAction::Import
+                | RadialAction::Export
+                | RadialAction::Condition(_)
+                | RadialAction::Reset
+        ) {
+            self.set_ui_dropdown(None);
+        }
         let Some(draft) = &self.ui.radial else {
             return Ok(());
         };
         match action {
             RadialAction::More | RadialAction::ConditionOptions | RadialAction::ParamOptions(_) => {
                 let control = Action::Radial(action);
-                self.ui.dropdown = (self.ui.dropdown != Some(control)).then_some(control);
-                self.ui.dropdown_opened = self.ui.dropdown.map(|_| Instant::now());
+                self.set_ui_dropdown((self.ui.dropdown != Some(control)).then_some(control));
                 self.ui
                     .reset_scroll(arco_presentation::ui::ScrollKind::Options);
                 return Ok(());
@@ -895,7 +904,6 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::ParamChoice(index, choice) => {
-                self.ui.dropdown = None;
                 let descriptor = draft.item().and_then(|item| self.radial_descriptor(item));
                 if let Some(command) = descriptor {
                     self.ui
@@ -914,7 +922,6 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::Import => {
-                self.ui.dropdown = None;
                 if let Some(path) = self
                     .file_dialog(Text::ImportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
@@ -925,7 +932,6 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::Export => {
-                self.ui.dropdown = None;
                 if let Some(path) = self
                     .file_dialog(Text::ExportRadialMenu.get(locale))
                     .add_filter("JSON", &["json"])
@@ -1162,10 +1168,8 @@ impl ViewportWindow {
             RadialAction::RulesTab(open) => draft.rules_tab = open,
             RadialAction::Condition(index) => {
                 draft.set_condition(index);
-                self.ui.dropdown = None;
             }
             RadialAction::Reset => {
-                self.ui.dropdown = None;
                 *draft = RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone())
             }
             _ => {}
@@ -1557,7 +1561,7 @@ mod tests {
     use super::*;
     use crate::platform::ui::panels::wheel::Wheel;
     use arco_editor::{CommandId, CommandRegistry};
-    use arco_presentation::ui::{Action, Frame, Rect};
+    use arco_presentation::ui::{Action, Frame};
 
     fn draft() -> RadialDraft {
         RadialDraft::new(RadialMenuModel::arcade_plus_default().profile().clone())
@@ -1582,7 +1586,7 @@ mod tests {
         draft.page_mut().entries.clear();
         set_fixed_layout(draft.page_mut(), FontLocale::ZhCn).unwrap();
         let mut frame = Frame::new(None, None);
-        let wheel = Wheel::for_editor(&[], Rect::new(0., 0., 400., 400.), true);
+        let wheel = Wheel::for_preview(&[], ([200., 200.], 188.), true, false);
         wheel.draw_add_targets(&mut frame, None);
         let slots: Vec<_> = wheel
             .slices

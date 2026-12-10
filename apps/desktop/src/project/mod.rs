@@ -52,7 +52,6 @@ pub struct Document {
 
 pub struct Project {
     root: PathBuf,
-    pub arcade_compat_mode: bool,
     pub metadata: ProjectMetadata,
     pub difficulty: Difficulty,
     pub media: ProjectMedia,
@@ -60,14 +59,11 @@ pub struct Project {
 
 impl Document {
     pub fn open(path: &Path) -> ProjectResult<(Self, DecodedChart)> {
-        Self::open_mode(path, false)
-    }
-
-    pub fn open_mode(path: &Path, compat: bool) -> ProjectResult<(Self, DecodedChart)> {
         if path.is_dir() {
             let root = dunce::canonicalize(path)?;
-            let metadata = ProjectMetadata::load_mode(&root, compat)?;
-            Project::open_chart(root, metadata.clone(), metadata.last_difficulty(), compat)
+            let metadata = ProjectMetadata::load(&root)?;
+            let difficulty = metadata.last_difficulty();
+            Project::open_chart(root, metadata, difficulty)
         } else {
             let path = dunce::canonicalize(path)?;
             let original_stamp = recovery::DiskStamp::read(&path).ok();
@@ -94,12 +90,7 @@ impl Document {
             .project
             .as_ref()
             .ok_or_else(|| io::Error::other("请先打开工程目录"))?;
-        Project::open_chart(
-            project.root.clone(),
-            project.metadata.clone(),
-            difficulty,
-            project.arcade_compat_mode,
-        )
+        Project::open_chart(project.root.clone(), project.metadata.clone(), difficulty)
     }
 }
 
@@ -109,20 +100,7 @@ impl Project {
     }
 
     pub fn data_dir(&self) -> PathBuf {
-        self.root.join(if self.arcade_compat_mode {
-            "Arcade"
-        } else {
-            "project.arco"
-        })
-    }
-
-    pub fn read_data_path(&self, name: &str) -> PathBuf {
-        let native = self.root.join("project.arco").join(name);
-        if native.exists() {
-            native
-        } else {
-            self.root.join("Arcade").join(name)
-        }
+        self.root.join("Arcade")
     }
 
     pub fn base_bpm(&self) -> f32 {
@@ -144,7 +122,6 @@ impl Project {
         root: PathBuf,
         metadata: ProjectMetadata,
         difficulty: Difficulty,
-        arcade_compat_mode: bool,
     ) -> ProjectResult<(Document, DecodedChart)> {
         let mut media = ProjectMedia::load(&root, difficulty)?;
         let path = root.join(format!("{}.aff", difficulty.index()));
@@ -155,7 +132,6 @@ impl Project {
         media.find_effects(&root, &decoded.chart);
         let project = Self {
             root,
-            arcade_compat_mode,
             metadata,
             difficulty,
             media,

@@ -344,8 +344,6 @@ catalog! {
     UseAudioSyncMode => "用法：audio-sync clock|follow|strict", "用法：audio-sync clock|follow|strict", "使い方：audio-sync clock|follow|strict", "Use audio-sync clock|follow|strict";
     GlobalAudioOffset => "全局音频偏移", "全局音訊偏移", "全体の音声オフセット", "Global audio offset";
     GlobalAudioOffsetHint => "补偿本机输出固定延迟（毫秒），不修改谱面 AudioOffset", "補償本機輸出固定延遲（毫秒），不修改譜面 AudioOffset", "出力の固定遅延を補正（ms）。譜面の AudioOffset は変更しません", "Compensate for local output delay (ms). Chart AudioOffset stays unchanged.";
-    ArcadeCompatibilityMode => "Arcade 兼容模式", "Arcade 相容模式", "Arcade 互換モード", "Arcade compatibility mode";
-    CompatibilityDescription => "开启：新建与保存使用 Arcade；关闭：使用 project.arco", "開啟：新建與儲存使用 Arcade；關閉：使用 project.arco", "有効時は Arcade 形式、無効時は project.arco で作成・保存します", "Use Arcade for new projects and saves; otherwise use project.arco";
     HorizontalGrid => "水平编辑网格", "水平編輯格線", "水平編集グリッド", "Horizontal editing grid";
     VerticalGrid => "垂直编辑网格", "垂直編輯格線", "垂直編集グリッド", "Vertical editing grid";
     XAxisRangeAndSpacing => "X 轴范围与间隔", "X 軸范圍與間隔", "X 軸の範囲と間隔", "X-axis range and spacing";
@@ -506,7 +504,10 @@ catalog! {
     Conflict => "纷争", "紛爭", "対立", "Conflict";
     Colorless => "消色", "消色", "無色", "Colorless";
     Lephon => "歧界", "歧界", "リフォン", "Lephon";
-    SearchBackgrounds => "搜索背景……", "搜索背景……", "背景を検索…", "Search backgrounds…";
+    SearchBackgrounds => "搜索背景……", "搜尋背景……", "背景を検索…", "Search backgrounds…";
+    SkinPack => "皮肤包", "皮膚包", "スキンパック", "Skin pack";
+    NoteSide => "物件侧", "物件側", "ノーツのサイド", "Note side";
+    FollowTrackSide => "跟随轨道侧", "跟隨軌道側", "トラックのサイドに従う", "Follow track side";
     BackgroundFolder => "背景文件夹", "背景資料夾", "背景フォルダー", "Background folder";
     Open => "打开", "打開", "開く", "Open";
     Reload => "重载", "重新載入", "再読み込み", "Reload";
@@ -774,6 +775,7 @@ catalog! {
     UseSortTimingOrSortType => "sort timing 或 sort type", "sort timing 或 sort type", "sort timing または sort type を指定してください", "Use sort timing or sort type";
     SkinFolderNotFound => "皮肤文件夹不存在", "皮膚資料夾不存在", "スキンフォルダーがありません", "Skin folder not found";
     UseSideLightConflictColorlessOrLephon => "side light、conflict、colorless 或 lephon", "side light、conflict、colorless 或 lephon", "side light、conflict、colorless、lephon のいずれかを指定してください", "Use side light, conflict, colorless or lephon";
+    UseNoteSideFollowLightOrConflict => "请使用 note-side follow、light 或 conflict", "請使用 note-side follow、light 或 conflict", "note-side に follow、light、conflict のいずれかを指定してください", "Use note-side follow, light or conflict";
     InvalidSettingValue => "设置的值无效", "設定的值無效", "設定値が無効です", "Invalid setting value";
     Automatic => "自动", "自動", "自動", "Automatic";
     AudioBufferMustBe0AutoOr => "音频缓冲须为 0（自动）或 32–16384 帧", "音訊緩沖須為 0（自動）或 32–16384 幀", "音声バッファは 0（自動）または 32～16384 フレームにしてください", "Audio buffer must be 0 (auto) or 32–16384 frames";
@@ -894,14 +896,6 @@ pub fn check_complete_errors(locale: FontLocale, count: impl std::fmt::Display) 
         FontLocale::ZhHk => format!("檢查完成，共 {count} 個錯誤"),
         FontLocale::JaJp => format!("チェック完了：エラー {count} 件"),
         FontLocale::EnUs => format!("Check complete · Errors: {count}"),
-    }
-}
-pub fn skin_pack(locale: FontLocale, arg0: impl std::fmt::Display) -> String {
-    match locale {
-        FontLocale::ZhCn => format!("皮肤包：{}", arg0),
-        FontLocale::ZhHk => format!("皮膚包：{}", arg0),
-        FontLocale::JaJp => format!("スキン：{}", arg0),
-        FontLocale::EnUs => format!("Skin pack: {}", arg0),
     }
 }
 pub fn could_not_save_shortcuts(locale: FontLocale, error: impl std::fmt::Display) -> String {
@@ -1177,6 +1171,7 @@ pub fn drag_status(editor: &arco_editor::Editor) -> Text {
 
 pub fn window_title(
     locale: FontLocale,
+    version: &str,
     arg0: impl std::fmt::Display,
     name: impl std::fmt::Display,
     dirty: impl std::fmt::Display,
@@ -1184,14 +1179,20 @@ pub fn window_title(
     status: impl std::fmt::Display,
 ) -> String {
     match locale {
-        FontLocale::ZhCn => format!("Arco · {name}{dirty} · {} ms · 组 {group} · {status}", arg0),
-        FontLocale::ZhHk => format!("Arco · {name}{dirty} · {} ms · 組 {group} · {status}", arg0),
+        FontLocale::ZhCn => format!(
+            "Arco {version} · {name}{dirty} · {} ms · 组 {group} · {status}",
+            arg0
+        ),
+        FontLocale::ZhHk => format!(
+            "Arco {version} · {name}{dirty} · {} ms · 組 {group} · {status}",
+            arg0
+        ),
         FontLocale::JaJp => format!(
-            "Arco · {name}{dirty} · {} ms · グループ {group} · {status}",
+            "Arco {version} · {name}{dirty} · {} ms · グループ {group} · {status}",
             arg0
         ),
         FontLocale::EnUs => format!(
-            "Arco · {name}{dirty} · {} ms · Group {group} · {status}",
+            "Arco {version} · {name}{dirty} · {} ms · Group {group} · {status}",
             arg0
         ),
     }

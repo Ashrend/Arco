@@ -187,6 +187,7 @@ pub struct StaticTraceFrame<'a> {
 
 #[derive(Clone, Copy)]
 pub struct ArcTapBatch<'a> {
+    pub side: SkinSide,
     /// Draw both model runs before this vertex, after the connection layer.
     pub before_vertex: usize,
     /// SFX models precede ordinary ArcTaps in the same order as the CPU mesh.
@@ -238,6 +239,7 @@ pub struct PlayfieldFrame<'a> {
 
 #[derive(Default)]
 pub struct NoteSkin {
+    pub side: Option<SkinSide>,
     /// Starting color per arc color index. Interpolate from here toward
     /// `arc_end` by the segment's brightness, and a segment at the arc center renders
     /// as `arc_start` unchanged.
@@ -686,6 +688,7 @@ impl Playfield {
                 && preview.selected.is_empty()
                 && (!pick_note || pointer.is_none());
             let track_ms = stage_ms();
+            let note_side = self.note_skin.side.unwrap_or(self.side);
             ground::draw_notes(
                 ground::Layers {
                     holds: &mut self.vertices,
@@ -694,7 +697,7 @@ impl Playfield {
                 },
                 &preview,
                 ground::GroundStyle {
-                    side: self.side,
+                    side: note_side,
                     camera: camera_mode,
                     rig,
                     hold_opacity: self.note_skin.hold_opacity.unwrap_or(default_hold_opacity),
@@ -733,7 +736,7 @@ impl Playfield {
                 &mut self.arcs,
                 &preview,
                 (
-                    self.side,
+                    note_side,
                     &self.note_skin,
                     rig,
                     if gpu_time.is_some() {
@@ -754,7 +757,7 @@ impl Playfield {
                     &mut self.arcs,
                     &preview,
                     (
-                        self.side,
+                        note_side,
                         &self.note_skin,
                         rig,
                         arcs::TracePath::RestoreFuture,
@@ -797,7 +800,7 @@ impl Playfield {
                     data,
                     groups: &self.trace_groups,
                     now_ms,
-                    side: self.side,
+                    side: note_side,
                     void_color: self.note_skin.void.unwrap_or(arcs::DEFAULT_VOID_COLOR),
                     normal_palette: arcs::normal_palette(&self.note_skin),
                     layers,
@@ -932,6 +935,7 @@ impl Playfield {
             static_traces,
             arc_taps: (preview.is_some() && !self.arcs.tap_instances.is_empty()).then(|| {
                 ArcTapBatch {
+                    side: self.note_skin.side.unwrap_or(self.side),
                     before_vertex: self.arcs.tap_vertex,
                     sfx_count: self.arcs.sfx_count,
                     instances: &self.arcs.tap_instances,

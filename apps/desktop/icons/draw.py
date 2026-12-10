@@ -114,20 +114,28 @@ sheet.save(OUT/'commands.png')
 def application_icon():
     size = 1024
     scale = size // 128
+    center = (size - 1) / 2
+    pink = '#FF8AC4'
     image = Image.new('RGBA', (size, size))
     draw = ImageDraw.Draw(image)
+
+    def pixels(points):
+        return [(round(center + x * scale), round(center + y * scale)) for x, y in points]
+
     inset = 4 * scale
     draw.rounded_rectangle(
         (inset, inset, size - 1 - inset, size - 1 - inset),
         radius=25 * scale,
-        fill='#2D1D16',
+        fill=pink,
     )
 
-    # Rotate one kite around the center. The gaps stay open at title-bar sizes.
-    kite = [(64, 20), (81, 42), (64, 58), (47, 42)]
-    for _ in range(4):
-        draw.polygon([(x * scale, y * scale) for x, y in kite], fill='#FF863E')
-        kite = [(128 - y, x) for x, y in kite]
+    star = (
+        (0, -46), (15, -15), (46, 0), (15, 15),
+        (0, 46), (-15, 15), (-46, 0), (-15, -15),
+    )
+    diamond = ((0, -10), (10, 0), (0, 10), (-10, 0))
+    draw.polygon(pixels(star), fill='white')
+    draw.polygon(pixels(diamond), fill=pink)
     return image
 
 

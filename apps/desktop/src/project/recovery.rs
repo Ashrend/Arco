@@ -77,16 +77,10 @@ impl Project {
         &mut self,
         edit: impl FnOnce(&mut super::ProjectMetadata),
     ) -> ProjectResult<()> {
-        let mut data = super::ProjectMetadata::load_mode(&self.root, self.arcade_compat_mode)?;
+        let mut data = super::ProjectMetadata::load(&self.root)?;
         edit(&mut data);
-        let dir = self.data_dir();
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("Project.arcade");
+        let path = self.data_dir().join("Project.arcade");
         write_atomic(&path, &serde_json::to_vec(&data)?)?;
-        let native = self.root.join("project.arco/Project.arcade");
-        if self.arcade_compat_mode && native.exists() {
-            write_atomic(&native, &serde_json::to_vec(&data)?)?;
-        }
         self.metadata = data;
         Ok(())
     }
@@ -107,23 +101,21 @@ impl Project {
 
     fn snapshots(&self, kind: SnapshotKind) -> io::Result<Vec<PathBuf>> {
         let prefix = format!("{}_", self.difficulty.index());
+        let entries = match fs::read_dir(self.snapshot_dir(kind)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let mut paths = Vec::new();
-        for dir in [self.root.join("project.arco"), self.root.join("Arcade")] {
-            let entries = match fs::read_dir(dir.join(kind.directory())) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            for entry in entries {
-                let entry = entry?;
-                if entry.file_type()?.is_file()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".aff"))
-                {
-                    paths.push(entry.path());
-                }
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".aff"))
+            {
+                paths.push(entry.path());
             }
         }
         paths.sort_unstable_by(|left, right| right.file_name().cmp(&left.file_name()));

@@ -9,8 +9,8 @@ use arco_editor::{CommandArgs, Editor, ParamSpec, ParamType, Tool};
 use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
-        Action, Align, EditMark, EditorHud, Elevation, Font, Frame, Layout, Panel, Rect,
-        ScrollKind, Sprite, TextEffect, TextField, TimingPanelTab, editor_hud,
+        Action, Align, BottomBarBadge, EditMark, EditorHud, Elevation, Font, Frame, Layout, Paint,
+        Panel, Rect, ScrollKind, Sprite, TextEffect, TextField, TimingPanelTab, editor_hud,
     },
 };
 use winit::keyboard::KeyCode;
@@ -35,6 +35,15 @@ pub(super) enum PendingUnsavedAction {
     OpenPath(std::path::PathBuf),
 }
 
+struct PropertiesPaint {
+    center: [f32; 2],
+    paint: Vec<Paint>,
+}
+pub(super) struct PropertiesPaintRange {
+    center: [f32; 2],
+    range: std::ops::Range<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct UiState {
     panel: Option<Panel>,
@@ -42,9 +51,13 @@ pub(super) struct UiState {
     keyboard_focus: Option<Action>,
     settings_transition: Option<Instant>,
     settings_pill_from: f32,
-    closing_panel: Option<motion::ClosingOverlay>,
+    closing_panel: Option<(Panel, motion::ClosingOverlay)>,
+    closing_dropdown: Option<(Action, motion::ClosingOverlay)>,
     closing_message: Option<motion::ClosingOverlay>,
     closing_menu: Option<motion::ClosingOverlay>,
+    closing_properties: Option<motion::ClosingOverlay>,
+    properties_paint: Option<PropertiesPaint>,
+    badge_width: Option<([u16; 2], f32)>,
     dropdown_opened: Option<Instant>,
     scrolls: [motion::SmoothScroll; 4],
     panel_opened: Option<Instant>,
@@ -55,6 +68,7 @@ pub(super) struct UiState {
     settings_page: arco_presentation::ui::SettingsPage,
     audio_apis: Vec<crate::project::AudioApiChoice>,
     focus: Option<input::TextInput>,
+    text_pointer: input::TextPointer,
     clipboard: Option<arboard::Clipboard>,
     pressed: Option<Action>,
     slider: Option<Rect>,
@@ -66,7 +80,6 @@ pub(super) struct UiState {
     scroll_repeat: Option<hotkeys::ScrollRepeat>,
     dropdown: Option<Action>,
     difficulty_files: [bool; 5],
-    difficulty_menu_closing: Option<(Instant, f32)>,
     external_tool: Option<ExternalToolDraft>,
     timing_tab: TimingPanelTab,
     scene_control_kind: u8,
@@ -374,15 +387,75 @@ impl ViewportWindow {
     }
 
     pub(super) fn ui_frame_at(&self, layout: &Layout, now: Instant) -> Frame {
-        self.build_ui_frame(layout, now, false)
+        self.build_ui_frame(layout, now, false, None)
+    }
+
+    pub(super) fn render_ui_frame(
+        &mut self,
+        layout: &Layout,
+        now: Instant,
+    ) -> (Frame, Option<PropertiesPaintRange>) {
+        let sizes = [BottomBarBadge::BRAND_SIZE, BottomBarBadge::DETAIL_SIZE]
+            .map(|size| Font::physical_size(size, layout.scale));
+        if layout.player < 1.
+            && self
+                .ui
+                .badge_width
+                .is_none_or(|(previous, _)| previous != sizes)
+        {
+            let locale = self.preferences.ui_locale;
+            let brand = self.graphics.measure_label_width(
+                locale,
+                BottomBarBadge::BRAND,
+                sizes[0],
+                Font::Semibold,
+            );
+            let detail = self.graphics.measure_label_width(
+                locale,
+                crate::version::badge_line(),
+                sizes[1],
+                Font::Tabular,
+            );
+            self.ui.badge_width = Some((sizes, brand.max(detail)));
+        }
+        let mut properties_paint = None;
+        let frame = self.build_ui_frame(layout, now, false, Some(&mut properties_paint));
+        (frame, properties_paint)
+    }
+
+    pub(super) fn remember_properties_paint(
+        &mut self,
+        frame: &mut Frame,
+        snapshot: Option<PropertiesPaintRange>,
+    ) {
+        if let Some(PropertiesPaintRange { center, range }) = snapshot {
+            let saved = self
+                .ui
+                .properties_paint
+                .get_or_insert_with(|| PropertiesPaint {
+                    center,
+                    paint: Vec::new(),
+                });
+            saved.center = center;
+            saved.paint.clear();
+            saved.paint.extend(frame.paint.drain(range));
+        } else {
+            self.ui.properties_paint = None;
+        }
     }
 
     /// Pointer paths only need the hit regions, so they skip the paint list and every text it formats.
     pub(super) fn ui_hit_frame(&self, layout: &Layout) -> Frame {
-        self.build_ui_frame(layout, Instant::now(), true)
+        self.build_ui_frame(layout, Instant::now(), true, None)
     }
 
-    fn build_ui_frame(&self, layout: &Layout, now: Instant, hits_only: bool) -> Frame {
+    fn build_ui_frame(
+        &self,
+        layout: &Layout,
+        now: Instant,
+        hits_only: bool,
+        properties_paint: Option<&mut Option<PropertiesPaintRange>>,
+    ) -> Frame {
         let pointer = self.pointer.map(|point| layout.logical_point(point));
         let mut frame = if hits_only {
             Frame::hits_only(pointer, self.ui.pressed)
@@ -391,11 +464,7 @@ impl ViewportWindow {
         };
         self.configure_ui_frame(&mut frame, layout);
         if self.preferences.ui_motion {
-            frame.dropdown_motion = if self.ui.dropdown.is_some() {
-                motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150)).powi(3)
-            } else {
-                0.
-            };
+            frame.dropdown_motion = self.dropdown_amount(now);
             if !hits_only {
                 frame.feedback = self.ui.button_motion.map(|motion| motion.sample(now));
                 frame.toggle_motion = self
@@ -453,6 +522,10 @@ impl ViewportWindow {
         });
         let startup = self.entrance(self.ui.startup, now);
         let state = EditorHud {
+            brand_badge: self.ui.badge_width.map(|(_, width)| BottomBarBadge {
+                detail: crate::version::badge_line(),
+                width: width / layout.scale,
+            }),
             spectrum: self.preferences.spectrum.enabled,
             chrome_opacity: 1. - 0.38 * startup * startup,
             chart_loaded: self.chart.document.is_some(),
@@ -507,8 +580,11 @@ impl ViewportWindow {
                 |frame| arco_presentation::ui::welcome_card(frame, layout),
             );
         }
-        if layout.player < 1. || self.ui.panel == Some(Panel::Exit) {
-            self.draw_ui_panels(&mut frame, layout, now);
+        if layout.player < 1.
+            || self.ui.panel == Some(Panel::Exit)
+            || matches!(self.ui.closing_panel, Some((Panel::Exit, _)))
+        {
+            self.draw_ui_panels(&mut frame, layout, now, properties_paint);
         }
         arco_presentation::ui::editor_toasts(
             &mut frame,
@@ -531,8 +607,11 @@ impl ViewportWindow {
             );
             frame.block(layout.bounds);
         }
-        if let Some(closing) = &self.ui.closing_message {
-            closing.draw(&mut frame, layout, now);
+        if self.preferences.ui_motion
+            && self.messages.is_empty()
+            && let Some(closing) = &self.ui.closing_message
+        {
+            closing.draw(&mut frame, layout);
         }
         if let Some(message) = self.messages.front() {
             let motion = motion::OverlayMotion::Modal;
@@ -580,10 +659,14 @@ impl ViewportWindow {
         now: Instant,
     ) -> f32 {
         if self.preferences.ui_motion {
-            motion::remaining(opened, now, motion.duration(false)).powi(4)
+            motion::remaining(opened, now, motion.entrance_duration()).powi(4)
         } else {
             0.
         }
+    }
+
+    fn dropdown_amount(&self, now: Instant) -> f32 {
+        motion::remaining(self.ui.dropdown_opened, now, motion::DROPDOWN_ENTRANCE).powi(3)
     }
 
     pub(super) fn update_control_hover(&mut self, now: Instant, action: Option<Action>) {
@@ -658,18 +741,12 @@ impl ViewportWindow {
                     now.saturating_duration_since(start) < Duration::from_millis(170)
                 })
                 || self.ui.scrolls.iter().any(|scroll| scroll.is_animating())
-                || [
-                    &self.ui.closing_panel,
-                    &self.ui.closing_menu,
-                    &self.ui.closing_message,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|overlay| overlay.active(now))
-                || self.difficulty_menu_close_amount(now).is_some()
-                || self.ui.dropdown.is_some()
-                    && motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150))
-                        > 0.
+                || self.ui.closing_panel.is_some()
+                || self.ui.closing_dropdown.is_some()
+                || self.ui.closing_menu.is_some()
+                || self.ui.closing_message.is_some()
+                || self.ui.closing_properties.is_some()
+                || self.dropdown_amount(now) > 0.
                 || self.ui.panel.is_some_and(|panel| {
                     self.overlay_amount(
                         motion::OverlayMotion::panel(panel),
@@ -696,6 +773,7 @@ impl ViewportWindow {
     }
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
+        self.sync_properties_visibility(now);
         let animate = self.preferences.ui_motion;
         self.ui.hover_motion.expire(now);
         if !animate
@@ -712,20 +790,12 @@ impl ViewportWindow {
         if animate && scrolling && !self.ui.scrolls.iter().any(|scroll| scroll.is_animating()) {
             let action = self.pointer.and_then(|pointer| {
                 let layout = self.ui_layout(now)?;
-                let frame = self.build_ui_frame(&layout, now, true);
+                let frame = self.build_ui_frame(&layout, now, true, None);
                 frame.hit(layout.logical_point(pointer))?.action
             });
             self.update_control_hover(now, action);
         }
-        for closing in [
-            &mut self.ui.closing_panel,
-            &mut self.ui.closing_menu,
-            &mut self.ui.closing_message,
-        ] {
-            if !animate || closing.as_ref().is_some_and(|overlay| !overlay.active(now)) {
-                *closing = None;
-            }
-        }
+        self.ui.tick_exits(now, animate);
         let score = self.chart.score();
         self.ui
             .score_roll
@@ -772,8 +842,6 @@ impl ViewportWindow {
     }
 
     pub(super) fn queue_ui_chart(&mut self, chart: ChartView) {
-        self.ui.dropdown = None;
-        self.ui.difficulty_menu_closing = None;
         self.close_ui_panel();
         self.chart.pause(Instant::now());
         self.chart.editor.cancel();
@@ -786,21 +854,73 @@ impl ViewportWindow {
     }
 
     fn set_ui_dropdown(&mut self, next: Option<Action>) {
+        if self.ui.dropdown == next {
+            return;
+        }
         let now = Instant::now();
-        self.ui.difficulty_menu_closing = (self.preferences.ui_motion
-            && self.ui.dropdown == Some(Action::DifficultyOptions)
-            && next.is_none())
-        .then(|| {
-            let start = motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150));
-            (now, start.powi(3))
-        });
+        if let Some(action) = self.ui.dropdown {
+            if self.preferences.ui_motion
+                && let Some(layout) = self.ui_layout(now)
+            {
+                let mut frame = Frame::flyout_snapshot();
+                self.configure_ui_frame(&mut frame, &layout);
+                frame.dropdown_motion = self.dropdown_amount(now);
+                if action == Action::DifficultyOptions {
+                    self.draw_active_difficulty_menu(&mut frame, &layout);
+                } else if let Some(panel) = if matches!(action, Action::PropertyOptions(_)) {
+                    Some(Panel::Properties)
+                } else {
+                    self.ui.panel
+                } {
+                    let opened = self
+                        .ui
+                        .panel_opened
+                        .filter(|_| self.ui.panel == Some(panel));
+                    let motion = motion::OverlayMotion::panel(panel);
+                    motion.draw(
+                        &mut frame,
+                        &layout,
+                        self.panel_pivot(&layout, panel),
+                        self.overlay_amount(motion, opened, now),
+                        false,
+                        |frame| self.draw_one_panel(frame, &layout, panel, now),
+                    );
+                }
+                if let Some((above, paint)) = frame.into_flyout_snapshot() {
+                    let motion = if above {
+                        motion::OverlayMotion::DropdownAbove
+                    } else {
+                        motion::OverlayMotion::DropdownBelow
+                    };
+                    self.ui.closing_dropdown = Some((
+                        action,
+                        motion::ClosingOverlay::new(now, motion, [0.; 2], paint),
+                    ));
+                }
+            }
+            if action == Action::DifficultyOptions
+                && self
+                    .ui
+                    .focus
+                    .as_ref()
+                    .is_some_and(|input| input.field == TextField::Rating)
+            {
+                self.clear_focus();
+            }
+            self.ui.keyboard_focus = None;
+        }
+        self.ui
+            .closing_dropdown
+            .take_if(|(action, _)| Some(*action) == next);
         self.ui.dropdown = next;
+        self.ui.dropdown_opened = next.map(|_| now);
     }
 
-    fn difficulty_menu_close_amount(&self, now: Instant) -> Option<f32> {
-        let (started, initial) = self.ui.difficulty_menu_closing?;
-        let remaining = motion::remaining(Some(started), now, Duration::from_millis(150));
-        (remaining > 0.).then_some(1. - (1. - initial) * remaining.powi(3))
+    fn clear_focus(&mut self) {
+        self.ui.focus = None;
+        self.ui.keyboard_focus = None;
+        self.ui.text_pointer = input::TextPointer::default();
+        self.window.set_ime_allowed(false);
     }
 
     pub(in crate::platform) fn is_player_mode(&self) -> bool {
@@ -822,18 +942,19 @@ impl ViewportWindow {
         {
             let mut frame = Frame::new(None, None);
             self.configure_ui_frame(&mut frame, &layout);
-            self.draw_marking_menu(&mut frame, &layout, menu);
-            self.ui.closing_menu = Some(motion::ClosingOverlay {
-                start: now,
-                motion: motion::OverlayMotion::Wheel,
-                center: menu.origin,
-                paint: frame.paint,
-            });
+            let center = self.draw_marking_menu(&mut frame, &layout, menu);
+            self.ui.closing_menu = Some(motion::ClosingOverlay::new(
+                now,
+                motion::OverlayMotion::Wheel,
+                center,
+                frame.paint,
+            ));
         }
         self.ui.menu = None;
         self.ui.menu_hover = None;
         self.ui.menu_items.clear();
         self.ui.menu_joints.clear();
+        self.sync_properties_visibility(now);
     }
 
     pub(super) fn update_menu_hover(&mut self, now: Instant) {
@@ -921,8 +1042,6 @@ impl ViewportWindow {
             return;
         }
         if full_window {
-            self.ui.dropdown = None;
-            self.ui.difficulty_menu_closing = None;
             self.close_ui_panel();
             self.close_marking_menu();
             self.ui.held = None;
@@ -998,12 +1117,12 @@ impl ViewportWindow {
 
     fn open_ui_panel(&mut self, panel: Panel, pending: Option<PendingUnsavedAction>) {
         self.close_ui_panel();
+        self.ui.closing_panel.take_if(|(closing, _)| {
+            *closing == panel || is_settings_panel(*closing) && is_settings_panel(panel)
+        });
         self.ui.open_panel(panel, pending);
-        if matches!(
-            panel,
-            Panel::Settings | Panel::Grid | Panel::Hotkeys | Panel::Volume | Panel::Skin
-        ) && self.preferences.ui_motion
-        {
+        self.sync_properties_visibility(Instant::now());
+        if is_settings_panel(panel) && self.preferences.ui_motion {
             self.ui.settings_transition = Some(Instant::now());
         }
         use arco_presentation::ui::SettingsPage;
@@ -1043,31 +1162,65 @@ impl ViewportWindow {
         }
     }
 
+    pub(super) fn sync_properties_visibility(&mut self, now: Instant) {
+        if self.properties_visible() {
+            self.ui.closing_properties = None;
+            return;
+        }
+        if matches!(self.ui.dropdown, Some(Action::PropertyOptions(_))) {
+            // The cached properties frame includes its open choices.
+            self.ui.dropdown = None;
+            self.ui.dropdown_opened = None;
+        }
+        if self
+            .ui
+            .focus
+            .as_ref()
+            .is_some_and(|input| matches!(input.field, TextField::Property(_)))
+        {
+            self.clear_focus();
+        }
+        if let Some(PropertiesPaint { center, paint }) = self.ui.properties_paint.take()
+            && self.preferences.ui_motion
+        {
+            self.ui
+                .closing_dropdown
+                .take_if(|(action, _)| matches!(action, Action::PropertyOptions(_)));
+            self.ui.closing_properties = Some(motion::ClosingOverlay::new(
+                now,
+                motion::OverlayMotion::Utility,
+                center,
+                paint,
+            ));
+        }
+    }
+
     fn close_ui_panel(&mut self) {
         let now = Instant::now();
+        self.set_ui_dropdown(None);
         if self.preferences.ui_motion
             && let (Some(panel), Some(layout)) = (self.ui.panel, self.ui_layout(now))
-            && (panel != Panel::Properties
-                || !self.preferences.pin_properties && self.chart.editor.selection().is_empty())
+            && panel != Panel::Properties
         {
             let mut frame = Frame::new(None, None);
             self.configure_ui_frame(&mut frame, &layout);
             self.draw_one_panel(&mut frame, &layout, panel, now);
-            self.ui.closing_panel = Some(motion::ClosingOverlay {
-                start: now,
-                motion: motion::OverlayMotion::panel(panel),
-                center: self.panel_pivot(&layout, panel),
-                paint: frame.paint,
-            });
+            self.ui.closing_panel = Some((
+                panel,
+                motion::ClosingOverlay::new(
+                    now,
+                    motion::OverlayMotion::panel(panel),
+                    self.panel_pivot(&layout, panel),
+                    frame.paint,
+                ),
+            ));
         }
-        self.ui.keyboard_focus = None;
+        self.clear_focus();
         self.ui.settings_transition = None;
         if self.ui.close_panel() == Some(Panel::Exit) {
             self.confirm_close = false;
         }
         self.ui.panel_opened = None;
-        self.ui.focus = None;
-        self.ui.dropdown = None;
         self.ui.reset_scroll(ScrollKind::Panel);
         self.ui.reset_scroll(ScrollKind::Options);
         self.ui.reset_scroll(ScrollKind::Picker);
@@ -1077,7 +1230,7 @@ impl ViewportWindow {
         self.ui.songlist = None;
         self.ui.radial = None;
         self.ui.skin_search.clear();
-        self.window.set_ime_allowed(false);
+        self.sync_properties_visibility(now);
     }
 
     pub(super) fn reset_external_tool_draft(&mut self) {
@@ -1109,7 +1262,28 @@ impl ViewportWindow {
     }
 }
 
+fn is_settings_panel(panel: Panel) -> bool {
+    matches!(
+        panel,
+        Panel::Settings | Panel::Grid | Panel::Hotkeys | Panel::Volume | Panel::Skin
+    )
+}
+
 impl UiState {
+    fn tick_exits(&mut self, now: Instant, animate: bool) {
+        self.closing_panel
+            .take_if(|(_, closing)| !closing.tick(now, animate));
+        self.closing_dropdown
+            .take_if(|(_, closing)| !closing.tick(now, animate));
+        for closing in [
+            &mut self.closing_menu,
+            &mut self.closing_message,
+            &mut self.closing_properties,
+        ] {
+            closing.take_if(|overlay| !overlay.tick(now, animate));
+        }
+    }
+
     fn open_panel(&mut self, panel: Panel, pending: Option<PendingUnsavedAction>) {
         self.panel = Some(panel);
         self.panel_opened = Some(Instant::now());
@@ -1397,6 +1571,35 @@ mod tests {
     use arco_editor::ParamValue;
     use arco_presentation::ui::FontLocale;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn expired_overlay_snapshots_are_removed_from_desktop_state() {
+        use super::{
+            Action, Panel, UiState,
+            motion::{ClosingOverlay, OverlayMotion},
+        };
+        let now = Instant::now();
+        let closing = |motion| ClosingOverlay::new(now, motion, [0.; 2], Vec::new());
+        for panel in [Panel::Settings, Panel::Exit] {
+            let mut state = UiState {
+                closing_panel: Some((panel, closing(OverlayMotion::panel(panel)))),
+                closing_dropdown: Some((
+                    Action::SkinSelect(0),
+                    closing(OverlayMotion::DropdownAbove),
+                )),
+                closing_properties: Some(closing(OverlayMotion::Utility)),
+                ..Default::default()
+            };
+            state.tick_exits(now + Duration::from_millis(70), true);
+            assert!(state.closing_panel.is_some());
+            assert!(state.closing_dropdown.is_some());
+            assert!(state.closing_properties.is_some());
+            state.tick_exits(now + Duration::from_millis(151), true);
+            assert!(state.closing_panel.is_none());
+            assert!(state.closing_dropdown.is_none());
+            assert!(state.closing_properties.is_none());
+        }
+    }
 
     #[test]
     fn cursor_card_draws_tabular_values_and_four_arc_colors_inside_the_rails() {

@@ -273,7 +273,7 @@ pub fn run_headless_mcp(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let settings = Preferences::load(&config.join("Preferences.json")).unwrap_or_default();
     let mut project_audio = None;
     let mut session = if let Some(path) = target_path {
-        let (doc, decoded) = Document::open_mode(&path, settings.arcade_compat_mode)?;
+        let (doc, decoded) = Document::open(&path)?;
         let mut s = HeadlessSession::new(decoded.chart, mode)?;
         if let Some(project) = &doc.project {
             s.base_bpm = project.base_bpm();

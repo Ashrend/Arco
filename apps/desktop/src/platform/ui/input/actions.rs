@@ -108,7 +108,7 @@ impl ViewportWindow {
                     self.window.set_ime_allowed(false);
                     self.ui.keyboard_focus = None;
                     self.ui.rebind = None;
-                    self.ui.dropdown = None;
+                    self.set_ui_dropdown(None);
                     self.ui.reset_scroll(ScrollKind::Panel);
                     self.ui.reset_scroll(ScrollKind::Options);
                     self.ui.reset_scroll(ScrollKind::Picker);
@@ -259,11 +259,11 @@ impl ViewportWindow {
             }
             Action::TimingTab(tab) => {
                 self.commit_field();
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 self.ui.reset_scroll(ScrollKind::Panel);
                 self.ui.timing_tab = tab;
             }
-            Action::Close => self.close_ui_panel(),
+            Action::Close | Action::DismissPanel => self.close_ui_panel(),
             Action::Create(tool) => self.chart.editor.select_creation_tool(tool),
             Action::IdleCreation => {
                 self.chart
@@ -293,7 +293,7 @@ impl ViewportWindow {
             Action::SeparateArcTaps => self.chart.editor.separate_arc_taps()?,
             Action::Group(group) => {
                 self.chart.editor.set_active_group(group)?;
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::AddGroup => {
@@ -312,10 +312,10 @@ impl ViewportWindow {
             }
             Action::PropertyGroup(group) => {
                 self.chart.editor.set_property(Property::Group(group))?;
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
             }
             Action::PropertyChoice(field, index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 let property = match field {
                     PropertyField::Curve => {
                         parse_property(field, panels::CURVES[index as usize], &self.chart)?
@@ -353,7 +353,7 @@ impl ViewportWindow {
                 if usize::from(index) < scene_control::TYPES.len() {
                     self.ui.scene_control_kind = index;
                 }
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
             }
             Action::AddSceneControl => {
                 let control = SceneControl {
@@ -393,13 +393,6 @@ impl ViewportWindow {
                     self.chart.configure(&self.preferences);
                 }
             }
-            Action::ToggleArcadeCompat => {
-                self.run_ui_command(if self.preferences.arcade_compat_mode {
-                    "arcade-compat off"
-                } else {
-                    "arcade-compat on"
-                })?
-            }
             Action::ToggleArcNodeEditing => {
                 let mut prefs = self.preferences.clone();
                 prefs.arc_node_editing = !prefs.arc_node_editing;
@@ -424,9 +417,8 @@ impl ViewportWindow {
             | Action::AudioApi
             | Action::SkinSelect(_) => {
                 self.set_ui_dropdown((self.ui.dropdown != Some(action)).then_some(action));
-                self.ui.dropdown_opened = self.ui.dropdown.map(|_| std::time::Instant::now());
                 self.ui.reset_scroll(ScrollKind::Options);
-                if let Action::SkinSelect(kind @ 1..=2) = action {
+                if let Action::SkinSelect(kind @ 2..=3) = action {
                     self.ui.skin_choices = SkinAssets::choices(&self.preferences, skin_kind(kind));
                 }
                 if self.ui.dropdown == Some(Action::DifficultyOptions) {
@@ -453,11 +445,11 @@ impl ViewportWindow {
                 self.preferences = prefs;
                 self.sync_agent_menu();
                 self.toasts.clear();
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 self.update_status();
             }
             Action::SelectAudioApi(index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 if index == 0 {
                     self.run_ui_command("audio-api default")?;
                 } else if let Some(choice) = self.ui.audio_apis.get(usize::from(index - 1)) {
@@ -469,13 +461,13 @@ impl ViewportWindow {
                 }
             }
             Action::SelectResolution(index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 if let Some(resolution) = panels::resolution(index) {
                     self.run_ui_command(&format!("resolution {resolution}"))?;
                 }
             }
             Action::SelectFps(index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 self.run_ui_command(&format!("fps {}", panels::FPS_VALUES[index as usize]))?
             }
             Action::ToggleGrid => self.chart.show_grid = !self.chart.show_grid,
@@ -515,11 +507,7 @@ impl ViewportWindow {
                     let mut prefs = self.preferences.clone();
                     let normalized = dunce::canonicalize(&path)
                         .unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
-                    prefs.skin_folder = Some(normalized);
-                    prefs.selected_background = None;
-                    prefs.external_background = None;
-                    prefs.selected_note = None;
-                    prefs.selected_theme = None;
+                    prefs.set_skin_folder(Some(normalized));
                     prefs.save(&self.preferences_path)?;
                     self.preferences = prefs;
                     self.reload_skin()?;
@@ -532,11 +520,7 @@ impl ViewportWindow {
             }
             Action::SkinFolderReset => {
                 let mut prefs = self.preferences.clone();
-                prefs.skin_folder = None;
-                prefs.selected_background = None;
-                prefs.external_background = None;
-                prefs.selected_note = None;
-                prefs.selected_theme = None;
+                prefs.set_skin_folder(None);
                 prefs.save(&self.preferences_path)?;
                 self.preferences = prefs;
                 self.reload_skin()?;
@@ -547,11 +531,17 @@ impl ViewportWindow {
                 ));
             }
             Action::SkinSide(index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 self.run_ui_command(&format!("side {}", panels::SIDES[index as usize]))?
             }
+            Action::SkinChoice(1, index) => {
+                self.set_ui_dropdown(None);
+                if let Some(side) = ["follow", "light", "conflict"].get(index as usize) {
+                    self.run_ui_command(&format!("note-side {side}"))?;
+                }
+            }
             Action::SkinChoice(kind, index) => {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
                 if let Some(name) = self.ui.skin_choices.get(index as usize) {
                     let name = if index == 0 { "default" } else { name };
                     self.run_ui_command(&format!("{} {name}", skin_kind(kind)))?;
@@ -749,7 +739,7 @@ impl ViewportWindow {
             .file_dialog(Text::ChooseProjectFolder.get(locale))
             .pick_folder()
         {
-            let chart = ChartView::open(Some(path), self.preferences.arcade_compat_mode)?;
+            let chart = ChartView::open(Some(path))?;
             self.queue_ui_chart(chart);
             self.announce_success(Text::ProjectFolderOpened.get(locale).into());
         }
@@ -799,7 +789,7 @@ impl ViewportWindow {
     }
 
     fn perform_open_path(&mut self, path: PathBuf) {
-        match ChartView::open(Some(path), self.preferences.arcade_compat_mode) {
+        match ChartView::open(Some(path)) {
             Ok(chart) => {
                 self.queue_ui_chart(chart);
                 self.announce_success(Text::Opened.get(self.preferences.ui_locale).into());
@@ -929,7 +919,7 @@ fn replacement_confirmation(
 }
 
 fn skin_kind(index: u8) -> &'static str {
-    ["", "theme", "note"][index as usize]
+    ["theme", "note"][usize::from(index) - 2]
 }
 
 #[cfg(test)]
@@ -945,7 +935,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         // PCM16 mono WAV with one silent sample.
         fs::write(root.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
-        let mut chart = ChartView::open(Some(root.clone()), false).unwrap();
+        let mut chart = ChartView::open(Some(root.clone())).unwrap();
         let source = chart.document.as_ref().unwrap().path().to_owned();
         let current = chart
             .document

@@ -1,12 +1,13 @@
 use std::{collections::HashMap, io, path::Path, sync::Arc};
 
-use arco_presentation::ui::{Font, Frame, Paint, Sprite, Thumbnail};
+use arco_presentation::ui::{CUTOFF_SLOPE, Font, Frame, Paint, Sprite, Thumbnail};
 use fontdue::{FontSettings, Metrics};
 use image::{RgbaImage, imageops::FilterType};
 use wgpu as gpu;
 use winit::window::Window;
 
 use super::super::ImageJob;
+use super::hud_fallback::HudFallback;
 use crate::project::assets;
 
 const COMMAND_COUNT: u32 = Sprite::RadialMenu as u32 - Sprite::Save as u32 + 1;
@@ -15,9 +16,9 @@ const COMMAND_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
 const SIZE: u32 = 2048;
 const HEIGHT: u32 = 4096;
 const GLYPH_ROW: u32 = 2200;
-const THUMBNAIL_ROW: u32 = HEIGHT - 112;
-const THUMBNAIL_SIZE: [u32; 2] = [144, 108];
-const THUMBNAIL_SLOTS: usize = 12;
+const THUMBNAIL_ROW: u32 = HEIGHT - 260;
+const THUMBNAIL_SIZE: [u32; 2] = [224, 126];
+const THUMBNAIL_SLOTS: usize = 16;
 const COVER_SIZE: u32 = 128;
 const LIGHT_THUMBNAIL: &str = "Playfield/Background/BaseLight.png";
 const CONFLICT_THUMBNAIL: &str = "Playfield/Background/BaseConflict.png";
@@ -134,7 +135,7 @@ pub struct Atlas {
     fonts: Vec<Option<Arc<fontdue::Font>>>,
     combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
-    hud_fallback: super::hud_fallback::HudFallback,
+    hud_fallback: HudFallback,
     locale: arco_presentation::ui::FontLocale,
     small_commands: Vec<[Tile; 5]>,
     thumbnails: [Option<(Thumbnail, bool)>; THUMBNAIL_SLOTS],
@@ -231,7 +232,7 @@ impl Atlas {
             default_cover,
             small_commands,
             desktop_fonts: super::text::DesktopFonts::load()?,
-            hud_fallback: super::hud_fallback::HudFallback::load()?,
+            hud_fallback: HudFallback::load()?,
             locale: Default::default(),
             fonts: default_fonts.clone(),
             default_fonts,
@@ -303,52 +304,8 @@ impl Atlas {
     }
 
     fn reload_skin_fonts(&mut self, root: &Path) {
-        let candidates: [&[&str]; 4] = [
-            &[
-                "Fonts/L2-Regular.ttf",
-                "fonts/L2-Regular.ttf",
-                "Fonts/NotoSans-Regular.ttf",
-                "fonts/NotoSans-Regular.ttf",
-            ],
-            &[
-                "Fonts/L2-Semibold.ttf",
-                "fonts/L2-Semibold.ttf",
-                "Fonts/Exo-SemiBold.ttf",
-                "fonts/Exo-SemiBold.ttf",
-            ],
-            &["Fonts/Exo-Regular.ttf", "fonts/Exo-Regular.ttf"],
-            &[
-                "Fonts/GeosansLight-Bold.ttf",
-                "fonts/GeosansLight-Bold.ttf",
-                "Fonts/GeosansLight.ttf",
-                "fonts/GeosansLight.ttf",
-                "Fonts/Exo-Regular.ttf",
-                "fonts/Exo-Regular.ttf",
-            ],
-        ];
-        let mut combo_embolden = false;
-        self.fonts = self
-            .default_fonts
-            .iter()
-            .cloned()
-            .zip(candidates)
-            .enumerate()
-            .map(|(index, (fallback, files))| {
-                files
-                    .iter()
-                    .find_map(|relative| {
-                        let path = crate::project::join_rel(root, relative);
-                        let face = font(std::fs::read(&path).ok()?).ok()?;
-                        if index == 3 {
-                            combo_embolden = path
-                                .file_name()
-                                .is_some_and(|name| name.eq_ignore_ascii_case("GeosansLight.ttf"));
-                        }
-                        Some(face)
-                    })
-                    .or(fallback)
-            })
-            .collect();
+        let (fonts, combo_embolden) = resolve_skin_fonts(root, &self.default_fonts);
+        self.fonts = fonts;
         self.combo_embolden = combo_embolden;
         self.glyphs.reset();
     }
@@ -602,10 +559,23 @@ impl Atlas {
                 subpixel,
             )
         } else {
-            self.hud_fallback
-                .rasterize(character, size, face == Font::SkinSemibold)
+            Self::skin_fallback_mask(&self.hud_fallback, face, character, size)
         }
     }
+
+    fn skin_fallback_mask(
+        fallback: &HudFallback,
+        face: Font,
+        character: char,
+        size: u16,
+    ) -> (Metrics, Vec<u8>) {
+        fallback.rasterize(
+            character,
+            size,
+            matches!(face, Font::SkinSemibold | Font::Difficulty),
+        )
+    }
+
     pub(super) fn line_bounds(&self, face: Font, size: u16) -> [f32; 2] {
         if face.is_desktop() {
             return self
@@ -627,6 +597,7 @@ impl Atlas {
             Font::SkinSemibold => 1,
             Font::Score => 2,
             Font::SkinCombo => 3,
+            Font::Difficulty => 4,
             Font::Regular | Font::Semibold | Font::Caption | Font::Tabular => 0,
         }
     }
@@ -718,9 +689,103 @@ fn glyph_pixels(width: usize, height: usize, coverage: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Atlas, Font, GLYPH_ROW, Glyph, GlyphCache, Metrics, assets, dilate_glyph, font,
-        glyph_pixels,
+        Atlas, Font, GLYPH_ROW, Glyph, GlyphCache, HudFallback, Metrics, assets,
+        default_skin_fonts, dilate_glyph, font, glyph_pixels, resolve_skin_fonts, safe_skin_path,
     };
+
+    #[test]
+    fn skin_fonts_prefer_l2_semibold_and_allow_manifest_overrides() {
+        let defaults = default_skin_fonts().unwrap();
+        let exo = assets::read_bytes(assets::DEFAULT_EXO).unwrap();
+        let exo_semibold = assets::read_bytes(assets::DEFAULT_EXO_SEMIBOLD).unwrap();
+        let noto = assets::read_bytes(assets::DEFAULT_NOTO_SANS).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("arco-skin-font-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fonts_dir = dir.join("Fonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        // Put distinct fonts under L2-Semibold.ttf (Noto Sans) and Exo-SemiBold.ttf (Exo SemiBold)
+        // so we can verify L2-Semibold wins by default, matching Arcaea skins.
+        std::fs::write(fonts_dir.join("L2-Semibold.ttf"), &noto).unwrap();
+        std::fs::write(fonts_dir.join("Exo-SemiBold.ttf"), &exo_semibold).unwrap();
+        std::fs::write(fonts_dir.join("CustomDiff.ttf"), &exo).unwrap();
+
+        let (resolved, _) = resolve_skin_fonts(&dir, &defaults);
+        assert_eq!(
+            resolved[Atlas::skin_face(Font::Difficulty)]
+                .as_ref()
+                .unwrap()
+                .name(),
+            Some("Noto Sans Regular")
+        );
+        assert_eq!(
+            resolved[Atlas::skin_face(Font::SkinSemibold)]
+                .as_ref()
+                .unwrap()
+                .name(),
+            Some("Noto Sans Regular")
+        );
+
+        // skin.json explicit override wins over default discovery.
+        std::fs::write(
+            dir.join("skin.json"),
+            r#"{"fonts":{"difficulty":"Fonts/CustomDiff.ttf"}}"#,
+        )
+        .unwrap();
+        let (resolved, _) = resolve_skin_fonts(&dir, &defaults);
+        assert_eq!(
+            resolved[Atlas::skin_face(Font::Difficulty)]
+                .as_ref()
+                .unwrap()
+                .name(),
+            Some("Exo Regular")
+        );
+
+        // Unsafe traversal paths in skin.json are ignored and fall back cleanly.
+        assert!(safe_skin_path(&dir, "../outside.ttf").is_none());
+        assert!(safe_skin_path(&dir, "C:/Windows/Fonts/arial.ttf").is_none());
+        std::fs::write(
+            dir.join("skin.json"),
+            r#"{"fonts":{"difficulty":"../outside.ttf"}}"#,
+        )
+        .unwrap();
+        let (resolved, _) = resolve_skin_fonts(&dir, &defaults);
+        assert_eq!(
+            resolved[Atlas::skin_face(Font::Difficulty)]
+                .as_ref()
+                .unwrap()
+                .name(),
+            Some("Noto Sans Regular")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn difficulty_uses_exo_semibold_and_semibold_hud_fallback() {
+        let font_face = Font::Difficulty;
+        assert!(!font_face.is_desktop());
+        let index = Atlas::skin_face(font_face);
+        assert_eq!(index, 4);
+        let fonts = default_skin_fonts().unwrap();
+        let difficulty = fonts[index].as_ref().unwrap();
+        let source = assets::read_bytes(assets::DEFAULT_EXO_SEMIBOLD).unwrap();
+        let semibold = font(source).unwrap();
+        assert_eq!(difficulty.name(), Some("Exo SemiBold"));
+        assert_eq!(difficulty.rasterize('+', 24.), semibold.rasterize('+', 24.));
+
+        let fallback = HudFallback::load().unwrap();
+        for character in ['難', '度', 'あ'] {
+            assert_eq!(difficulty.lookup_glyph_index(character), 0);
+            let (metrics, coverage) =
+                Atlas::skin_fallback_mask(&fallback, font_face, character, 24);
+            assert!(!coverage.is_empty());
+            assert_eq!((metrics, coverage), fallback.rasterize(character, 24, true));
+            assert!(
+                metrics.advance_width > fallback.rasterize(character, 24, false).0.advance_width
+            );
+        }
+    }
 
     #[test]
     fn skin_kern_scales_format_zero_pairs_and_skips_unavailable_pairs() {
@@ -789,37 +854,39 @@ mod tests {
     }
 
     #[test]
-    fn procedural_menu_shapes_have_opaque_interiors_and_expected_edges() {
+    fn procedural_hud_shapes_have_opaque_interiors_and_antialiased_edges() {
         use super::*;
 
-        let [.., mask, diamond] = HUD_SPRITES else {
-            panic!("expected procedural menu shapes at the end of the HUD sprites");
+        let [ribbons @ .., diamond] = HUD_SPRITES else {
+            panic!("expected a diamond at the end of the HUD sprites");
         };
-        assert_eq!(*mask, (Sprite::CutoffMask, 226, 49, &[][..]));
+        assert_eq!(
+            ribbons.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            [
+                Sprite::CutoffPast,
+                Sprite::CutoffPresent,
+                Sprite::CutoffFuture,
+                Sprite::CutoffBeyond,
+                Sprite::CutoffEternal
+            ],
+        );
         assert_eq!(*diamond, (Sprite::Diamond, 24, 24, &[][..]));
-        for &(sprite, width, height, _) in [mask, diamond] {
-            let pixels = procedural_hud_sprite(sprite, width, height);
-            let center = ((height / 2 * width + width / 2) * 4) as usize;
-            assert_eq!(pixels.len(), (width * height * 4) as usize);
-            assert_eq!(&pixels[center..center + 4], &[255; 4]);
-            assert_eq!(pixels[3], 0);
-        }
         let diamond = procedural_hud_sprite(Sprite::Diamond, 24, 24);
+        let center = (12 * 24 + 12) * 4;
+        assert_eq!(diamond.len(), 24 * 24 * 4);
+        assert_eq!(&diamond[center..center + 4], &[255; 4]);
+        assert_eq!(diamond[3], 0);
         assert_eq!(diamond[(24 + 11) * 4 + 3], 0);
         assert_eq!(diamond[(2 * 24 + 11) * 4 + 3], 255);
-        let mask = procedural_hud_sprite(Sprite::CutoffMask, 226, 49);
-        assert!(
-            mask.chunks_exact(4)
-                .any(|pixel| (1..255).contains(&pixel[3]))
-        );
-        for &(sprite, width, height, _) in &HUD_SPRITES[..HUD_SPRITES.len() - 2] {
+        for &(sprite, width, height, _) in ribbons {
             let ribbon = procedural_hud_sprite(sprite, width, height);
+            assert_eq!(ribbon.len(), (width * height * 4) as usize);
+            assert_eq!(ribbon[3], 0);
+            assert_eq!(ribbon[(width * 4 - 1) as usize], 255);
             assert!(
                 ribbon
-                    .iter()
-                    .skip(3)
-                    .step_by(4)
-                    .eq(mask.iter().skip(3).step_by(4))
+                    .chunks_exact(4)
+                    .any(|pixel| (1..255).contains(&pixel[3]))
             );
         }
     }
@@ -975,11 +1042,33 @@ fn decode(bytes: &[u8]) -> io::Result<RgbaImage> {
 
 fn thumbnail_tile(slot: usize) -> Tile {
     let [width, height] = THUMBNAIL_SIZE;
+    let col = slot as u32 % 8;
+    let row = slot as u32 / 8;
     Tile {
-        x: 1 + slot as u32 * (width + 2),
-        y: THUMBNAIL_ROW,
+        x: 1 + col * (width + 2),
+        y: THUMBNAIL_ROW + 1 + row * (height + 2),
         width,
         height,
+    }
+}
+
+#[test]
+fn widescreen_thumbnails_use_sixteen_disjoint_atlas_slots() {
+    let tiles = std::array::from_fn::<_, THUMBNAIL_SLOTS, _>(thumbnail_tile);
+    assert_eq!(tiles.len(), 16);
+    assert_eq!([tiles[0].x, tiles[0].y], [1, 3837]);
+    assert_eq!([tiles[8].x, tiles[8].y], [1, 3965]);
+    for (index, a) in tiles.iter().enumerate() {
+        assert_eq!([a.width, a.height], [224, 126]);
+        assert!(a.x + a.width < SIZE && a.y + a.height < HEIGHT);
+        for b in &tiles[..index] {
+            assert!(
+                a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y
+            );
+        }
     }
 }
 
@@ -990,11 +1079,23 @@ fn prepare_thumbnail(source: &Thumbnail) -> Option<RgbaImage> {
         Thumbnail::File(path) => crate::project::load_image(path).ok(),
     }?;
     let [width, height] = THUMBNAIL_SIZE;
-    let image = image::imageops::thumbnail(&image, width, height);
-    let mut canvas = RgbaImage::new(width, height);
-    let [left, top] = [(width - image.width()) / 2, (height - image.height()) / 2];
-    image::imageops::replace(&mut canvas, &image, i64::from(left), i64::from(top));
-    Some(canvas)
+    let [source_width, source_height] = [u64::from(image.width()), u64::from(image.height())];
+    let [width_ratio, height_ratio] = [u64::from(width), u64::from(height)];
+    let crop_width = source_width.min((source_height * width_ratio / height_ratio).max(1));
+    let crop_height = source_height.min((source_width * height_ratio / width_ratio).max(1));
+    let crop = image::imageops::crop_imm(
+        &image,
+        ((source_width - crop_width) / 2) as u32,
+        ((source_height - crop_height) / 2) as u32,
+        crop_width as u32,
+        crop_height as u32,
+    );
+    Some(image::imageops::resize(
+        &*crop,
+        width,
+        height,
+        FilterType::Triangle,
+    ))
 }
 
 fn fit(image: RgbaImage, limit: u32) -> RgbaImage {
@@ -1057,11 +1158,122 @@ fn default_skin_fonts() -> io::Result<Vec<Option<Arc<fontdue::Font>>>> {
     let exo = load(assets::DEFAULT_EXO)?;
     Ok(vec![
         Some(load(assets::DEFAULT_NOTO_SANS)?),
-        // Fall through to system Semibold so default skin badges/artists keep semibold weight.
+        // Fall through to the semibold HUD fallback for the default skin's artist label.
         None,
         Some(exo.clone()),
         Some(exo),
+        Some(load(assets::DEFAULT_EXO_SEMIBOLD)?),
     ])
+}
+
+fn skin_manifest_fonts(root: &Path) -> [Option<String>; 5] {
+    let Ok(bytes) = std::fs::read(root.join("skin.json")) else {
+        return Default::default();
+    };
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Default::default();
+    };
+    let Some(fonts) = value.get("fonts").and_then(serde_json::Value::as_object) else {
+        return Default::default();
+    };
+    const KEYS: [&str; 5] = ["title", "artist", "score", "combo", "difficulty"];
+    KEYS.map(|key| {
+        fonts
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn safe_skin_path(root: &Path, relative: &str) -> Option<std::path::PathBuf> {
+    let mut path = root.to_path_buf();
+    let mut segments = 0usize;
+    for part in relative.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return None;
+        }
+        path.push(part);
+        segments += 1;
+    }
+    (segments > 0).then_some(path)
+}
+
+fn resolve_skin_fonts(
+    root: &Path,
+    default_fonts: &[Option<Arc<fontdue::Font>>],
+) -> (Vec<Option<Arc<fontdue::Font>>>, bool) {
+    let manifest = skin_manifest_fonts(root);
+    let candidates: [&[&str]; 5] = [
+        &[
+            "Fonts/L2-Regular.ttf",
+            "fonts/L2-Regular.ttf",
+            "Fonts/NotoSans-Regular.ttf",
+            "fonts/NotoSans-Regular.ttf",
+        ],
+        &[
+            "Fonts/L2-Semibold.ttf",
+            "fonts/L2-Semibold.ttf",
+            "Fonts/Exo-SemiBold.ttf",
+            "fonts/Exo-SemiBold.ttf",
+        ],
+        &["Fonts/Exo-Regular.ttf", "fonts/Exo-Regular.ttf"],
+        &[
+            "Fonts/GeosansLight-Bold.ttf",
+            "fonts/GeosansLight-Bold.ttf",
+            "Fonts/GeosansLight.ttf",
+            "fonts/GeosansLight.ttf",
+            "Fonts/Exo-Regular.ttf",
+            "fonts/Exo-Regular.ttf",
+        ],
+        &[
+            "Fonts/L2-Semibold.ttf",
+            "fonts/L2-Semibold.ttf",
+            "Fonts/Exo-SemiBold.ttf",
+            "fonts/Exo-SemiBold.ttf",
+        ],
+    ];
+    let mut combo_embolden = false;
+    let fonts = default_fonts
+        .iter()
+        .cloned()
+        .zip(manifest)
+        .zip(candidates)
+        .enumerate()
+        .map(|(index, ((fallback, explicit), files))| {
+            let load_at = |path: &Path| {
+                let face = font(std::fs::read(path).ok()?).ok()?;
+                Some((face, path.to_path_buf()))
+            };
+            let resolved = explicit
+                .as_deref()
+                .and_then(|relative| safe_skin_path(root, relative))
+                .and_then(|path| load_at(&path))
+                .or_else(|| {
+                    files.iter().find_map(|relative| {
+                        let path = crate::project::join_rel(root, relative);
+                        load_at(&path)
+                    })
+                });
+            match resolved {
+                Some((face, path)) => {
+                    if index == 3 {
+                        combo_embolden = path
+                            .file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("GeosansLight.ttf"));
+                    }
+                    Some(face)
+                }
+                None => fallback,
+            }
+        })
+        .collect();
+    (fonts, combo_embolden)
 }
 
 fn load_first_skin_image(
@@ -1135,11 +1347,10 @@ const HUD_SPRITES: &[(Sprite, u32, u32, &[&str])] = &[
         49,
         &["UI/Difficulties/CutoffEternal.png", "img/cutoff_dia_4.png"],
     ),
-    (Sprite::CutoffMask, 226, 49, &[]),
     (Sprite::Diamond, 24, 24, &[]),
 ];
 
-/// Procedural HUD ribbons and menu-only shapes.
+/// Procedural HUD ribbons and difficulty menu diamond.
 fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     if sprite == Sprite::Diamond {
@@ -1163,18 +1374,13 @@ fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
             Sprite::CutoffFuture => [124.0, 82.0, 122.0],
             Sprite::CutoffBeyond => [156.0, 42.0, 62.0],
             Sprite::CutoffEternal => [92.0, 80.0, 134.0],
-            Sprite::CutoffMask => [255.0; 3],
             _ => return pixels,
         };
         // 45-degree slanted left edge (matching Arcaea cutoff_dia sprites) and flat right edge.
-        let slant = height as f32;
+        let slant = height as f32 * CUTOFF_SLOPE;
         for y in 0..height {
             let left_edge = slant * (1.0 - (y as f32 + 0.5) / height as f32);
-            let shade = if sprite == Sprite::CutoffMask {
-                1.0
-            } else {
-                0.92 + 0.14 * (1.0 - y as f32 / height as f32)
-            };
+            let shade = 0.92 + 0.14 * (1.0 - y as f32 / height as f32);
             let rgb = base.map(|channel| (channel * shade).clamp(0.0, 255.0) as u8);
             for x in 0..width {
                 let dist = (x as f32 + 0.5) - left_edge + 0.5;

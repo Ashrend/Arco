@@ -107,7 +107,6 @@ pub enum Sprite {
     CutoffFuture,
     CutoffBeyond,
     CutoffEternal,
-    CutoffMask,
     Diamond,
     Thumb,
 }
@@ -140,6 +139,7 @@ pub enum Font {
     /// Gameplay combo label typeface, with an OFL fallback in the default skin shipped with Arco.
     SkinCombo,
     Tabular,
+    Difficulty,
 }
 
 impl Font {
@@ -197,6 +197,7 @@ pub enum Align {
 
 #[derive(Clone, Copy, Debug)]
 pub struct EditMark {
+    pub field: TextField,
     pub cursor: usize,
     pub selection: [usize; 2],
     pub preedit: bool,
@@ -442,7 +443,7 @@ impl SettingsPage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextField {
     Velocity,
     BaseBpm,
@@ -477,7 +478,7 @@ pub enum TextField {
     ExternalToolParam(u16),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RadialField {
     Title,
     Label,
@@ -535,7 +536,7 @@ pub enum SonglistPage {
     Difficulties,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SonglistField {
     Id,
     Index,
@@ -592,6 +593,7 @@ pub enum Action {
     Difficulty(u8),
     Show(Panel),
     Close,
+    DismissPanel,
     Edit(TextField),
     Create(Tool),
     ToggleArcLine,
@@ -635,7 +637,6 @@ pub enum Action {
     SpectrumFloor,
     SpectrumGain,
     SpectrumOpacity,
-    ToggleArcadeCompat,
     ToggleAutoAudioLatency,
     AudioApi,
     SelectAudioApi(u8),
@@ -744,6 +745,8 @@ pub struct Frame {
     pub toggle_motion: Option<(Action, f32)>,
     pub dropdown_motion: f32,
     hits_only: bool,
+    capture_flyout: bool,
+    flyout_above: Option<bool>,
 }
 
 /// Room for a typical editor or settings frame so neither list grows while drawing.
@@ -875,6 +878,18 @@ impl Frame {
     /// A frame for pointer paths: it records the same hit regions as `new` and skips every paint.
     pub fn hits_only(pointer: Option<[f32; 2]>, down: Option<Action>) -> Self {
         Self::with_capacity(pointer, down, true)
+    }
+
+    /// Evaluate the active panel layout while recording only its flyout.
+    pub fn flyout_snapshot() -> Self {
+        Self {
+            capture_flyout: true,
+            ..Self::hits_only(None, None)
+        }
+    }
+
+    pub fn into_flyout_snapshot(self) -> Option<(bool, Vec<Paint>)> {
+        Some((self.flyout_above?, self.paint))
     }
 
     fn with_capacity(pointer: Option<[f32; 2]>, down: Option<Action>, hits_only: bool) -> Self {
@@ -1364,7 +1379,30 @@ impl Frame {
         )
     }
 
+    pub fn flyout_content(&mut self, above: bool, draw: impl FnOnce(&mut Self)) {
+        if self.capture_flyout {
+            self.flyout_above = Some(above);
+            self.hits_only = false;
+            if self.transform.is_some() {
+                self.emit(Paint::Transform(self.transform));
+            }
+            draw(self);
+            if self.transform.is_some() {
+                self.emit(Paint::Transform(None));
+            }
+            self.hits_only = true;
+        } else {
+            draw(self);
+        }
+    }
+
     pub fn flyout_layer(&mut self, rect: Rect, anchor_y: f32, draw: impl FnOnce(&mut Self)) {
+        self.flyout_content(rect.y < anchor_y, |frame| {
+            frame.draw_flyout_layer(rect, anchor_y, draw);
+        });
+    }
+
+    fn draw_flyout_layer(&mut self, rect: Rect, anchor_y: f32, draw: impl FnOnce(&mut Self)) {
         let left = self.dropdown_motion;
         if left <= 0. {
             self.flyout(rect);
@@ -2282,32 +2320,11 @@ impl Frame {
         glowing: bool,
     ) {
         let position = position.clamp(0., 1.);
-        let y = rect.center()[1];
         if action == Action::Seek {
-            if self.paints() {
-                let x = rect.x + rect.width * position;
-                let bar_h = if glowing { 5.0 } else { 4. };
-                self.fill(
-                    Rect::new(rect.x, y - bar_h * 0.5, x - rect.x, bar_h),
-                    [255; 4],
-                );
-                if glowing {
-                    self.image(Rect::new(x - 17., y - 17., 34., 34.), Sprite::ProgressGlow);
-                } else {
-                    self.tint(
-                        Rect::new(x - 9., y - 9., 18., 18.),
-                        Sprite::Knob,
-                        if enabled {
-                            [255; 4]
-                        } else {
-                            [200, 200, 200, 128]
-                        },
-                    );
-                }
-            }
-            self.control(Rect::new(rect.x, y - 9., rect.width, 18.), action, enabled);
+            self.seek_slider(rect, position, enabled, glowing, 1.);
             return;
         }
+        let y = rect.center()[1];
         let track = Rect::new(rect.x + 12., y - 3., rect.width - 24., 6.);
         if self.paints() {
             let x = track.x + track.width * position;
@@ -2344,6 +2361,45 @@ impl Frame {
         self.control(
             Rect::new(track.x, rect.y, track.width, rect.height),
             action,
+            enabled,
+        );
+    }
+
+    pub(super) fn seek_slider(
+        &mut self,
+        rect: Rect,
+        position: f32,
+        enabled: bool,
+        glowing: bool,
+        scale: f32,
+    ) {
+        let y = rect.center()[1];
+        if self.paints() {
+            let x = rect.x + rect.width * position.clamp(0., 1.);
+            let bar_h = if glowing { 5. } else { 4. } * scale;
+            self.fill(
+                Rect::new(rect.x, y - bar_h * 0.5, x - rect.x, bar_h),
+                [255; 4],
+            );
+            let radius = if glowing { 17. } else { 9. } * scale;
+            let knob = Rect::new(x - radius, y - radius, 2. * radius, 2. * radius);
+            if glowing {
+                self.image(knob, Sprite::ProgressGlow);
+            } else {
+                self.tint(
+                    knob,
+                    Sprite::Knob,
+                    if enabled {
+                        [255; 4]
+                    } else {
+                        [200, 200, 200, 128]
+                    },
+                );
+            }
+        }
+        self.control(
+            Rect::new(rect.x, y - 9. * scale, rect.width, 18. * scale),
+            Action::Seek,
             enabled,
         );
     }

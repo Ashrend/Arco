@@ -68,10 +68,10 @@ impl ChartView {
     pub(super) fn locale(&self) -> arco_presentation::ui::FontLocale {
         self.preferences.ui_locale
     }
-    pub fn open(path: Option<PathBuf>, compat: bool) -> Result<Self, Box<dyn Error>> {
+    pub fn open(path: Option<PathBuf>) -> Result<Self, Box<dyn Error>> {
         match path {
             Some(path) => {
-                let (document, decoded) = Document::open_mode(&path, compat)?;
+                let (document, decoded) = Document::open(&path)?;
                 Ok(Self::from_open(Some(document), decoded))
             }
             None => {
@@ -293,9 +293,6 @@ impl ChartView {
             self.advance(Instant::now());
         }
         self.preferences = preferences.clone();
-        if let Some(project) = self.document.as_mut().and_then(|doc| doc.project.as_mut()) {
-            project.arcade_compat_mode = preferences.arcade_compat_mode;
-        }
         self.audio
             .configure(&preferences.audio_output, preferences.auto_audio_latency);
         self.audio.set_volumes(
@@ -940,7 +937,15 @@ impl ChartView {
         } else {
             i18n::builtin(self.editor.status(), locale)
         };
-        i18n::window_title(locale, self.time().0, name, dirty, group, status)
+        i18n::window_title(
+            locale,
+            crate::version::DISPLAY_VERSION,
+            self.time().0,
+            name,
+            dirty,
+            group,
+            status,
+        )
     }
 }
 
@@ -965,11 +970,11 @@ mod tests {
         fs::create_dir(&root).unwrap();
         // PCM16 mono WAV with a single silent sample.
         fs::write(root.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
-        let mut view = ChartView::open(Some(root.clone()), false).unwrap();
+        let mut view = ChartView::open(Some(root.clone())).unwrap();
         let first_check = view.last_autosave + Duration::from_secs(30);
         assert_eq!(view.maintain_autosave(first_check), None);
         assert!(view.autosave_job.is_none());
-        let dir = root.join("project.arco/Autosave");
+        let dir = root.join("Arcade/Autosave");
         assert!(!dir.exists());
 
         view.editor.set_audio_offset(12).unwrap();

@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn arc_color_names_preserve_aff_indices() {
-        let chart = ChartView::open(None, false).unwrap();
+        let chart = ChartView::open(None).unwrap();
         for (index, names) in [
             ["0", "蓝", "藍", "青", " Blue "],
             ["1", "红", "紅", "赤", "red"],

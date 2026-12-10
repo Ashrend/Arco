@@ -11,7 +11,7 @@ impl ViewportWindow {
         frame: &mut Frame,
         layout: &Layout,
         menu: MarkingMenu,
-    ) {
+    ) -> [f32; 2] {
         let locale = frame.font_locale;
         let pointer = self.marking_pointer(menu, layout);
         let joints = self.ui.menu_joints.iter().copied().chain([menu.origin]);
@@ -26,7 +26,11 @@ impl ViewportWindow {
             frame.tint(Rect::new(x - 5., y - 5., 10., 10.), Sprite::Knob, trace);
         }
 
-        frame.block(layout.bounds);
+        if menu.pinned {
+            frame.region(layout.bounds, Action::CloseMarkingMenu);
+        } else {
+            frame.block(layout.bounds);
+        }
         let alpha = 255;
         let items = &self.ui.menu_items;
         let wheel = Wheel::for_menu(items, menu.origin, layout.bounds);
@@ -69,6 +73,7 @@ impl ViewportWindow {
         };
         wheel.hub_text(frame, title, detail, alpha);
         wheel.hub_action(frame, Action::CloseMarkingMenu);
+        wheel.ring.center
     }
 
     pub(in crate::platform::ui) fn marking_pointer(

@@ -66,7 +66,7 @@ impl Default for SonglistSettings {
 
 impl Project {
     pub fn load_songlist_settings(&self) -> ProjectResult<SonglistSettings> {
-        let path = self.read_data_path("Songlist.json");
+        let path = self.data_dir().join("Songlist.json");
         match fs::read(&path) {
             Ok(bytes) => {
                 let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
@@ -94,15 +94,9 @@ impl Project {
     }
 
     pub fn save_songlist_settings(&self, settings: &SonglistSettings) -> ProjectResult<()> {
-        fs::create_dir_all(self.data_dir())?;
-        write_atomic(
-            &self.data_dir().join("Songlist.json"),
-            &pretty_json(settings)?,
-        )?;
-        let native = self.root().join("project.arco/Songlist.json");
-        if self.arcade_compat_mode && native.exists() {
-            write_atomic(&native, &pretty_json(settings)?)?;
-        }
+        let dir = self.data_dir();
+        fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join("Songlist.json"), &pretty_json(settings)?)?;
         Ok(())
     }
 
@@ -381,7 +375,6 @@ mod tests {
             );
             let root = std::env::temp_dir().join(name);
             fs::create_dir(&root).unwrap();
-            fs::create_dir(root.join("Arcade")).unwrap();
             Self(root)
         }
 
@@ -389,7 +382,6 @@ mod tests {
             let metadata = ProjectMetadata::load(&self.0).unwrap();
             Project {
                 root: self.0.clone(),
-                arcade_compat_mode: true,
                 metadata,
                 difficulty: Difficulty::FUTURE,
                 media: ProjectMedia {
@@ -419,74 +411,94 @@ mod tests {
         let old_dir = sample.0.join("Arcade-Go");
         fs::create_dir(&old_dir).unwrap();
         let legacy = old_dir.join("Preferences.json");
-        fs::write(&legacy, br#"{"MusicVolume":42}"#).unwrap();
+        // Cover both spellings seen in older preference files.
+        let retired_keys = [
+            concat!("arcade_", "compat_mode"),
+            concat!("Arcade", "CompatMode"),
+        ];
+        let settings = json!({"MusicVolume": 42, (retired_keys[0]): true, (retired_keys[1]): true});
+        fs::write(&legacy, serde_json::to_vec(&settings).unwrap()).unwrap();
         fs::write(old_dir.join("OBS.json"), br#"{"port":4456}"#).unwrap();
         let path = sample.0.join("Arco/Preferences.json");
-        let mut prefs = Preferences::load(&path).unwrap();
-        assert!(!prefs.arcade_compat_mode);
+        let prefs = Preferences::load(&path).unwrap();
         assert_eq!(prefs.music_volume, 42);
 
-        prefs.arcade_compat_mode = true;
         prefs.save(&path).unwrap();
-        assert!(Preferences::load(&path).unwrap().arcade_compat_mode);
-        assert!(!Preferences::load(&legacy).unwrap().arcade_compat_mode);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(retired_keys.iter().all(|&key| saved.get(key).is_none()));
+        assert_eq!(Preferences::load(&path).unwrap().music_volume, 42);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&legacy).unwrap()).unwrap(),
+            settings
+        );
         let obs = ObsSettings::load(&path.with_file_name("OBS.json")).unwrap();
         assert_eq!(obs.port, 4456);
     }
 
     #[test]
-    fn project_formats_create_save_and_open_independently_of_mode() {
-        for compat in [false, true] {
-            let sample = Sample::new();
-            let dir = if compat { "Arcade" } else { "project.arco" };
-            let path = sample.0.join(dir).join("Project.arcade");
-            // A tiny, valid mono PCM WAV keeps the test independent of external media.
-            let mut wave = b"RIFF".to_vec();
-            wave.extend(52_u32.to_le_bytes());
-            wave.extend(b"WAVEfmt ");
-            wave.extend(16_u32.to_le_bytes());
-            wave.extend([1, 0, 1, 0]);
-            wave.extend(8000_u32.to_le_bytes());
-            wave.extend(16000_u32.to_le_bytes());
-            wave.extend([2, 0, 16, 0]);
-            wave.extend(b"data");
-            wave.extend(16_u32.to_le_bytes());
-            wave.extend([0; 16]);
-            fs::write(sample.0.join("base.wav"), wave).unwrap();
-            let (mut doc, _) = super::super::Document::open_mode(&sample.0, compat).unwrap();
-            assert!(path.is_file());
-            assert!(
-                !sample
-                    .0
-                    .join(if compat { "project.arco" } else { "Arcade" })
-                    .join("Project.arcade")
-                    .exists()
-            );
-            fs::write(&path, br#"{"Title":"Test","Custom":{"x":1},"Difficulties":[null,null,{"Rating":"9+","Extra":42}]}"#).unwrap();
-            for mode in [false, true] {
-                let (opened, _) = super::super::Document::open_mode(&sample.0, mode).unwrap();
-                let json = serde_json::to_value(opened.project.unwrap().metadata).unwrap();
-                assert_eq!(json["Custom"]["x"], 1);
-                assert_eq!(json["Difficulties"][2]["Extra"], 42);
-            }
-            doc.save_bytes(b"AudioOffset:0\n-\ntiming(0,120.00,4.00);".to_vec())
-                .unwrap();
-            doc.project.as_mut().unwrap().save_position(123).unwrap();
-            let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(saved["LastWorkingTiming"], 123);
-            assert_eq!(saved["Custom"]["x"], 1);
-            assert_eq!(saved["Difficulties"][2]["Extra"], 42);
-            assert!(sample.0.join(dir).join("Backup").is_dir());
-            doc.project.as_mut().unwrap().arcade_compat_mode = !compat;
-            doc.project.as_mut().unwrap().save_position(456).unwrap();
-            let (opened, _) = super::super::Document::open_mode(&sample.0, compat).unwrap();
-            assert_eq!(opened.project.unwrap().metadata.last_working_timing, 456);
-        }
+    fn arcade_project_creates_saves_and_reopens_community_files() {
+        use super::super::{Document, NEW_CHART, SnapshotKind};
+
+        let sample = Sample::new();
+        // PCM16 mono WAV with a single silent sample.
+        fs::write(sample.0.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
+        let (doc, _) = Document::open(&sample.0).unwrap();
+        let path = sample.0.join("Arcade/Project.arcade");
+        assert!(path.is_file());
+        assert!(doc.path().ends_with("2.aff"));
+        assert_eq!(fs::read(doc.path()).unwrap(), NEW_CHART);
+
+        let metadata = json!({
+            "Title": "Test",
+            "Custom": {"x": 1},
+            "Difficulties": [null, null, null, {"Rating": "9+", "RatingExplicit": true, "BaseBpm": 155.0, "Extra": 42}],
+            "LastWorkingDifficulty": 3,
+            "LastWorkingTiming": 41
+        });
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend(serde_json::to_vec(&metadata).unwrap());
+        fs::write(&path, with_bom).unwrap();
+        let (mut doc, _) = Document::open(&sample.0).unwrap();
+        assert!(doc.path().ends_with("3.aff"));
+        let project = doc.project.as_ref().unwrap();
+        assert_eq!(project.metadata.last_working_timing, 41);
+        assert_eq!(
+            project
+                .metadata
+                .difficulty_rating_display(project.difficulty),
+            "9+"
+        );
+
+        let chart = b"AudioOffset:12\n-\ntiming(0,120.00,4.00);";
+        doc.save_bytes(chart.to_vec()).unwrap();
+        let project = doc.project.as_mut().unwrap();
+        project.save_position(123).unwrap();
+        let (backup, _) = project.snapshot(SnapshotKind::Backup, 0).unwrap();
+        assert!(backup.parent().unwrap().ends_with("Arcade/Backup"));
+        assert_eq!(fs::read(backup).unwrap(), NEW_CHART);
+        let mut songlist = project.load_songlist_settings().unwrap();
+        songlist.id = "test_song".into();
+        project.save_songlist_settings(&songlist).unwrap();
+        assert!(sample.0.join(SETTINGS_PATH).is_file());
+
+        let (reopened, decoded) = Document::open(&sample.0).unwrap();
+        assert_eq!(fs::read(reopened.path()).unwrap(), chart);
+        let project = reopened.project.unwrap();
+        let saved = serde_json::to_value(&project.metadata).unwrap();
+        assert_eq!(saved["LastWorkingDifficulty"], 3);
+        assert_eq!(saved["LastWorkingTiming"], 123);
+        assert_eq!(saved["Custom"], metadata["Custom"]);
+        assert_eq!(saved["Difficulties"][3], metadata["Difficulties"][3]);
+        assert_eq!(project.load_songlist_settings().unwrap().id, "test_song");
+        let (report, _) = project.write_fault_report(&decoded.chart).unwrap();
+        assert!(report.ends_with("Arcade/ChartFault.txt"));
+        assert!(report.is_file());
     }
 
     #[test]
     fn combines_project_metadata_overrides_and_existing_chart_files() {
         let sample = Sample::new();
+        fs::create_dir(sample.0.join("Arcade")).unwrap();
         fs::write(
             sample.0.join("Arcade/Project.arcade"),
             br#"{

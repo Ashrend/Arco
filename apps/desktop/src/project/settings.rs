@@ -114,7 +114,6 @@ impl AudioSyncMode {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
-    pub arcade_compat_mode: bool,
     pub appearance: Appearance,
     #[serde(with = "locale_tag")]
     pub ui_locale: arco_presentation::ui::FontLocale,
@@ -148,6 +147,7 @@ pub struct Preferences {
     pub chart_sort_mode: u8,
     pub skin_folder: Option<PathBuf>,
     pub selected_side: String,
+    pub selected_note_side: Option<String>,
     pub selected_note: Option<String>,
     pub selected_theme: Option<String>,
     pub selected_background: Option<String>,
@@ -165,7 +165,6 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            arcade_compat_mode: false,
             appearance: Appearance::System,
             ui_locale: Default::default(),
             pin_properties: false,
@@ -196,6 +195,7 @@ impl Default for Preferences {
             chart_sort_mode: 0,
             skin_folder: None,
             selected_side: String::new(),
+            selected_note_side: None,
             selected_note: None,
             selected_theme: None,
             selected_background: None,
@@ -279,10 +279,24 @@ impl Preferences {
             None
         };
         let mut settings: Self = serde_json::from_value(json)?;
+        if let Some(side) = &mut settings.selected_note_side {
+            side.make_ascii_lowercase();
+            if !matches!(side.as_str(), "light" | "conflict") {
+                settings.selected_note_side = None;
+            }
+        }
         if let Some((follow, strict)) = sync {
             settings.set_legacy_audio_sync(follow, strict);
         }
         Ok(settings)
+    }
+
+    pub fn set_skin_folder(&mut self, folder: Option<PathBuf>) {
+        self.skin_folder = folder;
+        self.selected_background = None;
+        self.external_background = None;
+        self.selected_note = None;
+        self.selected_theme = None;
     }
 
     pub fn set_audio_sync_mode(&mut self, mode: AudioSyncMode) {
@@ -391,6 +405,30 @@ mod locale_tag {
 mod tests {
     use super::*;
     use arco_presentation::ui::FontLocale;
+
+    #[test]
+    fn note_side_loads_old_preferences_and_normalizes_explicit_values() {
+        for (raw, expected) in [
+            (r#"{"SelectedSide":"conflict"}"#, None),
+            (r#"{"SelectedNoteSide":null}"#, None),
+            (r#"{"SelectedNoteSide":""}"#, None),
+            (r#"{"SelectedNoteSide":"Colorless"}"#, None),
+            (r#"{"SelectedNoteSide":"LiGhT"}"#, Some("light")),
+            (r#"{"SelectedNoteSide":"CONFLICT"}"#, Some("conflict")),
+        ] {
+            let preferences = Preferences::decode(raw.as_bytes()).unwrap();
+            assert_eq!(preferences.selected_note_side.as_deref(), expected);
+            let saved = serde_json::to_vec(&preferences).unwrap();
+            assert_eq!(
+                Preferences::decode(&saved)
+                    .unwrap()
+                    .selected_note_side
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn legacy_audio_flags_migrate_and_the_new_mode_takes_precedence() {
         for (raw, expected) in [

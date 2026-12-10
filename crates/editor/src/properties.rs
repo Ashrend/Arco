@@ -7,7 +7,7 @@ use arco_chart::{
 
 use super::{EditError, Editor, Transaction, batch::valid_time, draft};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PropertyField {
     Timing,
     EndTiming,

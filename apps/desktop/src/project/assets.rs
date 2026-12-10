@@ -11,6 +11,7 @@ const INSTALL_HINT: &str = "请保持 Arco_Data 目录与 Arco.exe 位于同一�
 
 pub(crate) const DEFAULT_COVER: &str = "skins/Arco/UI/UnknownCover.png";
 pub(crate) const DEFAULT_EXO: &str = "skins/Arco/Fonts/Exo-Regular.ttf";
+pub(crate) const DEFAULT_EXO_SEMIBOLD: &str = "skins/Arco/Fonts/Exo-SemiBold.ttf";
 pub(crate) const DEFAULT_NOTO_SANS: &str = "skins/Arco/Fonts/NotoSans-Regular.ttf";
 pub(crate) const DEFAULT_TAP: &str = "skins/Arco/Sound/Tap.wav";
 pub(crate) const DEFAULT_ARC: &str = "skins/Arco/Sound/Arc.wav";
@@ -198,6 +199,7 @@ mod tests {
             "fonts/IBMPlexSansJP-SemiBold.otf",
             "hud/SongInfoFallback.otf",
             DEFAULT_EXO,
+            DEFAULT_EXO_SEMIBOLD,
             DEFAULT_NOTO_SANS,
             DEFAULT_TAP,
             DEFAULT_ARC,
@@ -220,5 +222,15 @@ mod tests {
         {
             assert!(root.join(&relative).is_file(), "Missing asset {relative}");
         }
+        let bytes = fs::read(root.join(DEFAULT_EXO_SEMIBOLD)).unwrap();
+        assert!(bytes.starts_with(&[0, 1, 0, 0]));
+        let face = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
+        assert!(
+            ('A'..='Z')
+                .chain('a'..='z')
+                .chain('0'..='9')
+                .chain(['-', '+'])
+                .all(|ch| face.lookup_glyph_index(ch) != 0)
+        );
     }
 }

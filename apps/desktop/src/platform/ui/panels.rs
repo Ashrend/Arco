@@ -4,9 +4,9 @@ use arco_chart::TimingGroupId;
 use arco_editor::{Property, PropertyField, PropertyState, ReselectField};
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
-    Action, Align, CUTOFF_SLOPE, CUTOFF_SPRITES, DIFFICULTY_OUTLINES, Elevation, FluentColumn,
-    Font, Frame, Layout, Panel, Rect, ScrollKind, SegmentedItem, SettingsPage, Sprite, TextEffect,
-    TextField, TimingPanelTab, drawer_rect, song_difficulty_cutoff, tokens,
+    Action, Align, Color, EditMark, Elevation, FluentColumn, Font, Frame, Layout, Paint, Panel,
+    Rect, ScrollKind, SegmentedItem, SettingsPage, Sprite, TextField, TimingPanelTab, drawer_rect,
+    song_cover_rect, song_difficulty_cutoff, tokens,
 };
 use arco_protocol::AgentPermissionMode;
 use arco_script::ScriptToolKind;
@@ -46,22 +46,27 @@ const EXTERNAL_TOOL_ROW: f32 = 60.;
 pub(super) const SIDES: [&str; 4] = ["light", "conflict", "colorless", "lephon"];
 
 impl ViewportWindow {
-    pub(super) fn draw_ui_panels(&self, frame: &mut Frame, layout: &Layout, now: Instant) {
+    pub(super) fn properties_visible(&self) -> bool {
+        self.chart.document.is_some()
+            && (self.preferences.pin_properties
+                || (self.ui.menu.is_none()
+                    && (!self.chart.editor.selection().is_empty()
+                        || self.ui.panel == Some(Panel::Properties))))
+    }
+
+    pub(super) fn draw_ui_panels(
+        &self,
+        frame: &mut Frame,
+        layout: &Layout,
+        now: Instant,
+        properties_paint: Option<&mut Option<super::PropertiesPaintRange>>,
+    ) {
         let player = layout.player;
         let opacity = (1. - player).clamp(0., 1.);
         let interactive = !self.ui.playback.player && player < 0.01;
         let left_shift = (layout.left_rail + Layout::PROPERTIES) * player;
-        let props = self.chart.document.is_some()
-            && (self.preferences.pin_properties
-                || (self.ui.menu.is_none()
-                    && (!self.chart.editor.selection().is_empty()
-                        || self.ui.panel == Some(Panel::Properties))));
-        if self.preferences.ui_motion
-            && let Some(closing) = &self.ui.closing_panel
-        {
-            closing.draw(frame, layout, now);
-        }
-        if props {
+        if self.properties_visible() {
+            let start = frame.paint.len();
             frame.motion_layer([-left_shift, 0.], [0.; 2], 1., opacity, interactive, |f| {
                 let amount = if self.ui.panel == Some(Panel::Properties) {
                     self.overlay_amount(OverlayMotion::Utility, self.ui.panel_opened, now)
@@ -81,6 +86,24 @@ impl ViewportWindow {
                     |f| self.draw_properties(f, layout),
                 );
             });
+            if self.preferences.ui_motion
+                && interactive
+                && let Some(snapshot) = properties_paint
+            {
+                *snapshot = Some(super::PropertiesPaintRange {
+                    center: self.panel_pivot(layout, Panel::Properties),
+                    range: start..frame.paint.len(),
+                });
+            }
+        } else if self.preferences.ui_motion
+            && let Some(closing) = &self.ui.closing_properties
+        {
+            closing.draw(frame, layout);
+        }
+        if self.preferences.ui_motion
+            && let Some((_, closing)) = &self.ui.closing_panel
+        {
+            closing.draw(frame, layout);
         }
         if let Some(panel) = self.ui.panel.filter(|&panel| panel != Panel::Properties) {
             let motion = OverlayMotion::panel(panel);
@@ -93,7 +116,8 @@ impl ViewportWindow {
             frame.motion_layer([0.; 2], [0.; 2], 1., opacity, interactive, |frame| {
                 if motion == OverlayMotion::Modal {
                     frame.motion_layer([0.; 2], [0.; 2], 1., 1. - opening, true, |frame| {
-                        frame.scrim(layout.bounds)
+                        frame.scrim(layout.bounds);
+                        frame.region(layout.bounds, Action::DismissPanel);
                     });
                 }
                 motion.draw(
@@ -109,7 +133,7 @@ impl ViewportWindow {
         if self.preferences.ui_motion
             && let Some(closing) = &self.ui.closing_menu
         {
-            closing.draw(frame, layout, now);
+            closing.draw(frame, layout);
         }
         if let Some(menu) = self.ui.menu
             && interactive
@@ -117,30 +141,36 @@ impl ViewportWindow {
             let motion = OverlayMotion::Wheel;
             let amount = self.overlay_amount(motion, Some(menu.entered), now);
             motion.draw(frame, layout, menu.origin, amount, false, |frame| {
-                self.draw_marking_menu(frame, layout, menu)
+                self.draw_marking_menu(frame, layout, menu);
             });
         }
-        let difficulty_open = self.ui.dropdown == Some(Action::DifficultyOptions);
-        let difficulty_closing = if frame.paints() && self.preferences.ui_motion {
-            self.difficulty_menu_close_amount(now)
-        } else {
-            None
-        };
-        if interactive
-            && (difficulty_open || difficulty_closing.is_some())
-            && let Some(project) = self
-                .chart
-                .document
-                .as_ref()
-                .and_then(|doc| doc.project.as_ref())
+        if interactive && self.ui.dropdown == Some(Action::DifficultyOptions) {
+            self.draw_active_difficulty_menu(frame, layout);
+        }
+        if self.preferences.ui_motion
+            && let Some((_, closing)) = &self.ui.closing_dropdown
         {
+            closing.draw(frame, layout);
+        }
+    }
+
+    pub(super) fn draw_active_difficulty_menu(&self, frame: &mut Frame, layout: &Layout) {
+        if let Some(project) = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+        {
+            let rating_focus = self.ui_focus_value(TextField::Rating);
             draw_difficulty_menu(
                 frame,
                 layout,
                 project.difficulty,
                 &project.metadata,
                 self.ui.difficulty_files,
-                difficulty_closing,
+                rating_focus
+                    .as_ref()
+                    .map(|(text, mark)| (text.as_str(), *mark)),
             );
         }
     }
@@ -1280,156 +1310,312 @@ fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
     )
 }
 
+const DIFFICULTY_CODES: [&str; Difficulty::COUNT] = ["PST", "PRS", "FTR", "BYD", "ETR"];
+// Solid fill, light-theme accent, dark-theme accent.
+const DIFFICULTY_COLORS: [[Color; 3]; Difficulty::COUNT] = [
+    [
+        [45, 143, 176, 255],
+        [27, 114, 144, 255],
+        [98, 200, 232, 255],
+    ],
+    [[79, 140, 50, 255], [59, 115, 32, 255], [140, 212, 104, 255]],
+    [
+        [142, 59, 130, 255],
+        [122, 43, 111, 255],
+        [216, 132, 206, 255],
+    ],
+    [[166, 38, 58, 255], [148, 30, 48, 255], [242, 116, 136, 255]],
+    [[94, 77, 138, 255], [79, 63, 122, 255], [179, 162, 230, 255]],
+];
+
+fn difficulty_menu_geometry(layout: &Layout) -> (Rect, f32) {
+    let cutoff = song_difficulty_cutoff(layout);
+    let cover = song_cover_rect(layout);
+    let bounds = layout.bounds;
+    let scale = (bounds.width / 1920.0).min(bounds.height / 1080.0);
+    let height = 126.0 * scale;
+    let margin = 12.0 * scale;
+    let right = bounds.right() - margin;
+    let width = (396.0 * scale)
+        .min((bounds.width - layout.left_rail - 2.0 * margin).max(260.0 * scale))
+        .min(right - bounds.x);
+    let x = right - width;
+    let gap_below_ribbon = DIFFICULTY_MENU_GAP * scale;
+    let mut top = cutoff.bottom() + gap_below_ribbon;
+    // The five-card panel can extend left across the jacket, which starts below the seam.
+    if x < cover.right() && right > cover.x && top < cover.bottom() {
+        top = cover.bottom() + gap_below_ribbon;
+    }
+    (
+        Rect::new(x, top.min(bounds.bottom() - height), width, height),
+        scale,
+    )
+}
+
+const DIFFICULTY_MENU_GAP: f32 = 8.0;
+
+pub(super) fn difficulty_menu_background(layout: &Layout, motion: f32) -> Rect {
+    let (mut panel, scale) = difficulty_menu_geometry(layout);
+    panel.y -= DIFFICULTY_MENU_GAP * scale * motion;
+    panel
+}
+
 fn draw_difficulty_menu(
     frame: &mut Frame,
     layout: &Layout,
     selected: Difficulty,
     metadata: &ProjectMetadata,
     files: [bool; Difficulty::COUNT],
-    closing: Option<f32>,
+    focused: Option<(&str, EditMark)>,
 ) {
-    let cutoff = song_difficulty_cutoff(layout);
-    let scale = cutoff.height / (49.0 * 0.67 * 1.5);
-    let row_h = (cutoff.height * 0.86).max(32.0 * scale);
-    let gap = 2.0 * scale;
-    let right = cutoff.right();
-    let top = cutoff.bottom();
-    let pad = 3.0 * scale;
-    let back_h = Difficulty::COUNT as f32 * (row_h + gap) + 2.0 * scale;
-    let back_x = cutoff.x - pad - back_h * CUTOFF_SLOPE;
-    let back = Rect::new(back_x, top, right - back_x, back_h);
-    let left = back.x - 12.0 * scale;
-    let clip = Rect::new(left, top, right - left, back_h).intersect(layout.bounds);
-    let backing = [20, 16, 30, 255];
-    let m = closing.unwrap_or(frame.dropdown_motion);
+    let (panel, scale) = difficulty_menu_geometry(layout);
+    let pad = 10.0 * scale;
+    let gap = 6.0 * scale;
+    let card_width = (panel.width - 2.0 * pad - 4.0 * gap) / Difficulty::COUNT as f32;
+    let card_height = 74.0 * scale;
+    let m = frame.dropdown_motion;
 
-    frame.clip_layer(clip, |frame| {
+    frame.flyout_content(false, |frame| {
         frame.motion_layer(
-            [12.0 * scale * m, -14.0 * scale * m],
-            [0.; 2],
-            1.,
-            1. - m,
-            closing.is_none(),
+            [0.0, -DIFFICULTY_MENU_GAP * scale * m],
+            [0.0; 2],
+            1.0,
+            1.0 - m,
+            true,
             |frame| {
-                if frame.paints() {
-                    let shadow = Rect::new(
-                        back.x - 2.0 * scale,
-                        back.y + 3.0 * scale,
-                        back.width + 2.0 * scale,
-                        back.height,
-                    );
-                    draw_difficulty_ribbon(frame, shadow, Sprite::CutoffMask, [12, 8, 22, 130]);
-                    draw_difficulty_ribbon(frame, back, Sprite::CutoffMask, backing);
-                }
+                frame.flyout(panel);
+                let mut preview = selected;
+                let dark = frame.colors.surface[0] < 128;
                 for (index, exists) in files.into_iter().enumerate() {
-                    let difficulty = Difficulty::new(index).unwrap();
-                    let y_top = top + gap + index as f32 * (row_h + gap);
-                    let x_top = cutoff.x - (y_top - top) * CUTOFF_SLOPE;
-                    let x_bot = x_top - row_h * CUTOFF_SLOPE;
-                    let hit_x = x_bot + row_h * (0.5 * CUTOFF_SLOPE);
-                    let hit = Rect::new(hit_x, y_top, right - hit_x, row_h);
                     let action = Action::Difficulty(index as u8);
-                    frame.region(hit, action);
+                    let card = Rect::new(
+                        panel.x + pad + index as f32 * (card_width + gap),
+                        panel.y + pad,
+                        card_width,
+                        card_height,
+                    );
+                    frame.region(card, action);
+                    let difficulty = Difficulty::new(index).unwrap();
+                    if focused.is_none()
+                        && frame.pointer().is_some_and(|point| card.contains(point))
+                    {
+                        preview = difficulty;
+                    }
                     if !frame.paints() {
                         continue;
                     }
-
+                    let hover = frame.hover_amount(card, action);
+                    let [solid, light, dark_accent] = DIFFICULTY_COLORS[index];
+                    let accent = if dark { dark_accent } else { light };
                     let active = difficulty == selected;
-                    let hover = frame.hover_amount(hit, action);
-                    let pull = 8.0 * scale * hover;
-                    let row = Rect::new(x_bot - pull, y_top, right - (x_bot - pull), row_h);
-                    let tint = if exists || active {
-                        [255; 4]
+                    let (fill, stroke, code_ink, detail_ink) = if active {
+                        (solid, [255, 255, 255, 112], [255; 4], [255; 4])
                     } else {
-                        let luma = (176. + 60. * hover).round() as u8;
-                        let blue = (188. + 56. * hover).round() as u8;
-                        [luma, luma, blue, 255]
-                    };
-                    draw_difficulty_ribbon(frame, row, Sprite::CutoffMask, backing);
-                    draw_difficulty_ribbon(frame, row, CUTOFF_SPRITES[index], tint);
-
-                    if active || hover > 0. {
-                        let inset = 5.0 * scale;
-                        let margin = 6.0 * scale;
-                        let [width, alpha] = if active {
-                            [3., 235.]
+                        let mut fill = frame.colors.control;
+                        let mut stroke = frame.colors.stroke;
+                        if !exists {
+                            fill[3] = 110;
+                            stroke[3] = 100;
+                        }
+                        if hover > 0.0 {
+                            for (channel, tint) in fill[..3].iter_mut().zip(accent) {
+                                *channel = (f32::from(*channel) * (1.0 - 0.16 * hover)
+                                    + f32::from(tint) * 0.16 * hover)
+                                    .round() as u8;
+                            }
+                            stroke = accent;
+                        }
+                        let code_ink = if exists || hover > 0.0 {
+                            accent
                         } else {
-                            [2.2, 175. * hover]
+                            frame.colors.secondary
                         };
-                        frame.line(
-                            [x_top - pull - inset * CUTOFF_SLOPE + margin, y_top + inset],
-                            [row.x + inset * CUTOFF_SLOPE + margin, row.bottom() - inset],
-                            width * scale,
-                            [255, 255, 255, alpha.round() as u8],
+                        let detail_ink = if exists { frame.colors.text } else { code_ink };
+                        (fill, stroke, code_ink, detail_ink)
+                    };
+                    frame.paint.push(Paint::Surface {
+                        rect: card,
+                        sprite: Sprite::Control,
+                        fill,
+                        stroke,
+                    });
+
+                    if active {
+                        let size = 7.5 * scale;
+                        let diamond = Rect::new(
+                            card.center()[0] - size * 0.5,
+                            card.y + 7.0 * scale,
+                            size,
+                            size,
                         );
+                        frame.tint(diamond, Sprite::Diamond, [255; 4]);
+                    } else {
+                        let mut band = accent;
+                        if !exists {
+                            band[3] = (102.0 + 153.0 * hover).round() as u8;
+                        }
+                        let inset = 4.0 * scale;
+                        let strip = Rect::new(
+                            card.x + inset,
+                            card.y + inset,
+                            card.width - 2.0 * inset,
+                            3.5 * scale,
+                        );
+                        frame.tint(strip, Sprite::Thumb, band);
                     }
 
-                    let text_left = cutoff.x + 26.0 * scale - pull;
-                    let text_right = right - 30.0 * scale;
-                    if active {
-                        let d = 11.0 * scale;
-                        let diamond = Rect::new(
-                            text_left - 9.0 * scale - d * 0.5,
-                            row.center()[1] - d * 0.5,
-                            d,
-                            d,
-                        );
-                        let shadow = Rect::new(diamond.x, diamond.y + scale, d, d);
-                        frame.tint(shadow, Sprite::Diamond, [18, 12, 28, 150]);
-                        frame.tint(diamond, Sprite::Diamond, [255; 4]);
-                    }
-                    let rating = metadata.difficulty_rating_display(difficulty);
-                    let label = if rating.trim().is_empty() {
-                        difficulty.label()
-                    } else {
-                        rating.as_ref()
-                    };
-                    let outline = TextEffect::Outline {
-                        color: DIFFICULTY_OUTLINES[index],
-                        radius: 1.4 * scale,
-                    };
-                    frame.hud_label_fitted(
-                        Rect::new(text_left, y_top, text_right - text_left, row_h),
-                        label,
-                        23.0 * scale,
-                        [255; 4],
-                        outline,
-                        Align::Center,
-                        Font::SkinSemibold,
+                    let text_x = card.x + 4.0 * scale;
+                    let text_width = card.width - 8.0 * scale;
+                    let code = Rect::new(text_x, card.y + 18.0 * scale, text_width, 20.0 * scale);
+                    frame.fitted_text(
+                        code,
+                        DIFFICULTY_CODES[index],
+                        13.5 * scale,
+                        code_ink,
+                        Font::Difficulty,
                     );
-                    if !exists {
-                        frame.hud_label_fitted(
-                            Rect::new(text_right, y_top, 21.0 * scale, row_h),
-                            "+",
-                            17.0 * scale,
-                            [255, 255, 255, 220],
-                            outline,
-                            Align::Center,
-                            Font::SkinSemibold,
-                        );
-                    }
+                    let detail = Rect::new(text_x, card.y + 39.0 * scale, text_width, 30.0 * scale);
+                    let rating = exists.then(|| metadata.difficulty_rating_display(difficulty));
+                    let value = rating
+                        .as_deref()
+                        .and_then(|rating| difficulty_menu_rating(rating, difficulty))
+                        .unwrap_or("-");
+                    frame.fitted_text(detail, value, 21.0 * scale, detail_ink, Font::Difficulty);
                 }
+
+                let status_y = panel.y + pad + card_height + gap;
+                let status_x = panel.x + pad;
+                let status_width = panel.width - 2.0 * pad;
+                frame.fill(
+                    Rect::new(status_x, status_y, status_width, scale),
+                    frame.colors.stroke,
+                );
+                let status = Rect::new(status_x, status_y + scale, status_width, 30.0 * scale);
+                draw_difficulty_footer(frame, status, scale, selected, preview, metadata, focused);
             },
-        );
+        )
     });
 }
 
-fn draw_difficulty_ribbon(frame: &mut Frame, row: Rect, sprite: Sprite, tint: [u8; 4]) {
-    const CAP_U: f32 = 60.0 / 226.0;
-    let cap_w = row.height * (60.0 / 49.0);
-    let seam = row.x + cap_w;
-    frame.image_clipped(
-        Rect::new(row.x, row.y, cap_w, row.height),
-        sprite,
-        tint,
-        [0., 0., CAP_U, 1.],
+fn draw_difficulty_footer(
+    frame: &mut Frame,
+    row: Rect,
+    scale: f32,
+    selected: Difficulty,
+    preview: Difficulty,
+    metadata: &ProjectMetadata,
+    focused: Option<(&str, EditMark)>,
+) {
+    let index = preview.index();
+    let shortcut_width = 58.0 * scale;
+    let edit_rect = Rect::new(
+        row.x,
+        row.y + 2.0 * scale,
+        row.width - shortcut_width - 6.0 * scale,
+        row.height - 4.0 * scale,
     );
-    frame.image_clipped(
-        Rect::new(seam, row.y, (row.right() - seam).max(0.), row.height),
-        sprite,
-        tint,
-        [CAP_U, 0., 1., 1.],
+    let action = Action::Edit(TextField::Rating);
+    let editing_current = preview == selected;
+    if editing_current {
+        frame.control(edit_rect, action, true);
+    }
+    if !frame.paints() {
+        return;
+    }
+
+    if editing_current {
+        let hover = frame.hover_amount(edit_rect, action);
+        let mut fill = frame.colors.control;
+        fill[3] = (200.0 + 28.0 * hover).round() as u8;
+        let stroke = if focused.is_some() {
+            frame.colors.accent
+        } else {
+            std::array::from_fn(|i| {
+                let idle = f32::from(frame.colors.stroke[i]);
+                let strong = f32::from(frame.colors.strong[i]);
+                (idle + (strong - idle) * 0.35 * hover).round() as u8
+            })
+        };
+        frame.paint.push(Paint::Surface {
+            rect: edit_rect,
+            sprite: Sprite::Control,
+            fill,
+            stroke,
+        });
+    }
+
+    let [_, light, dark] = DIFFICULTY_COLORS[index];
+    let marker = if frame.colors.surface[0] < 128 {
+        dark
+    } else {
+        light
+    };
+    let size = 7.0 * scale;
+    let diamond = Rect::new(
+        edit_rect.x + 8.0 * scale,
+        row.center()[1] - size * 0.5,
+        size,
+        size,
     );
+    frame.tint(diamond, Sprite::Diamond, marker);
+
+    let rating = metadata.difficulty_rating_display(preview);
+    let text_x = diamond.right() + 7.0 * scale;
+    let text_rect = Rect::new(
+        text_x,
+        edit_rect.y,
+        edit_rect.right() - 8.0 * scale - text_x,
+        edit_rect.height,
+    );
+    let (text, color, edit) = if let Some((text, mark)) = focused {
+        (text, frame.colors.text, Some(mark))
+    } else if rating.trim().is_empty() {
+        (preview.label(), frame.colors.secondary, None)
+    } else {
+        (rating.trim(), frame.colors.text, None)
+    };
+    frame.paint.push(Paint::Label {
+        rect: text_rect,
+        value: text.into(),
+        size: 16.0 * scale,
+        color,
+        align: Align::Left,
+        font: Font::Difficulty,
+        edit,
+        fit: edit.is_none(),
+    });
+    frame.tabular_text(
+        Rect::new(
+            row.right() - shortcut_width,
+            row.y,
+            shortcut_width,
+            row.height,
+        ),
+        format!("Ctrl+{index}"),
+        12.5 * scale,
+        frame.colors.secondary,
+        Align::Right,
+    );
+}
+
+fn difficulty_menu_rating(rating: &str, difficulty: Difficulty) -> Option<&str> {
+    let rating = rating.trim();
+    if rating.is_empty() {
+        return None;
+    }
+    for prefix in [difficulty.label(), DIFFICULTY_CODES[difficulty.index()]] {
+        if let Some((head, rest)) = rating.split_at_checked(prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            if rest.is_empty() {
+                return None;
+            }
+            if rest.starts_with(char::is_whitespace) {
+                return Some(rest.trim_start());
+            }
+        }
+    }
+    Some(rating)
 }
 
 pub(super) fn below(rect: Rect) -> Rect {
@@ -1504,177 +1690,343 @@ pub(super) fn resolution(index: u8) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+mod difficulty_menu_tests {
     use super::*;
-    use arco_presentation::ui::Paint;
+    use arco_presentation::ui::{Palette, SurfaceKind};
+
+    fn near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
+    }
 
     #[test]
     fn difficulty_menu_anchors_below_the_ribbon_and_routes_all_five_choices() {
-        let layout = Layout::new([1024, 768], 0.).unwrap();
-        let cutoff = song_difficulty_cutoff(&layout);
-        let scale = cutoff.height / (49.0 * 0.67 * 1.5);
-        let row_h = cutoff.height * 0.86;
-        let gap = 2.0 * scale;
-        let cap_w = row_h * 60.0 / 49.0;
-        let cap_u = 60.0 / 226.0;
-        let mut frame = Frame::new(None, None);
-        frame.hover = Some([(Some(Action::Difficulty(0)), 1.), (None, 0.)]);
         let mut metadata = ProjectMetadata::default();
-        let blank = metadata.difficulties[2].get_or_insert_with(Default::default);
-        blank.rating = Some("  ".into());
-        blank.rating_explicit = Some(true);
-        draw_difficulty_menu(
-            &mut frame,
-            &layout,
-            Difficulty::FUTURE,
-            &metadata,
-            [false, true, false, false, false],
-            None,
-        );
-        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
-        let back_h = Difficulty::COUNT as f32 * (row_h + gap) + 2.0 * scale;
-        let back_x = cutoff.x - 3.0 * scale - back_h * CUTOFF_SLOPE;
-        assert!(matches!(frame.paint.first(), Some(Paint::Clip(Some(rect)))
-            if near(rect.y, cutoff.bottom()) && near(rect.x, back_x - 12.0 * scale)));
-
-        let pieces: Vec<_> = frame
-            .paint
-            .iter()
-            .filter_map(|paint| match paint {
-                Paint::ImageClipped {
-                    rect,
-                    sprite,
-                    color,
-                    uv,
-                } => Some((*rect, *sprite, *color, *uv)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(pieces.len(), 4 + 4 * Difficulty::COUNT);
-        let backing = [20, 16, 30, 255];
-        for (rect, sprite, color, _) in &pieces[..2] {
-            assert_eq!((*sprite, *color), (Sprite::CutoffMask, [12, 8, 22, 130]));
-            assert!(near(rect.y, cutoff.bottom() + 3.0 * scale));
+        for (index, text) in [(2, "Inscribed 11"), (3, "11+")] {
+            metadata.difficulties[index].get_or_insert_default().rating = Some(text.into());
         }
-        let back_cap = pieces[2].0;
-        let back_body = pieces[3].0;
-        for (rect, sprite, color, _) in &pieces[2..4] {
-            assert_eq!((*sprite, *color), (Sprite::CutoffMask, backing));
-            assert!(near(rect.y, cutoff.bottom()) && near(rect.height, back_h));
-        }
-        assert!(near(back_cap.x, back_x) && near(back_cap.right(), back_body.x));
-        assert!(near(back_body.right(), cutoff.right()));
+        let files = [false, true, true, true, false];
+        let selected = Difficulty::new(3).unwrap();
+        for size in [
+            [1920, 1080],
+            [800, 450],
+            [1024, 768],
+            [2560, 1080],
+            [450, 800],
+        ] {
+            let layout = Layout::new(size, 0.0).unwrap();
+            let cutoff = song_difficulty_cutoff(&layout);
+            let cover = song_cover_rect(&layout);
+            let scale = (layout.bounds.width / 1920.0).min(layout.bounds.height / 1080.0);
+            for (palette, acrylic) in [
+                (Palette::LIGHT, [248, 248, 252, 255]),
+                (Palette::DARK, [32, 32, 36, 255]),
+            ] {
+                let mut idle = Frame::new(None, None);
+                idle.colors = palette;
+                idle.materials = true;
+                idle.allow_acrylic = true;
+                draw_difficulty_menu(&mut idle, &layout, selected, &metadata, files, None);
 
-        let diamonds: Vec<_> = frame
-            .paint
-            .iter()
-            .filter_map(|paint| match paint {
-                Paint::Image {
-                    rect,
-                    sprite: Sprite::Diamond,
-                    color,
-                } => Some((*rect, *color)),
-                _ => None,
-            })
-            .collect();
-        let [(shadow, shadow_color), (diamond, diamond_color)] = diamonds.as_slice() else {
-            panic!("expected a shadow and a solid diamond on the selected row");
-        };
-        assert_eq!(
-            (*shadow_color, *diamond_color),
-            ([18, 12, 28, 150], [255; 4])
-        );
-        assert!(near(diamond.width, 11.0 * scale) && near(diamond.height, 11.0 * scale));
-        assert!(near(diamond.center()[0], cutoff.x + 17.0 * scale));
-        assert!(near(
-            diamond.center()[1],
-            cutoff.bottom() + gap + 2.0 * (row_h + gap) + row_h * 0.5
-        ));
-        assert!(near(shadow.x, diamond.x) && near(shadow.y, diamond.y + scale));
+                let panel = idle
+                    .paint
+                    .iter()
+                    .find_map(|paint| match paint {
+                        Paint::Material {
+                            rect,
+                            color,
+                            kind: SurfaceKind::Acrylic,
+                            ..
+                        } if *color == acrylic => Some(*rect),
+                        _ => None,
+                    })
+                    .expect("themed acrylic flyout");
+                near(panel.y, cutoff.bottom().max(cover.bottom()) + 8.0 * scale);
+                near(panel.right(), layout.bounds.right() - 12.0 * scale);
+                near(panel.width, 396.0 * scale);
+                near(panel.height, 126.0 * scale);
+                assert!(panel.x >= layout.left_rail && panel.bottom() <= layout.bounds.bottom());
+                assert_eq!(panel.intersect(cover).height, 0.0);
+                assert!(idle.paint.iter().any(|paint| matches!(paint,
+                    Paint::Shadow { rect, color, blur: 24.0, .. }
+                        if *rect == Rect::new(panel.x, panel.y + 6.0, panel.width, panel.height)
+                            && *color == palette.shadow_flyout
+                )));
 
-        let lines: Vec<_> = frame
-            .paint
-            .iter()
-            .filter_map(|paint| match paint {
-                Paint::Line {
-                    from,
-                    to,
-                    width,
-                    color,
-                } => Some((*from, *to, *width, *color)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(lines.len(), 2);
-        let inset = 5.0 * scale;
-        let margin = 6.0 * scale;
-        for ((from, to, width, color), (index, pull, expected_width, expected_alpha)) in
-            lines.into_iter().zip([
-                (0usize, 8.0 * scale, 2.2 * scale, 175u8),
-                (2usize, 0.0, 3.0 * scale, 235u8),
-            ])
-        {
-            let y = cutoff.bottom() + gap + index as f32 * (row_h + gap);
-            let x_top = cutoff.x - (y - cutoff.bottom()) * CUTOFF_SLOPE;
-            let x_bot = x_top - row_h * CUTOFF_SLOPE;
-            assert!(near(from[1], y + inset) && near(to[1], y + row_h - inset));
-            assert!(near(from[0], x_top - pull - inset * CUTOFF_SLOPE + margin));
-            assert!(near(to[0], x_bot - pull + inset * CUTOFF_SLOPE + margin));
-            assert!(near((from[0] - to[0]) / (to[1] - from[1]), CUTOFF_SLOPE));
-            assert!(near(width, expected_width) && color == [255, 255, 255, expected_alpha]);
-        }
+                let cards = std::array::from_fn::<_, { Difficulty::COUNT }, _>(|index| {
+                    let action = Action::Difficulty(index as u8);
+                    let card = idle.control_rect(action).expect("difficulty card");
+                    assert_eq!(idle.hit(card.center()).unwrap().action, Some(action));
+                    card
+                });
+                near(cards[0].x, panel.x + 10.0 * scale);
+                near(cards[0].y, panel.y + 10.0 * scale);
+                near(cards[4].right(), panel.right() - 10.0 * scale);
+                for pair in cards.windows(2) {
+                    let [left, right] = [pair[0], pair[1]];
+                    near(left.y, right.y);
+                    near(left.width, right.width);
+                    near(left.height, right.height);
+                    near(right.x - left.right(), 6.0 * scale);
+                    assert_eq!(
+                        idle.hit([left.right() + 3.0 * scale, left.center()[1]])
+                            .unwrap()
+                            .action,
+                        None
+                    );
+                }
+                for (index, (card, value)) in cards
+                    .into_iter()
+                    .zip(["-", "-", "Inscribed 11", "11+", "-"])
+                    .enumerate()
+                {
+                    let [solid, light, dark] = DIFFICULTY_COLORS[index];
+                    let accent = if palette.surface[0] < 128 {
+                        dark
+                    } else {
+                        light
+                    };
+                    let active = index == selected.index();
+                    let code_ink = if active {
+                        [255; 4]
+                    } else if files[index] {
+                        accent
+                    } else {
+                        palette.secondary
+                    };
+                    let detail_ink = if active {
+                        [255; 4]
+                    } else if files[index] {
+                        palette.text
+                    } else {
+                        palette.secondary
+                    };
+                    near(card.height, 74.0 * scale);
+                    assert!(idle.paint.iter().any(|paint| matches!(paint,
+                        Paint::Label { rect, value, color, size, font: Font::Difficulty, align: Align::Center, .. }
+                            if card.contains(rect.center()) && value == DIFFICULTY_CODES[index]
+                                && *color == code_ink && *size == 13.5 * scale
+                    )));
+                    assert!(idle.paint.iter().any(|paint| matches!(paint,
+                        Paint::Label { rect, value: text, color, size, font: Font::Difficulty, fit: true, align: Align::Center, .. }
+                            if card.contains(rect.center()) && text == value
+                                && *color == detail_ink && *size == 21.0 * scale
+                    )));
+                    if active {
+                        assert!(idle.paint.iter().any(|paint| matches!(paint,
+                            Paint::Surface { rect, sprite: Sprite::Control, fill, .. }
+                                if *rect == card && *fill == solid
+                        )));
+                    } else {
+                        let mut band = accent;
+                        band[3] = if files[index] { 255 } else { 102 };
+                        assert!(idle.paint.iter().any(|paint| matches!(paint,
+                            Paint::Image { rect, sprite: Sprite::Thumb, color }
+                                if card.contains(rect.center()) && *color == band
+                                    && (rect.height - 3.5 * scale).abs() < 0.001
+                        )));
+                    }
+                }
+                let diamonds = idle
+                    .paint
+                    .iter()
+                    .filter_map(|paint| match paint {
+                        Paint::Image {
+                            rect,
+                            sprite: Sprite::Diamond,
+                            color,
+                        } => Some((*rect, *color)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let [(diamond, color), (marker, marker_color)] = diamonds.as_slice() else {
+                    panic!("expected a selection diamond and a rating marker");
+                };
+                assert_eq!(*color, [255; 4]);
+                near(diamond.width, 7.5 * scale);
+                near(diamond.center()[0], cards[selected.index()].center()[0]);
+                assert!(cards[selected.index()].contains(diamond.center()));
+                let action = Action::Edit(TextField::Rating);
+                let edit_rect = idle.control_rect(action).unwrap();
+                assert_eq!(idle.hit(edit_rect.center()).unwrap().action, Some(action));
+                near(marker.width, 7.0 * scale);
+                assert!(edit_rect.contains(marker.center()));
+                assert_eq!(
+                    *marker_color,
+                    DIFFICULTY_COLORS[selected.index()]
+                        [if palette.surface[0] < 128 { 2 } else { 1 }]
+                );
+                assert!(idle.paint.iter().any(|paint| matches!(paint,
+                    Paint::Surface { rect, fill, stroke, .. }
+                        if *rect == edit_rect && fill[3] < 255 && *stroke == palette.stroke
+                )));
+                assert_status(&idle, palette, "Beyond 11+", "Ctrl+3");
 
-        let mut previous_bottom = cutoff.bottom();
-        let mut previous_left = cutoff.x;
-        for (index, sprite) in CUTOFF_SPRITES.into_iter().enumerate() {
-            let y = cutoff.bottom() + gap + index as f32 * (row_h + gap);
-            let x_bot = cutoff.x - (y + row_h - cutoff.bottom()) * CUTOFF_SLOPE;
-            let x = x_bot - if index == 0 { 8.0 * scale } else { 0. };
-            let tint = match index {
-                0 => [236, 236, 244, 255],
-                1 | 2 => [255; 4],
-                _ => [176, 176, 188, 255],
-            };
-            let start = 4 + 4 * index;
-            let (cap, cap_sprite, cap_color, left_uv) = pieces[start + 2];
-            let (body, body_sprite, body_color, right_uv) = pieces[start + 3];
-            assert_eq!((cap_sprite, cap_color), (sprite, tint));
-            assert_eq!((body_sprite, body_color), (sprite, tint));
-            assert_eq!(left_uv, [0., 0., cap_u, 1.]);
-            assert_eq!(right_uv, [cap_u, 0., 1., 1.]);
-            assert_eq!(pieces[start], (cap, Sprite::CutoffMask, backing, left_uv));
-            assert_eq!(
-                pieces[start + 1],
-                (body, Sprite::CutoffMask, backing, right_uv)
-            );
-            assert!(near(cap.x, x) && near(cap.width, cap_w));
-            assert!(near(cap.right(), body.x) && near(body.right(), cutoff.right()));
-            for piece in [cap, body] {
-                assert!(near(piece.y, y) && near(piece.height, row_h));
+                let mut hovered = Frame::new(Some(cards[0].center()), None);
+                hovered.colors = palette;
+                draw_difficulty_menu(&mut hovered, &layout, selected, &metadata, files, None);
+                let [_, light, dark] = DIFFICULTY_COLORS[0];
+                let accent = if palette.surface[0] < 128 {
+                    dark
+                } else {
+                    light
+                };
+                assert!(hovered.paint.iter().any(|paint| matches!(paint,
+                    Paint::Surface { rect, sprite: Sprite::Control, fill, stroke }
+                        if *rect == cards[0] && *stroke == accent && fill[..3] != palette.control[..3]
+                )));
+                assert!(hovered.paint.iter().any(|paint| matches!(paint,
+                    Paint::Label { rect, value, color, .. }
+                        if cards[0].contains(rect.center()) && value == "-" && *color == accent
+                )));
+                assert!(hovered.control_rect(action).is_none());
+                assert_status(&hovered, palette, "Past", "Ctrl+0");
             }
-            let label = Difficulty::new(index).unwrap().label();
-            assert!(frame.paint.iter().any(|paint| matches!(
-                paint, Paint::HudLabel {
-                    rect, value, size, color: [255, 255, 255, 255],
-                    font: Font::SkinSemibold, effect: TextEffect::Outline { color, radius },
-                    compress: true, ..
-                } if value == label && near(rect.y, y) && near(*size, 23.0 * scale)
-                    && *color == DIFFICULTY_OUTLINES[index] && near(*radius, 1.4 * scale)
-            )));
-            let action = Action::Difficulty(index as u8);
-            let row = frame.control_rect(action).expect("difficulty hit region");
-            assert!(
-                near(row.x, x_bot + row_h * (0.5 * CUTOFF_SLOPE))
-                    && near(row.right(), cutoff.right())
-            );
-            assert!(near(row.y, y) && near(row.height, row_h));
-            assert!(row.y > previous_bottom && row.x < previous_left);
+        }
+    }
+
+    fn assert_status(frame: &Frame, palette: Palette, status: &str, shortcut: &str) {
+        assert!(frame.paint.iter().any(|paint| matches!(paint,
+            Paint::Label { value, color, align: Align::Left, font: Font::Difficulty, edit: None, .. }
+                if value == status && *color == palette.text
+        )));
+        assert!(frame.paint.iter().any(|paint| matches!(paint,
+            Paint::Label { value, color, align: Align::Right, font: Font::Tabular, .. }
+                if value == shortcut && *color == palette.secondary
+        )));
+    }
+
+    #[test]
+    fn difficulty_footer_keeps_the_current_rating_during_ime_preedit_and_card_hover() {
+        let layout = Layout::new([800, 450], 0.0).unwrap();
+        let mut metadata = ProjectMetadata::default();
+        let current = Difficulty::new(3).unwrap();
+        metadata.difficulties[current.index()]
+            .get_or_insert_default()
+            .rating = Some(String::new());
+        metadata.difficulties[2].get_or_insert_default().rating = Some("10".into());
+        let files = [false, false, true, true, false];
+        let mut idle = Frame::new(None, None);
+        draw_difficulty_menu(&mut idle, &layout, current, &metadata, files, None);
+        let action = Action::Edit(TextField::Rating);
+        let edit_rect = idle.control_rect(action).unwrap();
+        assert!(idle.paint.iter().any(|paint| matches!(paint,
+            Paint::Label { rect, value, color, font: Font::Difficulty, edit: None, .. }
+                if edit_rect.contains(rect.center()) && value == "Beyond" && *color == idle.colors.secondary
+        )));
+        let future = idle.control_rect(Action::Difficulty(2)).unwrap();
+        let mut hovered = Frame::new(Some(future.center()), None);
+        draw_difficulty_menu(&mut hovered, &layout, current, &metadata, files, None);
+        assert_status(&hovered, hovered.colors, "Future 10", "Ctrl+2");
+
+        let mark = EditMark {
+            field: TextField::Rating,
+            cursor: 2,
+            selection: [0, 2],
+            preedit: true,
+        };
+        let mut focused = Frame::new(Some(future.center()), None);
+        draw_difficulty_menu(
+            &mut focused,
+            &layout,
+            current,
+            &metadata,
+            files,
+            Some(("難度", mark)),
+        );
+        assert_eq!(focused.control_rect(action), Some(edit_rect));
+        assert!(focused.paint.iter().any(|paint| matches!(paint,
+            Paint::Surface { rect, stroke, .. } if *rect == edit_rect && *stroke == focused.colors.accent
+        )));
+        assert!(focused.paint.iter().any(|paint| matches!(paint,
+            Paint::Label { rect, value, align: Align::Left, font: Font::Difficulty, edit: Some(edit), fit: false, .. }
+                if edit_rect.contains(rect.center()) && value == "難度"
+                    && edit.cursor == mark.cursor && edit.selection == mark.selection && edit.preedit
+        )));
+        assert!(focused.paint.iter().any(|paint| matches!(paint,
+            Paint::Label { value, font: Font::Tabular, .. } if value == "Ctrl+3"
+        )));
+    }
+
+    #[test]
+    fn difficulty_flyout_slides_up_and_stops_accepting_input_when_closing() {
+        let layout = Layout::new([800, 450], 0.0).unwrap();
+        let metadata = ProjectMetadata::default();
+        let files = [true; Difficulty::COUNT];
+        let current = Difficulty::FUTURE;
+        let mut open = Frame::new(None, None);
+        draw_difficulty_menu(&mut open, &layout, current, &metadata, files, None);
+
+        let action = Action::Difficulty(0);
+        let card = open.control_rect(action).unwrap();
+        let mut entering = Frame::hits_only(None, None);
+        entering.dropdown_motion = 0.5;
+        draw_difficulty_menu(&mut entering, &layout, current, &metadata, files, None);
+        let moved = entering.control_rect(action).unwrap();
+        near(moved.x, card.x);
+        near(moved.y, card.y - 4.0);
+        assert_eq!(entering.hit(moved.center()).unwrap().action, Some(action));
+        let surface = difficulty_menu_background(&layout, entering.dropdown_motion);
+        assert_eq!(
+            entering
+                .hit([surface.x + 1.0, surface.y + 1.0])
+                .unwrap()
+                .rect,
+            surface
+        );
+        assert!(entering.paint.is_empty());
+
+        let mut capture = Frame::flyout_snapshot();
+        capture.materials = true;
+        capture.allow_acrylic = true;
+        draw_difficulty_menu(&mut capture, &layout, current, &metadata, files, None);
+        let (above, paint) = capture.into_flyout_snapshot().unwrap();
+        assert!(!above);
+        let now = Instant::now();
+        let mut snapshot = super::super::motion::ClosingOverlay::new(
+            now,
+            OverlayMotion::DropdownBelow,
+            [0.; 2],
+            paint,
+        );
+        assert!(snapshot.tick(now + std::time::Duration::from_millis(40), true));
+        let mut closing = Frame::new(Some(moved.center()), None);
+        snapshot.draw(&mut closing, &layout);
+        assert!(closing.hit(moved.center()).is_none());
+        assert!(closing.paint.iter().any(|paint| matches!(paint,
+            Paint::Transform(Some(layer)) if (-6. ..0.).contains(&layer.offset[1])
+        )));
+        assert!(closing.paint.iter().any(|paint| matches!(
+            paint,
+            Paint::Material {
+                kind: SurfaceKind::Acrylic,
+                color: [_, _, _, 1..=254],
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn difficulty_flyout_rating_strips_only_the_matching_difficulty_prefix() {
+        let beyond = Difficulty::new(3).unwrap();
+        for (input, expected) in [
+            ("Beyond", None),
+            ("byd", None),
+            ("  ", None),
+            ("  bEyOnD 11  ", Some("11")),
+            ("BYD\t11+", Some("11+")),
+            ("BYD11", Some("BYD11")),
+            ("11", Some("11")),
+            (" Inscribed 11 ", Some("Inscribed 11")),
+            ("Future 10+", Some("Future 10+")),
+            ("難易度 11", Some("難易度 11")),
+        ] {
+            assert_eq!(difficulty_menu_rating(input, beyond), expected);
+        }
+        for (input, expected) in [("Future 10+", "10+"), ("FTR 9", "9")] {
             assert_eq!(
-                frame.hit(row.center()).and_then(|hit| hit.action),
-                Some(action)
+                difficulty_menu_rating(input, Difficulty::FUTURE),
+                Some(expected)
             );
-            previous_bottom = row.bottom();
-            previous_left = row.x;
         }
     }
 }

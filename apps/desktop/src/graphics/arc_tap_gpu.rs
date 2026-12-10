@@ -124,7 +124,6 @@ impl ArcTapGpu {
         device: &gpu::Device,
         queue: &gpu::Queue,
         batch: Option<&ArcTapBatch<'_>>,
-        side: SkinSide,
     ) -> bool {
         let Some(batch) = batch else {
             self.staging.clear();
@@ -148,7 +147,7 @@ impl ArcTapGpu {
                 position: instance.position,
                 half_width: instance.half_width,
                 color: instance.color,
-                conflict: u32::from(side == SkinSide::Conflict),
+                conflict: u32::from(batch.side == SkinSide::Conflict),
             }));
         let bytes = bytemuck::cast_slice(&self.staging);
         let mut hash = FxHasher::default();

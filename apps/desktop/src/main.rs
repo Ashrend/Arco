@@ -6,6 +6,8 @@ mod graphics;
 mod platform;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod project;
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+mod version;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn main() -> std::process::ExitCode {

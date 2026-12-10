@@ -446,14 +446,14 @@ impl ViewportWindow {
         });
         let [width, height] = preferences.resolution();
         let mut messages = ui::Message::startup(&preferences)?;
-        let mut chart = match ChartView::open(path, preferences.arcade_compat_mode) {
+        let mut chart = match ChartView::open(path) {
             Ok(chart) => chart,
             Err(error) => {
                 messages.push_back(ui::Message::load_error(
                     preferences.ui_locale,
                     error.as_ref(),
                 ));
-                ChartView::open(None, preferences.arcade_compat_mode)?
+                ChartView::open(None)?
             }
         };
         chart.configure(&preferences);
@@ -544,12 +544,15 @@ impl ViewportWindow {
         viewport.draw()?;
         viewport.window.request_redraw();
         viewport.write_runtime_log(Text::ArcoStarted.get(viewport.preferences.ui_locale));
+        viewport.write_runtime_log(&format!("Arco {}", crate::version::badge_line()));
         viewport.write_runtime_log(&format!("Arco_Data = {}", data_root.display()));
         Ok(viewport)
     }
 
     fn update_status(&mut self) {
-        self.update_title(Instant::now(), self.chart.is_playing());
+        let now = Instant::now();
+        self.sync_properties_visibility(now);
+        self.update_title(now, self.chart.is_playing());
         self.window.request_redraw();
     }
 
@@ -1193,7 +1196,7 @@ impl ViewportWindow {
             return Ok(());
         };
         self.refresh_toast_hover(now);
-        let mut ui = self.ui_frame_at(&layout, now);
+        let (mut ui, properties_paint) = self.render_ui_frame(&layout, now);
         let pointer = self.playfield_pointer(&layout, &ui);
         self.playfield.track.phase = self.chart.track_phase();
         // Editor viewport keeps the upstream Arcade-Plus track angle; fullscreen
@@ -1234,6 +1237,7 @@ impl ViewportWindow {
         let status = self
             .graphics
             .draw(&self.window, &frame, &layout, &ui, overlay_start)?;
+        self.remember_properties_paint(&mut ui, properties_paint);
         if let Some(monitor) = &mut self.performance {
             match status {
                 DrawStatus::Presented if overlay_start.is_some() => {

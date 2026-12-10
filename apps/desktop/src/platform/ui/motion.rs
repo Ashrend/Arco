@@ -2,6 +2,7 @@ use arco_presentation::ui::{Action, Frame, Layout, Paint, Panel, Rect, ScrollKin
 use std::time::{Duration, Instant};
 
 pub(super) const ENTRANCE: Duration = Duration::from_millis(200);
+pub(super) const DROPDOWN_ENTRANCE: Duration = Duration::from_millis(150);
 const DOWN: Duration = Duration::from_millis(80);
 const UP: Duration = Duration::from_millis(165);
 
@@ -270,6 +271,8 @@ pub(super) enum OverlayMotion {
     Modal,
     Utility,
     Wheel,
+    DropdownAbove,
+    DropdownBelow,
 }
 
 impl OverlayMotion {
@@ -288,15 +291,12 @@ impl OverlayMotion {
         }
     }
 
-    pub(super) fn duration(self, closing: bool) -> Duration {
-        Duration::from_millis(match (self, closing) {
-            (Self::Right | Self::Left | Self::Modal, false) => 210,
-            (Self::Right | Self::Left, true) => 140,
-            (Self::Command | Self::Utility, false) => 180,
-            (Self::Command | Self::Utility, true) => 120,
-            (Self::Modal, true) => 130,
-            (Self::Wheel, false) => 150,
-            (Self::Wheel, true) => 110,
+    pub(super) fn entrance_duration(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Right | Self::Left | Self::Modal => 210,
+            Self::Command | Self::Utility => 180,
+            Self::Wheel => 150,
+            Self::DropdownAbove | Self::DropdownBelow => return DROPDOWN_ENTRANCE,
         })
     }
 
@@ -312,8 +312,11 @@ impl OverlayMotion {
         let (offset, scale) = match self {
             Self::Right => ([24. * amount, 0.], 1.),
             Self::Left => ([-24. * amount, 0.], 1.),
+            Self::DropdownAbove => ([0., 6. * amount], 1.),
+            Self::DropdownBelow => ([0., -6. * amount], 1.),
+            _ if closing => ([0.; 2], 1. - 0.03 * amount),
             Self::Command | Self::Utility => ([0.; 2], 1. - 0.04 * amount),
-            Self::Modal => ([0.; 2], 1. - if closing { 0.04 } else { 0.06 } * amount),
+            Self::Modal => ([0.; 2], 1. - 0.06 * amount),
             Self::Wheel => ([0.; 2], 1. - 0.10 * amount),
         };
         let paint = |frame: &mut Frame| {
@@ -345,26 +348,46 @@ impl OverlayMotion {
 }
 
 pub(super) struct ClosingOverlay {
-    pub start: Instant,
-    pub motion: OverlayMotion,
-    pub center: [f32; 2],
-    pub paint: Vec<Paint>,
+    last_tick: Instant,
+    exit_progress: f32,
+    motion: OverlayMotion,
+    center: [f32; 2],
+    paint: Vec<Paint>,
 }
 
 impl ClosingOverlay {
-    pub(super) fn active(&self, now: Instant) -> bool {
-        remaining(Some(self.start), now, self.motion.duration(true)) > 0.
+    pub(super) fn new(
+        now: Instant,
+        motion: OverlayMotion,
+        center: [f32; 2],
+        mut paint: Vec<Paint>,
+    ) -> Self {
+        for command in &mut paint {
+            if let Paint::Label { edit, .. } = command {
+                *edit = None;
+            }
+        }
+        Self {
+            last_tick: now,
+            exit_progress: 0.,
+            motion,
+            center,
+            paint,
+        }
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, layout: &Layout, now: Instant) {
-        if !frame.paints() {
+    pub(super) fn tick(&mut self, now: Instant, animate: bool) -> bool {
+        let dt = now.saturating_duration_since(self.last_tick);
+        self.last_tick = self.last_tick.max(now);
+        self.exit_progress = (self.exit_progress + dt.as_secs_f32() / 0.145).min(1.);
+        animate && self.exit_progress < 1.
+    }
+
+    pub(super) fn draw(&self, frame: &mut Frame, layout: &Layout) {
+        if !frame.paints() || self.exit_progress >= 1. {
             return;
         }
-        let left = remaining(Some(self.start), now, self.motion.duration(true));
-        if left <= 0. {
-            return;
-        }
-        let amount = (1. - left).powi(3);
+        let amount = 1. - (1. - self.exit_progress).powi(3);
         if self.motion == OverlayMotion::Modal {
             frame.motion_layer([0.; 2], [0.; 2], 1., 1. - amount, false, |frame| {
                 frame.scrim(layout.bounds);
@@ -402,18 +425,19 @@ mod tests {
         let now = Instant::now();
         let layout = Layout::new([1280, 720], 0.).unwrap();
         let drawer = Rect::new(200., 200., 460., 600.);
-        let overlay = ClosingOverlay {
-            start: now,
-            motion: OverlayMotion::Right,
-            center: drawer.center(),
-            paint: vec![Paint::Fill {
+        let mut overlay = ClosingOverlay::new(
+            now,
+            OverlayMotion::Right,
+            drawer.center(),
+            vec![Paint::Fill {
                 rect: drawer,
                 color: [255; 4],
             }],
-        };
+        );
         let mut frame = Frame::new(None, None);
         frame.region(drawer, Action::Save);
-        overlay.draw(&mut frame, &layout, now + Duration::from_millis(70));
+        assert!(overlay.tick(now + Duration::from_millis(72), true));
+        overlay.draw(&mut frame, &layout);
         let [
             Paint::Clip(Some(_)),
             Paint::Transform(Some(transform)),
@@ -424,7 +448,7 @@ mod tests {
         else {
             panic!("exit transforms its cached surface inside the drawer clip")
         };
-        assert_eq!(transform.offset, [3., 0.]);
+        assert!((transform.offset[0] - 24. * (1. - (73_f32 / 145.).powi(3))).abs() < 1e-4);
         assert_eq!(*rect, drawer);
         assert!(color[3] < 255);
         OverlayMotion::Right.draw(&mut frame, &layout, drawer.center(), 0.125, true, |frame| {
@@ -434,10 +458,66 @@ mod tests {
             frame.hit(drawer.center()).and_then(|hit| hit.action),
             Some(Action::Save)
         );
-        assert!(!overlay.active(now + Duration::from_millis(150)));
+        assert!(!overlay.tick(now + Duration::from_millis(150), true));
         frame.paint.clear();
-        overlay.draw(&mut frame, &layout, now + Duration::from_millis(150));
+        overlay.draw(&mut frame, &layout);
         assert!(frame.paint.is_empty());
+    }
+
+    #[test]
+    fn settings_dropdown_properties_and_confirmation_exit_without_accepting_input() {
+        use arco_presentation::ui::TextField;
+
+        let layout = Layout::new([1280, 720], 0.).unwrap();
+        let rect = Rect::new(100., 100., 300., 100.);
+        let center = rect.center();
+        let now = Instant::now();
+        for (motion, action) in [
+            (OverlayMotion::panel(Panel::Settings), Action::Close),
+            (OverlayMotion::DropdownBelow, Action::SelectResolution(0)),
+            (OverlayMotion::DropdownAbove, Action::SkinChoice(1, 0)),
+            (
+                OverlayMotion::panel(Panel::Properties),
+                Action::Edit(TextField::Density),
+            ),
+            (OverlayMotion::panel(Panel::Exit), Action::DiscardClose),
+            (OverlayMotion::Wheel, Action::CloseMarkingMenu),
+        ] {
+            let mut open = Frame::new(Some(center), None);
+            open.button(rect, action, "Action", 24., true, false);
+            assert_eq!(open.hit(center).and_then(|hit| hit.action), Some(action));
+            let mut closing = ClosingOverlay::new(now, motion, center, open.paint);
+            assert_eq!(closing.exit_progress, 0.);
+            assert!(closing.tick(now + Duration::from_millis(72), true));
+            assert!((0. ..1.).contains(&closing.exit_progress));
+            let mut ui = Frame::new(Some(center), None);
+            ui.region(rect, Action::Save);
+            closing.draw(&mut ui, &layout);
+            assert_eq!(
+                ui.hit(center).and_then(|hit| hit.action),
+                Some(Action::Save)
+            );
+            assert!(ui.control_rect(action).is_none());
+            assert!(ui.paint.iter().any(
+                |paint| matches!(paint, Paint::Label { color, .. } if (1..255).contains(&color[3]))
+            ));
+            let eased = 1. - (1. - closing.exit_progress).powi(3);
+            assert!(
+                ui.paint
+                    .iter()
+                    .any(|paint| matches!(paint, Paint::Transform(Some(t))
+                        if match motion {
+                            OverlayMotion::DropdownAbove => t.offset == [0., 6. * eased],
+                            OverlayMotion::DropdownBelow => t.offset == [0., -6. * eased],
+                            _ => t.scale == 1. - 0.03 * eased && t.pivot == center,
+                        }
+                    ))
+            );
+            assert!(!closing.tick(now + Duration::from_millis(151), true));
+            ui.paint.clear();
+            closing.draw(&mut ui, &layout);
+            assert!(ui.paint.is_empty());
+        }
     }
 
     #[test]

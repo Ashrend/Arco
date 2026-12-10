@@ -5,6 +5,7 @@ use super::{
 use crate::ui::i18n::Text;
 
 pub struct EditorHud<'a> {
+    pub brand_badge: Option<BottomBarBadge<'a>>,
     pub chart_loaded: bool,
     pub chrome_opacity: f32,
     pub project: bool,
@@ -44,6 +45,95 @@ pub struct EditorHud<'a> {
     pub focused: Option<(TextField, &'a str, EditMark)>,
 }
 
+#[derive(Clone, Copy)]
+pub struct BottomBarBadge<'a> {
+    pub detail: &'a str,
+    pub width: f32,
+}
+
+impl BottomBarBadge<'_> {
+    pub const BRAND: &'static str = "Arco";
+    pub const BRAND_SIZE: f32 = 13.5;
+    pub const DETAIL_SIZE: f32 = 10.5;
+    const LINE_GAP: f32 = 2.;
+
+    fn draw(self, frame: &mut Frame, rect: Rect) {
+        frame.strong_text(
+            Rect::new(rect.x, rect.y, rect.width, Self::BRAND_SIZE),
+            Self::BRAND,
+            Self::BRAND_SIZE,
+            frame.colors.text,
+            Align::Right,
+        );
+        frame.tabular_text(
+            Rect::new(
+                rect.x,
+                rect.bottom() - Self::DETAIL_SIZE,
+                rect.width,
+                Self::DETAIL_SIZE,
+            ),
+            self.detail,
+            Self::DETAIL_SIZE,
+            frame.colors.secondary,
+            Align::Right,
+        );
+    }
+}
+
+pub struct BottomBarLayout {
+    pub bar: Rect,
+    pub exit: Rect,
+    pub badge: Rect,
+    rate: Rect,
+    scale: f32,
+}
+
+pub fn bottom_bar_layout(layout: &Layout, badge_width: f32) -> BottomBarLayout {
+    let height = layout.bar_height;
+    let bar = Rect::new(
+        0.,
+        layout.bounds.height - height,
+        layout.bounds.width,
+        height,
+    );
+    let scale = (height / 64.).clamp(1., 1.35);
+    let button = 48. * scale;
+    let exit = Rect::new(
+        bar.right() - 12. * scale - button,
+        bar.center()[1] - button * 0.5,
+        button,
+        button,
+    );
+    let badge_height =
+        BottomBarBadge::BRAND_SIZE + BottomBarBadge::LINE_GAP + BottomBarBadge::DETAIL_SIZE;
+    let badge = Rect::new(
+        exit.x - 14. - badge_width,
+        bar.center()[1] - badge_height * 0.5,
+        badge_width,
+        badge_height,
+    );
+    let rate_right = if badge_width > 0. {
+        badge.x - 16.
+    } else {
+        exit.x - 22. * scale
+    };
+    let rate_height = 42. * scale;
+    let rate_width = 114. * scale;
+    let rate = Rect::new(
+        rate_right - rate_width,
+        bar.center()[1] - rate_height * 0.5,
+        rate_width,
+        rate_height,
+    );
+    BottomBarLayout {
+        bar,
+        exit,
+        badge,
+        rate,
+        scale,
+    }
+}
+
 impl EditorHud<'_> {
     fn panel_active(&self, panel: Panel) -> bool {
         self.active_panel == Some(panel)
@@ -59,7 +149,7 @@ impl EditorHud<'_> {
 pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     let player = layout.player;
     let editor_scale = layout.bounds.width / 1920.;
-    let preview_scale = (layout.bounds.width / 1920.).min(layout.bounds.height / 1080.);
+    let preview_scale = preview_hud_scale(layout);
     let skin_scale = lerp(editor_scale, preview_scale, player);
     if !state.chart_loaded && player < 1. {
         frame.slide_layer([0., -24. * player], 1. - player, false, |frame| {
@@ -72,13 +162,19 @@ pub fn editor_hud(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
     if player < 1. {
         editor_bars(frame, layout, state);
     }
-    frame.skin_layer(skin_scale, |frame| {
-        playback_button(frame, state, player);
-    });
     let combo_width = layout.bounds.width / preview_scale;
     let combo_height = layout.bounds.height / preview_scale;
+    let song = SongPanelGeometry::new(combo_width, player);
+    let button_y = if player == 1. {
+        TOP_MARGIN
+    } else {
+        song.info.y * (preview_scale / skin_scale)
+    };
+    frame.skin_layer(skin_scale, |frame| {
+        playback_button(frame, state, player, button_y);
+    });
     frame.skin_layer(preview_scale, |frame| {
-        song_panel(frame, state, player, combo_width);
+        song_panel(frame, state, player, combo_width, song);
     });
     frame.skin_layer(preview_scale, |frame| {
         combo_label(frame, state, combo_width, combo_height);
@@ -247,19 +343,21 @@ pub fn welcome_card(frame: &mut Frame, layout: &Layout) {
 
 const PLAY_END: f32 = 189.;
 const CSB: f32 = 1.5;
+const EDIT_INFO_SCALE: f32 = 0.76;
+const EDIT_TOP_MARGIN: f32 = 20.0;
 const TOP_MARGIN: f32 = 20.0 * CSB;
 const INFO_RIGHT_OFFSET: f32 = 25.0 * CSB;
-const SONG_SEAM_Y: f32 = TOP_MARGIN + 134.0 * 0.67 * CSB;
 const INFO_WIDTH: f32 = 616.0 * 0.67 * CSB;
+const INFO_HEIGHT: f32 = 314.0 * 0.67 * CSB;
 pub const CUTOFF_SLOPE: f32 = 1.0;
-pub const CUTOFF_SPRITES: [Sprite; 5] = [
+const CUTOFF_SPRITES: [Sprite; 5] = [
     Sprite::CutoffPast,
     Sprite::CutoffPresent,
     Sprite::CutoffFuture,
     Sprite::CutoffBeyond,
     Sprite::CutoffEternal,
 ];
-pub const DIFFICULTY_OUTLINES: [[u8; 4]; 5] = [
+const DIFFICULTY_OUTLINES: [[u8; 4]; 5] = [
     [22, 83, 101, 255],
     [25, 74, 8, 255],
     [82, 24, 77, 255],
@@ -267,28 +365,86 @@ pub const DIFFICULTY_OUTLINES: [[u8; 4]; 5] = [
     [93, 78, 118, 255],
 ];
 
+fn preview_hud_scale(layout: &Layout) -> f32 {
+    (layout.bounds.width / 1920.).min(layout.bounds.height / 1080.)
+}
+
+struct SongPanelGeometry {
+    scale: f32,
+    right: f32,
+    info: Rect,
+    cutoff: Rect,
+}
+
+impl SongPanelGeometry {
+    fn new(hud_width: f32, player: f32) -> Self {
+        let scale = lerp(EDIT_INFO_SCALE, 1.0, player);
+        let top = lerp(EDIT_TOP_MARGIN, TOP_MARGIN, player);
+        // The CSB root is +25 past the window edge so cutoff_dia sits flush right.
+        let right = hud_width + INFO_RIGHT_OFFSET * scale;
+        let width = INFO_WIDTH * scale;
+        let info = Rect::new(right - width, top, width, INFO_HEIGHT * scale);
+        // cutoff_dia in IngameUIRight.csb has size (226,49) at scale 0.67.
+        let seam = top + 134.0 * 0.67 * CSB * scale;
+        let cutoff_width = 226.0 * 0.67 * CSB * scale;
+        let cutoff = Rect::new(
+            hud_width - cutoff_width,
+            seam,
+            cutoff_width,
+            49.0 * 0.67 * CSB * scale,
+        );
+        Self {
+            scale,
+            right,
+            info,
+            cutoff,
+        }
+    }
+
+    fn cover(&self) -> Rect {
+        // Expand slightly past the jacket placeholder in the 616x314 SongInfo texture.
+        let s_info = self.info.width / 616.0;
+        let size = 131.6 * s_info;
+        Rect::new(
+            self.info.x + 96.7 * s_info,
+            self.info.y + 170.7 * s_info,
+            size,
+            size,
+        )
+    }
+}
+
 /// Left edge of the song info panel in layout units.
 pub fn song_info_left(layout: &Layout) -> f32 {
-    let scale = (layout.bounds.width / 1920.).min(layout.bounds.height / 1080.);
-    layout.bounds.width - (INFO_WIDTH - INFO_RIGHT_OFFSET) * scale
+    let scale = preview_hud_scale(layout);
+    SongPanelGeometry::new(layout.bounds.width / scale, layout.player)
+        .info
+        .x
+        * scale
 }
 
-/// Bounds of the game's difficulty ribbon in desktop layout units.
+/// Bounds of the song cover in layout units.
+pub fn song_cover_rect(layout: &Layout) -> Rect {
+    song_panel_rect(layout, |song| song.cover())
+}
+
+/// Bounds of the game's difficulty ribbon in layout units.
 pub fn song_difficulty_cutoff(layout: &Layout) -> Rect {
-    let scale = (layout.bounds.width / 1920.).min(layout.bounds.height / 1080.);
-    let cutoff = difficulty_cutoff(layout.bounds.width / scale);
-    Rect::new(
-        cutoff.x * scale,
-        cutoff.y * scale,
-        cutoff.width * scale,
-        cutoff.height * scale,
-    )
+    song_panel_rect(layout, |song| song.cutoff)
 }
 
-fn difficulty_cutoff(hud_width: f32) -> Rect {
-    // IngameUIRight.csb: cutoff_dia pos=(-25,-90) size=(226,49) scale=0.67 anchor=(1,1).
-    let width = 226.0 * 0.67 * CSB;
-    Rect::new(hud_width - width, SONG_SEAM_Y, width, 49.0 * 0.67 * CSB)
+fn song_panel_rect(layout: &Layout, rect: impl FnOnce(SongPanelGeometry) -> Rect) -> Rect {
+    let scale = preview_hud_scale(layout);
+    let rect = rect(SongPanelGeometry::new(
+        layout.bounds.width / scale,
+        layout.player,
+    ));
+    Rect::new(
+        rect.x * scale,
+        rect.y * scale,
+        rect.width * scale,
+        rect.height * scale,
+    )
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -304,7 +460,7 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     )
 }
 
-fn playback_button(frame: &mut Frame, state: &EditorHud<'_>, player: f32) {
+fn playback_button(frame: &mut Frame, state: &EditorHud<'_>, player: f32, y: f32) {
     // At full HUD blend:
     // size=(237, 99), pos=(-117, -20) scaled by 1.5 in 1920x1080 space.
     let pause_x = -117.0 * CSB;
@@ -312,13 +468,13 @@ fn playback_button(frame: &mut Frame, state: &EditorHud<'_>, player: f32) {
     let pause_h = 99.0 * CSB;
     let pause_right = pause_x + pause_w;
     let pause = lerp_rect(
-        Rect::new(-65., 20., 254., 100.),
-        Rect::new(pause_x, TOP_MARGIN, pause_w, pause_h),
+        Rect::new(-65., y, 254., 100.),
+        Rect::new(pause_x, y, pause_w, pause_h),
         player,
     );
     let pause_hit = lerp_rect(
-        Rect::new(0., 20., PLAY_END, 100.),
-        Rect::new(0., TOP_MARGIN, pause_right, pause_h),
+        Rect::new(0., y, PLAY_END, 100.),
+        Rect::new(0., y, pause_right, pause_h),
         player,
     );
     let button = match (state.playing, state.pressed == Some(Action::PlayInPlayer)) {
@@ -331,11 +487,19 @@ fn playback_button(frame: &mut Frame, state: &EditorHud<'_>, player: f32) {
     frame.region(pause_hit, Action::PlayInPlayer);
 }
 
-fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: f32) {
-    // IngameUIRight root is offset +25 (1280-space) past the right edge so cutoff_dia (-25) sits flush right.
-    let rx = hud_width + INFO_RIGHT_OFFSET;
-    let ry = TOP_MARGIN;
-    let info = Rect::new(rx - INFO_WIDTH, ry, INFO_WIDTH, 314.0 * 0.67 * CSB);
+fn song_panel(
+    frame: &mut Frame,
+    state: &EditorHud<'_>,
+    player: f32,
+    hud_width: f32,
+    song: SongPanelGeometry,
+) {
+    let SongPanelGeometry {
+        scale,
+        right: rx,
+        info,
+        cutoff,
+    } = song;
     frame.block(info);
     frame.image(info, Sprite::SongInfo);
 
@@ -368,24 +532,20 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
         );
     }
 
-    let seam_y = SONG_SEAM_Y;
-    let progress_start = rx - 409.0 * CSB;
-    let progress = Rect::new(progress_start, seam_y - 4., hud_width - progress_start, 8.);
-
-    // uiright.png / SongInfo.png (616x314) jacket placeholder sits at x=[97..228), y=[171..302)
-    // (131x131 texture px); expand slightly past the antialiased edge so bilinear filtering never
-    // leaves a white border around the song cover while preserving the drop shadow below y=302.
-    let cover = Rect::new(
-        info.x + 96.7 * 0.67 * CSB,
-        ry + 170.7 * 0.67 * CSB,
-        131.6 * 0.67 * CSB,
-        131.6 * 0.67 * CSB,
+    let progress_start = rx - 409.0 * CSB * scale;
+    let progress = Rect::new(
+        progress_start,
+        cutoff.y - 4. * scale,
+        hud_width - progress_start,
+        8. * scale,
     );
+
+    let cover = song.cover();
     frame.image(cover, Sprite::Cover);
     frame.control(cover, Action::Open, edit_interactive);
 
     let text_x = info.x + 248.0 * s_info;
-    let text_w = (307.5 * s_info).min((hud_width - text_x - 14.0).max(80.0));
+    let text_w = (307.5 * s_info).min((hud_width - text_x - 14.0 * scale).max(80.0 * scale));
     let title_rect = Rect::new(
         text_x,
         info.y + (217.5 - 22.5) * s_info,
@@ -462,46 +622,38 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
         }
     }
 
-    let cutoff = difficulty_cutoff(hud_width);
-    frame.image(cutoff, CUTOFF_SPRITES[diff_idx]);
-
-    let dl_cx = rx - 84.0 * CSB;
-    let dl_cy = cutoff.center()[1];
-    let dl_w = 162.0;
-    let dl_h = 29.0 * CSB;
-    let play_badge = Rect::new(dl_cx - dl_w * 0.5, dl_cy - dl_h * 0.5, dl_w, dl_h);
-    let trigger = Rect::new(cutoff.x + 30.0, dl_cy - 16.0, 26.0, 32.0);
-    let edit_left = trigger.right() + 4.0;
-    let edit_badge = Rect::new(
-        edit_left,
-        play_badge.y,
-        (hud_width - 8.0 - edit_left).max(80.0),
-        dl_h,
-    );
-    let badge_rect = if player < 1. {
-        draw_difficulty_trigger(frame, state, cutoff, trigger, edit_interactive, 1. - player);
-        lerp_rect(edit_badge, play_badge, player)
-    } else {
-        play_badge
-    };
+    let ribbon_action = Action::DifficultyOptions;
+    let mut brightness = 255;
     if edit_interactive {
-        frame.control(badge_rect, Action::Edit(TextField::Rating), state.project);
+        // The seek strip covers the top of the ribbon. Start the hit inside the slanted edge.
+        let y = progress.center()[1] - 9.0 * scale + 18.0 * scale;
+        let x = cutoff.x + (cutoff.bottom() - y) * CUTOFF_SLOPE;
+        let ribbon_hit = Rect::new(x, y, cutoff.right() - x, cutoff.bottom() - y);
+        frame.control(ribbon_hit, ribbon_action, state.project);
+        if state.project {
+            let highlight = if state.difficulty_menu_open || state.pressed == Some(ribbon_action) {
+                1.0
+            } else {
+                frame.hover_amount(ribbon_hit, ribbon_action)
+            };
+            brightness = (246.0 + 9.0 * highlight).round() as u8;
+        }
     }
+    frame.tint(
+        cutoff,
+        CUTOFF_SPRITES[diff_idx],
+        [brightness, brightness, brightness, 255],
+    );
+
     if frame.paints() {
+        let dl_cx = rx - 84.0 * CSB * scale;
+        let dl_cy = cutoff.center()[1];
+        let dl_w = 162.0 * scale;
+        let dl_h = 29.0 * CSB * scale;
+        let badge_rect = Rect::new(dl_cx - dl_w * 0.5, dl_cy - dl_h * 0.5, dl_w, dl_h);
         let rating = state.rating.trim();
-        let size = 18.0 * CSB;
-        if let Some((TextField::Rating, text, edit)) = state.focused {
-            frame.emit(Paint::Label {
-                rect: badge_rect,
-                value: text.into(),
-                size,
-                color: [255; 4],
-                align: Align::Center,
-                font: Font::SkinSemibold,
-                edit: Some(edit),
-                fit: false,
-            });
-        } else if !rating.is_empty() {
+        let size = 18.0 * CSB * scale;
+        if !rating.is_empty() {
             frame.hud_label_fitted(
                 badge_rect,
                 rating,
@@ -509,10 +661,10 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
                 [255; 4],
                 TextEffect::Outline {
                     color: DIFFICULTY_OUTLINES[diff_idx],
-                    radius: 1.5,
+                    radius: 1.5 * scale,
                 },
                 Align::Center,
-                Font::SkinSemibold,
+                Font::Difficulty,
             );
         } else if player < 1. {
             let start = frame.paint.len();
@@ -522,7 +674,7 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
                 size,
                 color: [255, 255, 255, 128],
                 align: Align::Center,
-                font: Font::SkinSemibold,
+                font: Font::Difficulty,
                 edit: None,
                 fit: false,
             });
@@ -533,63 +685,16 @@ fn song_panel(frame: &mut Frame, state: &EditorHud<'_>, player: f32, hud_width: 
     }
 
     // Paint progress last so it covers the difficulty ribbon where they overlap.
-    frame.slider(
+    frame.seek_slider(
         progress,
-        Action::Seek,
         state.progress,
         state.chart_loaded && edit_interactive,
         state.full_window || player > 0.5,
+        scale,
     );
 }
 
-fn draw_difficulty_trigger(
-    frame: &mut Frame,
-    state: &EditorHud<'_>,
-    cutoff: Rect,
-    rect: Rect,
-    interactive: bool,
-    opacity: f32,
-) {
-    let action = Action::DifficultyOptions;
-    if interactive {
-        frame.control(rect, action, state.project);
-    }
-    if !frame.paints() {
-        return;
-    }
-    let first = frame.paint.len();
-    let [x, y] = rect.center();
-    let edge_alpha = if !state.project {
-        0
-    } else if state.difficulty_menu_open || state.pressed == Some(action) {
-        230
-    } else {
-        (150. * frame.hover_amount(rect, action)).round() as u8
-    };
-    let slant = 12. * CUTOFF_SLOPE;
-    if edge_alpha > 0 {
-        let edge_x = cutoff.x + (cutoff.bottom() - y) * CUTOFF_SLOPE + 6.;
-        frame.line(
-            [edge_x + slant, y - 12.],
-            [edge_x - slant, y + 12.],
-            2.5,
-            [255, 255, 255, edge_alpha],
-        );
-    }
-    let rise = if state.difficulty_menu_open { -3. } else { 3. };
-    let arrow_alpha = if state.project {
-        230 + edge_alpha / 9
-    } else {
-        110
-    };
-    let color = [255, 255, 255, arrow_alpha];
-    frame.line([x - 5., y - rise], [x, y + rise], 2.2, color);
-    frame.line([x, y + rise], [x + 5., y - rise], 2.2, color);
-    frame.fade_from(first, opacity);
-}
-
 fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
-    let locale = frame.font_locale;
     let player = layout.player;
     let opacity = ((1. - player) * state.chrome_opacity).clamp(0., 1.);
     let interactive = !state.full_window && player < 0.01;
@@ -638,7 +743,10 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                 Rect::new(right, rail_top, 1.5, rail_height),
                 frame.colors.stroke,
             );
-            let top = width * (346. / 1920.) + 12.;
+            let top = song_panel_rect(layout, |song| song.info)
+                .bottom()
+                .max(rail_top)
+                + 12.;
             let scale = (rail / 100.).min((bottom - top) / 508.).max(0.01);
             let icon_size = 68. * scale;
             let icon_x = right + (rail - icon_size) * 0.5;
@@ -725,100 +833,122 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
         opacity,
         interactive,
         |frame| {
-            let rect = Rect::new(0., bottom, width, bar);
+            let BottomBarLayout {
+                bar: rect,
+                exit,
+                badge,
+                rate,
+                scale,
+            } = bottom_bar_layout(layout, state.brand_badge.map_or(0., |badge| badge.width));
             frame.mica_bar(rect);
             frame.block_editor_chrome(rect);
             frame.fill(Rect::new(0., bottom, width, 1.5), frame.colors.stroke);
-            let scale = (bar / 64.).clamp(1.0, 1.35);
-            let btn_h = 48. * scale;
-            let ctrl_h = 42. * scale;
-            let y = bottom + (bar - btn_h) * 0.5;
-            let ctrl_y = bottom + (bar - ctrl_h) * 0.5;
-            let mut lx = 12. * scale;
-            for (action, sprite, enabled) in [
-                (Action::Undo, Sprite::Undo, state.can_undo),
-                (Action::Redo, Sprite::Redo, state.can_redo),
-            ] {
-                let rect = Rect::new(lx, y, btn_h, btn_h);
-                frame.tool_button(rect, action, false, enabled);
-                frame.tint(
-                    rect.inset(9. * scale),
-                    sprite,
-                    if enabled {
-                        frame.colors.text
-                    } else {
-                        frame.colors.disabled
-                    },
-                );
-                lx += btn_h + 8. * scale;
+            let left_content = Rect::new(0., rect.y, (rate.x - 10. * scale).max(0.), rect.height);
+            let draw_left =
+                |frame: &mut Frame| draw_bottom_controls(frame, state, scale, exit, rate);
+            if left_content.right() < 672. * scale {
+                frame.clip_layer(left_content, draw_left);
+            } else {
+                draw_left(frame);
             }
-            lx += 28. * scale;
-            let density_label_w = 108. * scale;
-            frame.text(
-                Rect::new(lx, y, density_label_w, btn_h),
-                Text::Subdivision.get(locale),
-                24.,
-                frame.colors.secondary,
-                Align::Left,
-            );
-            lx += density_label_w + 8. * scale;
-            let density = frame.label_value(|| state.density.to_string());
-            let field_w = 112. * scale;
-            edit_field(
-                frame,
-                state,
-                Rect::new(lx, ctrl_y, field_w, ctrl_h),
-                TextField::Density,
-                &density,
-                true,
-            );
-            lx += field_w + 34. * scale;
-            let group_label_w = 132. * scale;
-            frame.text(
-                Rect::new(lx, y, group_label_w, btn_h),
-                Text::ActiveGroup.get(locale),
-                24.,
-                frame.colors.secondary,
-                Align::Left,
-            );
-            lx += group_label_w + 8. * scale;
-            frame.button(
-                Rect::new(lx, ctrl_y, 118. * scale, ctrl_h),
-                Action::Show(Panel::Groups),
-                &state.group,
-                24.,
-                state.chart_loaded,
-                false,
-            );
-
-            let exit_rect = Rect::new(width - 12. * scale - btn_h, y, btn_h, btn_h);
-            frame.icon(exit_rect, Action::Exit, Sprite::Power, false);
-            let rate_btn_w = 114. * scale;
-            let rate_btn_x = exit_rect.x - 22. * scale - rate_btn_w;
-            let rate = frame.label_value(|| format!("{}%", state.rate));
             frame.tabular_button(
-                Rect::new(rate_btn_x, ctrl_y, rate_btn_w, ctrl_h),
+                rate,
                 Action::Rate,
-                &rate,
+                &frame.label_value(|| format!("{}%", state.rate)),
                 24.,
                 true,
                 false,
             );
-            let rate_label_w = 158. * scale;
-            let rate_label_x = (rate_btn_x - 10. * scale - rate_label_w).max(lx + 130. * scale);
-            frame.text(
-                Rect::new(
-                    rate_label_x,
-                    y,
-                    (rate_btn_x - 10. * scale - rate_label_x).max(0.),
-                    btn_h,
-                ),
-                Text::PlaybackRate.get(locale),
-                24.,
-                frame.colors.secondary,
-                Align::Right,
-            );
+            if let Some(brand) = state.brand_badge {
+                brand.draw(frame, badge);
+            }
+            frame.icon(exit, Action::Exit, Sprite::Power, false);
         },
+    );
+}
+
+fn draw_bottom_controls(
+    frame: &mut Frame,
+    state: &EditorHud<'_>,
+    scale: f32,
+    exit: Rect,
+    rate: Rect,
+) {
+    let locale = frame.font_locale;
+    let y = exit.y;
+    let btn_h = exit.height;
+    let ctrl_y = rate.y;
+    let ctrl_h = rate.height;
+    let mut lx = 12. * scale;
+    for (action, sprite, enabled) in [
+        (Action::Undo, Sprite::Undo, state.can_undo),
+        (Action::Redo, Sprite::Redo, state.can_redo),
+    ] {
+        let rect = Rect::new(lx, y, btn_h, btn_h);
+        frame.tool_button(rect, action, false, enabled);
+        frame.tint(
+            rect.inset(9. * scale),
+            sprite,
+            if enabled {
+                frame.colors.text
+            } else {
+                frame.colors.disabled
+            },
+        );
+        lx += btn_h + 8. * scale;
+    }
+    lx += 28. * scale;
+    let density_label_w = 108. * scale;
+    frame.text(
+        Rect::new(lx, y, density_label_w, btn_h),
+        Text::Subdivision.get(locale),
+        24.,
+        frame.colors.secondary,
+        Align::Left,
+    );
+    lx += density_label_w + 8. * scale;
+    let density = frame.label_value(|| state.density.to_string());
+    let field_w = 112. * scale;
+    edit_field(
+        frame,
+        state,
+        Rect::new(lx, ctrl_y, field_w, ctrl_h),
+        TextField::Density,
+        &density,
+        true,
+    );
+    lx += field_w + 34. * scale;
+    let group_label_w = 132. * scale;
+    frame.text(
+        Rect::new(lx, y, group_label_w, btn_h),
+        Text::ActiveGroup.get(locale),
+        24.,
+        frame.colors.secondary,
+        Align::Left,
+    );
+    lx += group_label_w + 8. * scale;
+    frame.button(
+        Rect::new(lx, ctrl_y, 118. * scale, ctrl_h),
+        Action::Show(Panel::Groups),
+        &state.group,
+        24.,
+        state.chart_loaded,
+        false,
+    );
+
+    let rate_label_w = 158. * scale;
+    let rate_label_x = (rate.x - 10. * scale - rate_label_w).max(lx + 130. * scale);
+    frame.text(
+        Rect::new(
+            rate_label_x,
+            y,
+            (rate.x - 10. * scale - rate_label_x).max(0.),
+            btn_h,
+        ),
+        Text::PlaybackRate.get(locale),
+        24.,
+        frame.colors.secondary,
+        Align::Right,
     );
 }
 
@@ -1034,8 +1164,70 @@ fn edit_field(
 mod tests {
     use super::*;
 
+    #[test]
+    fn version_badge_fits_inside_bottom_bar_with_room_for_controls() {
+        let brand = BottomBarBadge {
+            detail: "1.0.0 Prerelease 1 · 2026-12-10",
+            width: 152.,
+        };
+        let hud = EditorHud {
+            brand_badge: Some(brand),
+            can_undo: true,
+            can_redo: true,
+            ..editor_state()
+        };
+        for size in [[1280, 720], [1920, 1080], [480, 1080]] {
+            let layout = Layout::new(size, 0.).unwrap();
+            let geo = bottom_bar_layout(&layout, brand.width);
+            assert!((geo.exit.x - geo.badge.right() - 14.).abs() < 1e-4);
+            assert!((geo.badge.center()[1] - geo.bar.center()[1]).abs() < 1e-4);
+            assert_eq!(geo.badge.intersect(geo.bar), geo.badge);
+            let mut frame = Frame::new(None, None);
+            editor_bars(&mut frame, &layout, &hud);
+            assert_eq!(frame.control_rect(Action::Exit), Some(geo.exit));
+            for action in [
+                Action::Undo,
+                Action::Redo,
+                Action::Edit(TextField::Density),
+                Action::Show(Panel::Groups),
+                Action::Rate,
+            ] {
+                assert!(frame.control_rect(action).unwrap().right() <= geo.badge.x - 16.);
+            }
+            let lines: Vec<_> = frame
+                .paint
+                .iter()
+                .filter_map(|paint| match paint {
+                    Paint::Label {
+                        rect,
+                        value,
+                        size,
+                        color,
+                        font,
+                        align: Align::Right,
+                        ..
+                    } if value == BottomBarBadge::BRAND || value == brand.detail => {
+                        Some((*rect, *size, *color, *font))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(
+                (lines[0].1, lines[0].2, lines[0].3),
+                (13.5, frame.colors.text, Font::Semibold)
+            );
+            assert_eq!(
+                (lines[1].1, lines[1].2, lines[1].3),
+                (10.5, frame.colors.secondary, Font::Tabular)
+            );
+            assert_eq!(lines[1].0.y - lines[0].0.bottom(), 2.);
+        }
+    }
+
     fn editor_state() -> EditorHud<'static> {
         EditorHud {
+            brand_badge: None,
             chart_loaded: true,
             chrome_opacity: 1.0,
             project: true,

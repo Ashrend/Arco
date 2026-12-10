@@ -10,9 +10,41 @@ use super::{
     ViewportWindow, child, entry_label, enum_parameters, menu_label, page_title,
 };
 use crate::platform::radial_menu::MenuCommand;
-use crate::platform::ui::panels::{below, dropdown_row, fit_dropdown, wheel::Wheel};
+use crate::platform::ui::panels::{
+    below, dropdown_row, fit_dropdown,
+    wheel::{PREVIEW_RADIUS, Wheel},
+};
 
 const SCENES: [Text; 3] = [Text::NormalMenuScene, Text::CreationMenuScene, Text::Busy];
+const PREVIEW_HEADER: f32 = 102.;
+const PREVIEW_FOOTER: f32 = 30.;
+
+fn radial_settings_preview_card(body: Rect) -> Rect {
+    let width = (body.width - 14.) * 0.54;
+    let y = body.y + 56.;
+    Rect::new(body.right() - width, y, width, body.bottom() - 58. - y)
+}
+
+fn radial_settings_preview_geometry(panel_rect: Rect) -> ([f32; 2], f32) {
+    let area = panel_rect.inset(16.);
+    let canvas = Rect::new(
+        area.x,
+        area.y + PREVIEW_HEADER,
+        area.width,
+        (area.height - PREVIEW_HEADER - PREVIEW_FOOTER).max(0.),
+    );
+    let radius = (canvas.width.min(canvas.height) * 0.5 - 12.).clamp(0., PREVIEW_RADIUS);
+    (canvas.center(), radius)
+}
+
+fn settings_wheel(draft: &RadialDraft, card: Rect, items: &[super::MenuItem]) -> Wheel {
+    Wheel::for_preview(
+        items,
+        radial_settings_preview_geometry(card),
+        draft.page().layout == MenuLayout::Fixed,
+        draft.preview_actual,
+    )
+}
 
 impl ViewportWindow {
     pub(in crate::platform::ui) fn radial_settings(&self, frame: &mut Frame, body: Rect) {
@@ -53,24 +85,18 @@ impl ViewportWindow {
             false,
         );
 
-        let mut work_top = top.bottom() + 12.;
+        let stage = radial_settings_preview_card(body);
+        let mut work_top = stage.y;
+        let inspector_w = stage.x - body.x - 14.;
         if !draft.profile.entries.contains(&draft.page) {
-            self.draw_page_path(frame, Rect::new(body.x, work_top, body.width, 38.), draft);
+            self.draw_page_path(frame, Rect::new(body.x, work_top, inspector_w, 38.), draft);
             work_top += 46.;
         }
         let footer = Rect::new(body.x, body.bottom() - 46., body.width, 46.);
-        let work_h = footer.y - 12. - work_top;
-        let left_w = (body.width - 14.) * 0.54;
-        let stage = Rect::new(body.x, work_top, left_w, work_h);
-        let inspector = Rect::new(
-            stage.right() + 14.,
-            work_top,
-            body.width - left_w - 14.,
-            work_h,
-        );
+        let inspector = Rect::new(body.x, work_top, inspector_w, stage.bottom() - work_top);
         frame.card_section(stage);
         frame.surface(inspector);
-        self.draw_radial_preview(frame, stage.inset(16.), draft);
+        self.draw_radial_preview(frame, stage, draft);
         self.draw_radial_inspector(frame, inspector.inset(16.), draft);
         self.draw_radial_footer(frame, footer, draft);
 
@@ -127,12 +153,13 @@ impl ViewportWindow {
         );
     }
 
-    fn draw_radial_preview(&self, frame: &mut Frame, area: Rect, draft: &RadialDraft) {
+    fn draw_radial_preview(&self, frame: &mut Frame, card: Rect, draft: &RadialDraft) {
         let locale = frame.font_locale;
+        let area = card.inset(16.);
         let fixed = draft.page().layout == MenuLayout::Fixed;
         let fits_fixed = draft.page().entries.len() <= 8;
-        let mut column = FluentColumn::new(area, 8.);
-        let row = column.next(44.);
+        let row = Rect::new(area.x, area.y, area.width, 44.);
+        let trial_row = Rect::new(area.x, row.bottom() + 8., area.width, 42.);
         frame.segmented_control(
             Rect::new(row.x, row.y, row.width - 153., row.height),
             &[
@@ -160,7 +187,7 @@ impl ViewportWindow {
         );
         if draft.preview_actual {
             frame.segmented_control(
-                column.next(42.),
+                trial_row,
                 &std::array::from_fn::<_, 3, _>(|index| {
                     let label = [Text::NoSelection, Text::WithSelection, Text::Busy][index];
                     SegmentedItem::new(
@@ -174,19 +201,13 @@ impl ViewportWindow {
         } else if !fits_fixed {
             caption(
                 frame,
-                column.next(27.),
+                trial_row,
                 Text::UseAutoLayoutForMoreThan8.get(locale),
             );
         }
 
         let items = self.radial_preview(draft);
-        let mut canvas = column.remaining();
-        canvas.height -= 30.;
-        let wheel = if draft.preview_actual {
-            Wheel::for_preview(&items, canvas)
-        } else {
-            Wheel::for_editor(&items, canvas, fixed)
-        };
+        let wheel = settings_wheel(draft, card, &items);
         let pointer = frame.pointer();
         let hovered = pointer.and_then(|point| wheel.item_at(point));
         let empty = pointer.and_then(|point| wheel.add_direction_at(point));
@@ -202,7 +223,12 @@ impl ViewportWindow {
         });
         wheel.draw_add_targets(frame, empty);
 
-        let status = Rect::new(area.x, canvas.bottom(), area.width, 30.);
+        let status = Rect::new(
+            area.x,
+            area.bottom() - PREVIEW_FOOTER,
+            area.width,
+            PREVIEW_FOOTER,
+        );
         if let Some(drag) = drag {
             let target = empty.map(usize::from).or_else(|| {
                 hovered
@@ -936,4 +962,35 @@ fn parameter_label(
         _ => return value,
     };
     label.get(locale)
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use arco_editor::RadialMenuModel;
+
+    #[test]
+    fn normal_create_and_trial_share_the_exact_wheel_center_and_radius() {
+        let model = RadialMenuModel::arcade_plus_default();
+        let mut draft = RadialDraft::new(model.profile().clone());
+        let body = Rect::new(300., 160., 1060., 744.);
+        let card = radial_settings_preview_card(body);
+        let geometry = |draft: &RadialDraft| {
+            let wheel = settings_wheel(draft, card, &[]);
+            assert!(wheel.ring.outer > 0.);
+            assert!(
+                wheel
+                    .slices
+                    .iter()
+                    .all(|slice| slice.sector.center == wheel.ring.center)
+            );
+            (wheel.ring.center, wheel.ring.outer)
+        };
+        let normal = geometry(&draft);
+        draft.open_page(draft.profile.entries[1].clone());
+        let create = geometry(&draft);
+        draft.preview_actual = true;
+        assert_eq!(normal, create);
+        assert_eq!(normal, geometry(&draft));
+    }
 }

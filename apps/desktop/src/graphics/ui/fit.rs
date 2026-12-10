@@ -100,6 +100,22 @@ impl<'a> Line<'a> {
             .map_or(self.span.advance, |(x, _)| x)
     }
 
+    pub fn caret_midpoints(&self) -> impl Iterator<Item = f32> + '_ {
+        let positions = || self.glyphs().map(|(x, _)| x.round());
+        positions()
+            .zip(
+                positions()
+                    .skip(1)
+                    .chain(std::iter::once(self.span.advance.round())),
+            )
+            .map(|(left, right)| (left + right) * 0.5)
+    }
+
+    pub fn origin(&self, align: Align, edges: [f32; 2], round: bool) -> f32 {
+        let origin = self.span.origin(align, edges);
+        if round { origin.round() } else { origin }
+    }
+
     fn fit(glyphs: &'a [Glyph], width: f32) -> Option<Self> {
         let mut span = Span::default();
         let mut last_break = None;
@@ -122,6 +138,12 @@ impl<'a> Line<'a> {
             span,
         })
     }
+}
+
+pub(super) fn edit_origin(origin: f32, cursor: f32, bounds: [f32; 2]) -> f32 {
+    let right = bounds[1].floor() - 1.;
+    let left = bounds[0].ceil().min(right);
+    origin.clamp(left - cursor, right - cursor)
 }
 
 impl Glyph {

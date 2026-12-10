@@ -1,6 +1,6 @@
 use arco_presentation::ui::ScrollKind;
 use arco_presentation::ui::i18n::{self, Text};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arco_chart::{ChartTimeMs, EventId, EventKind, SceneControl, Timing, TimingGroupAttributes};
 use arco_presentation::{
@@ -19,7 +19,7 @@ use crate::{
     platform::{
         chart_view::SourceTimeMs,
         edit_panel::parse_property,
-        project_commands::{invalid, parse, split},
+        project_commands::{invalid, parse},
     },
     project::ProjectResult,
 };
@@ -31,6 +31,54 @@ pub(super) struct TextInput {
     anchor: usize,
     dirty: bool,
     preedit: Option<(String, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct TextPointer {
+    drag: Option<TextField>,
+    last_click: Option<(TextField, Instant, [f32; 2])>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum TextPress {
+    Focus,
+    PlaceCaret,
+    SelectAll,
+}
+
+impl TextPointer {
+    fn press(
+        &mut self,
+        field: TextField,
+        focused: bool,
+        now: Instant,
+        point: [f32; 2],
+    ) -> TextPress {
+        self.drag = None;
+        let previous = self.last_click.replace((field, now, point));
+        if !focused {
+            return TextPress::Focus;
+        }
+        if previous.is_some_and(|(last_field, at, [x, y])| {
+            last_field == field
+                && now.duration_since(at) < Duration::from_millis(400)
+                && (point[0] - x).hypot(point[1] - y) < 4.
+        }) {
+            self.last_click = None;
+            return TextPress::SelectAll;
+        }
+        self.drag = Some(field);
+        TextPress::PlaceCaret
+    }
+
+    fn dragged_field(&self, pressed: Option<Action>) -> Option<TextField> {
+        self.drag
+            .filter(|&field| pressed == Some(Action::Edit(field)))
+    }
+
+    fn release(&mut self) {
+        self.drag = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +118,7 @@ impl TextInput {
         let selection = self.selection();
         let mut text = self.text.clone();
         let mut mark = EditMark {
+            field: self.field,
             cursor: text[..self.cursor].chars().count(),
             selection: [selection.start, selection.end].map(|byte| text[..byte].chars().count()),
             preedit: false,
@@ -77,6 +126,7 @@ impl TextInput {
         if let Some((pending, caret)) = &self.preedit {
             let start = mark.selection[0];
             mark = EditMark {
+                field: self.field,
                 cursor: start + caret,
                 selection: [start, start + pending.chars().count()],
                 preedit: true,
@@ -85,17 +135,34 @@ impl TextInput {
         }
         if self.field == TextField::ObsPassword {
             text = "•".repeat(text.chars().count());
-        } else if self.field == TextField::Command {
-            let (name, value) = split(&text);
-            if name == "obs-password" && !value.is_empty() {
-                text = format!("{name} {}", "•".repeat(value.chars().count()));
-            }
+        } else if self.field == TextField::Command
+            && let Some(("obs-password", value)) = text.trim_start().split_once(char::is_whitespace)
+        {
+            let start = text.len() - value.len();
+            let mask = "•".repeat(value.chars().count());
+            text.replace_range(start.., &mask);
         }
         (text, mark)
     }
 
     fn selection(&self) -> std::ops::Range<usize> {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    fn select_all(&mut self) {
+        self.anchor = 0;
+        self.cursor = self.text.len();
+    }
+
+    fn place_caret(&mut self, index: usize, extend: bool) {
+        self.cursor = self
+            .text
+            .char_indices()
+            .nth(index)
+            .map_or(self.text.len(), |(byte, _)| byte);
+        if !extend {
+            self.anchor = self.cursor;
+        }
     }
 
     fn replace_selection(&mut self, text: &str) {
@@ -126,10 +193,7 @@ impl TextInput {
         clipboard: &mut Option<arboard::Clipboard>,
     ) {
         match key {
-            KeyCode::KeyA if modifiers.control_key() => {
-                self.anchor = 0;
-                self.cursor = self.text.len();
-            }
+            KeyCode::KeyA if modifiers.control_key() => self.select_all(),
             KeyCode::KeyC | KeyCode::KeyX if modifiers.control_key() => {
                 if self.field != TextField::ObsPassword && self.field != TextField::Command {
                     let value = &self.text[self.selection()];
@@ -232,10 +296,28 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_left(&mut self, pressed: bool) -> bool {
+        let now = Instant::now();
         if pressed {
             self.ui.keyboard_focus = None;
+        } else {
+            self.ui.text_pointer.release();
         }
-        let hit = self.ui_hit();
+        let (hit, keep_dropdown, point) = self.ui_layout(now).zip(self.pointer).map_or(
+            (None, false, None),
+            |(layout, pointer)| {
+                let frame = self.ui_hit_frame(&layout);
+                let point = layout.logical_point(pointer);
+                let hit = frame.hit(point);
+                let difficulty_background = (pressed
+                    && self.ui.dropdown == Some(Action::DifficultyOptions))
+                .then(|| panels::difficulty_menu_background(&layout, frame.dropdown_motion));
+                (
+                    hit,
+                    dropdown_stays_open_on_press(hit, difficulty_background),
+                    Some(point),
+                )
+            },
+        );
         let action = hit.and_then(|h| h.action);
         if pressed
             && self.ui.panel == Some(Panel::Command)
@@ -302,11 +384,16 @@ impl ViewportWindow {
             {
                 self.commit_field();
             }
-            if self.ui.dropdown.is_some() && !action.is_some_and(is_dropdown) {
+            if self.ui.dropdown.is_some() && !keep_dropdown {
                 self.set_ui_dropdown(None);
             }
             self.ui.pressed = action;
             self.press_radial_sector(action);
+            if let (Some(Action::Edit(field)), Some(hit), Some(point)) = (action, hit, point) {
+                self.press_text_field(field, hit.rect, now, point);
+                return true;
+            }
+            self.ui.text_pointer = TextPointer::default();
             if let Some(action @ (Action::DragProperties | Action::ResizeProperties)) = action {
                 self.begin_properties_gesture(action == Action::ResizeProperties);
                 return true;
@@ -328,21 +415,21 @@ impl ViewportWindow {
             return true;
         }
         if !is_slider(action)
+            && !matches!(action, Action::Edit(_))
             && let Some(hit) = hit.filter(|hit| hit.action == Some(action))
         {
             if let Some(from) = hit.segment_origin {
                 self.ui.segment_motion = Some((action, from, Instant::now()));
             }
-            if let Action::Edit(field) = action {
-                self.focus_field(field, Some(hit.rect));
-            } else {
-                self.apply_ui_action(action);
-            }
+            self.apply_ui_action(action);
         }
         true
     }
 
     pub(in crate::platform) fn ui_motion(&mut self) {
+        if let Some(field) = self.ui.text_pointer.dragged_field(self.ui.pressed) {
+            self.move_text_caret(field, Instant::now(), true);
+        }
         self.move_properties_gesture();
         self.update_radial_drag();
         self.drag_ui_slider();
@@ -492,6 +579,7 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_pointer_released(&mut self) {
+        self.ui.text_pointer.release();
         let locale = self.preferences.ui_locale;
         if self.ui.properties_gesture.take().is_some() {
             self.ui.pressed = None;
@@ -519,6 +607,7 @@ impl ViewportWindow {
 
     pub(in crate::platform) fn ui_cancel_pointer(&mut self) {
         self.ui_pointer_released();
+        self.ui.text_pointer = TextPointer::default();
         self.ui.button_motion = None;
         self.ui.pressed = None;
         if let Some(draft) = &mut self.ui.radial {
@@ -595,6 +684,7 @@ impl ViewportWindow {
             &mut self.ui.dynamic_menu_pages,
         );
         self.close_marking_menu();
+        self.ui.closing_menu = None;
         let menu = MarkingMenu {
             origin,
             pinned,
@@ -603,6 +693,7 @@ impl ViewportWindow {
         };
         self.ui.menu_items = self.resolve_marking_items(menu);
         self.ui.menu = Some(menu);
+        self.sync_properties_visibility(menu.entered);
         self.window.request_redraw();
     }
 
@@ -729,14 +820,29 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn ui_focused_key(&mut self, key: KeyCode, text: Option<&str>) -> bool {
+        if key == KeyCode::Escape
+            && self.ui.dropdown.is_none()
+            && self
+                .ui
+                .focus
+                .as_ref()
+                .is_some_and(|input| matches!(input.field, TextField::Property(_)))
+        {
+            self.clear_focus();
+        }
         if self.ui.focus.is_some() {
             match key {
                 KeyCode::Escape => {
                     let panel = self.ui.panel;
-                    self.ui.focus = None;
-                    self.window.set_ime_allowed(false);
-                    if panel == Some(Panel::Command) {
+                    if panel.is_some_and(super::is_settings_panel) && self.ui.dropdown.is_some() {
+                        self.set_ui_dropdown(None);
+                        self.clear_focus();
+                    } else if panel.is_some_and(|panel| {
+                        panel == Panel::Command || super::is_settings_panel(panel)
+                    }) {
                         self.close_ui_panel();
+                    } else {
+                        self.clear_focus();
                     }
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => self.commit_field(),
@@ -763,8 +869,10 @@ impl ViewportWindow {
             {
                 return false;
             }
-            if self.ui.rebind.take().is_none() && self.ui.dropdown.take().is_none() {
-                if self.ui.menu.is_some() {
+            if self.ui.rebind.take().is_none() {
+                if self.ui.dropdown.is_some() {
+                    self.set_ui_dropdown(None);
+                } else if self.ui.menu.is_some() {
                     self.close_marking_menu();
                 } else {
                     self.close_ui_panel();
@@ -834,6 +942,56 @@ impl ViewportWindow {
             self.chart.seek(value);
         } else {
             self.chart.seek_source(SourceTimeMs(value));
+        }
+    }
+
+    fn press_text_field(&mut self, field: TextField, rect: Rect, now: Instant, point: [f32; 2]) {
+        let focus = self.ui.focus.as_mut().filter(|input| input.field == field);
+        match self
+            .ui
+            .text_pointer
+            .press(field, focus.is_some(), now, point)
+        {
+            TextPress::Focus => self.focus_field(field, Some(rect)),
+            TextPress::SelectAll => {
+                if let Some(input) = focus {
+                    input.preedit = None;
+                    input.select_all();
+                }
+            }
+            TextPress::PlaceCaret => {
+                if let Some(input) = focus {
+                    input.preedit = None;
+                }
+                self.move_text_caret(field, now, self.modifiers.shift_key());
+            }
+        }
+    }
+
+    fn move_text_caret(&mut self, field: TextField, now: Instant, extend: bool) {
+        let Some((value, mark)) = self.ui_focus_value(field) else {
+            return;
+        };
+        let Some(pointer) = self.pointer else {
+            return;
+        };
+        let index = self
+            .graphics
+            .text_caret_index(&value, mark, pointer)
+            .or_else(|| {
+                let layout = self.ui_layout(now)?;
+                let frame = self.ui_frame_at(&layout, now);
+                self.graphics.measure_text_caret(
+                    &layout,
+                    &frame,
+                    field,
+                    layout.logical_point(pointer),
+                )
+            });
+        if let Some(index) = index
+            && let Some(input) = &mut self.ui.focus
+        {
+            input.place_caret(index, extend);
         }
     }
 
@@ -953,6 +1111,7 @@ impl ViewportWindow {
         let Some(input) = self.ui.focus.take() else {
             return;
         };
+        self.ui.text_pointer = TextPointer::default();
         self.window.set_ime_allowed(false);
         if input.field == TextField::Command {
             self.close_ui_panel();
@@ -1151,6 +1310,14 @@ impl ViewportWindow {
     }
 }
 
+fn dropdown_stays_open_on_press(hit: Option<Hit>, difficulty_background: Option<Rect>) -> bool {
+    hit.is_some_and(|hit| match hit.action {
+        Some(Action::Edit(TextField::Rating)) => difficulty_background.is_some(),
+        Some(action) => is_dropdown(action),
+        None => difficulty_background == Some(hit.rect),
+    })
+}
+
 fn is_dropdown(action: Action) -> bool {
     matches!(
         action,
@@ -1214,4 +1381,134 @@ pub(super) fn timing_text(timing: &Timing) -> String {
         "{},{:.2},{:.2}",
         timing.timing.0, timing.bpm, timing.beats_per_line
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arco_presentation::ui::Frame;
+
+    #[test]
+    fn click_drag_shift_click_and_double_click_keep_utf8_selection_boundaries() {
+        let field = TextField::Title;
+        let pressed = Some(Action::Edit(field));
+        let mut pointer = TextPointer::default();
+        let now = Instant::now();
+        assert_eq!(
+            pointer.press(field, false, now, [10., 10.]),
+            TextPress::Focus
+        );
+        let mut input = TextInput::new(field, "a譜かな🙂z".into());
+        assert_eq!(&input.text[input.selection()], "a譜かな🙂z");
+        assert_eq!(pointer.dragged_field(pressed), None);
+
+        assert_eq!(
+            pointer.press(field, true, now + Duration::from_millis(80), [45., 10.]),
+            TextPress::PlaceCaret
+        );
+        input.place_caret(2, false);
+        assert_eq!(input.selection(), 4..4);
+        assert_eq!(pointer.dragged_field(pressed), Some(field));
+        assert_eq!(
+            pointer.dragged_field(Some(Action::Edit(TextField::Artist))),
+            None
+        );
+        input.place_caret(5, true);
+        assert_eq!(&input.text[input.selection()], "かな🙂");
+        pointer.release();
+        assert_eq!(pointer.dragged_field(pressed), None);
+
+        let shift_click = now + Duration::from_millis(600);
+        assert_eq!(
+            pointer.press(field, true, shift_click, [22., 10.]),
+            TextPress::PlaceCaret
+        );
+        input.place_caret(0, true);
+        assert_eq!(&input.text[input.selection()], "a譜");
+        assert_eq!(input.anchor, 4);
+        assert_eq!(
+            pointer.press(
+                field,
+                true,
+                shift_click + Duration::from_millis(120),
+                [24., 11.]
+            ),
+            TextPress::SelectAll
+        );
+        input.select_all();
+        assert_eq!(input.selection(), 0..input.text.len());
+        assert_eq!(pointer.dragged_field(pressed), None);
+        assert_eq!(
+            pointer.press(
+                field,
+                true,
+                shift_click + Duration::from_millis(160),
+                [24., 11.]
+            ),
+            TextPress::PlaceCaret
+        );
+
+        let mut clipboard = None;
+        input.key(
+            KeyCode::ArrowRight,
+            None,
+            ModifiersState::empty(),
+            &mut clipboard,
+        );
+        assert_eq!(input.cursor, input.text.len());
+        input.key(
+            KeyCode::ArrowLeft,
+            None,
+            ModifiersState::empty(),
+            &mut clipboard,
+        );
+        assert_eq!(&input.text[input.cursor..], "z");
+        input.select_all();
+        input.key(
+            KeyCode::ArrowLeft,
+            None,
+            ModifiersState::empty(),
+            &mut clipboard,
+        );
+        assert_eq!(input.selection(), 0..0);
+    }
+
+    #[test]
+    fn masked_labels_keep_the_original_character_indices() {
+        let mut password = TextInput::new(TextField::ObsPassword, "x文🙂z".into());
+        assert_eq!(password.visible().0, "••••");
+        password.place_caret(3, false);
+        assert_eq!(password.cursor, "x文🙂".len());
+        assert_eq!(password.visible().1.cursor, 3);
+
+        let prefix = "  obs-password\t";
+        let command = format!("{prefix}  あ🙂 ");
+        let mut input = TextInput::new(TextField::Command, command.clone());
+        assert_eq!(input.visible().0, format!("{prefix}•••••"));
+        input.place_caret(prefix.chars().count() + 4, false);
+        assert_eq!(&command[input.cursor..], " ");
+    }
+
+    #[test]
+    fn difficulty_dropdown_keeps_focusable_input_and_blank_space_open() {
+        let panel = Rect::new(20., 20., 120., 80.);
+        let edit = Rect::new(28., 70., 52., 20.);
+        let card = Rect::new(28., 28., 30., 28.);
+        let outside = Rect::new(20., 0., 120., 18.);
+        let mut frame = Frame::hits_only(None, None);
+        frame.block(outside);
+        frame.flyout(panel);
+        frame.control(edit, Action::Edit(TextField::Rating), true);
+        frame.region(card, Action::Difficulty(2));
+        for point in [edit.center(), card.center(), [120., 80.]] {
+            assert!(dropdown_stays_open_on_press(frame.hit(point), Some(panel)));
+        }
+        for point in [outside.center(), [0., 0.]] {
+            assert!(!dropdown_stays_open_on_press(frame.hit(point), Some(panel)));
+        }
+        assert!(!dropdown_stays_open_on_press(
+            frame.hit(edit.center()),
+            None
+        ));
+    }
 }

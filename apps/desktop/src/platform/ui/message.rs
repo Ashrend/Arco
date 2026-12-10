@@ -208,12 +208,12 @@ impl ViewportWindow {
             let mut frame = Frame::new(None, None);
             self.configure_ui_frame(&mut frame, &layout);
             self.draw_message(&mut frame, &layout);
-            self.ui.closing_message = Some(super::motion::ClosingOverlay {
-                start: now,
-                motion: super::motion::OverlayMotion::Modal,
-                center: message.rect(&layout).center(),
-                paint: frame.paint,
-            });
+            self.ui.closing_message = Some(super::motion::ClosingOverlay::new(
+                now,
+                super::motion::OverlayMotion::Modal,
+                message.rect(&layout).center(),
+                frame.paint,
+            ));
         }
         self.messages.pop_front();
         self.ui.reset_scroll(ScrollKind::Message);

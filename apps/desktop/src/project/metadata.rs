@@ -68,22 +68,8 @@ impl Default for ProjectMetadata {
 }
 
 impl ProjectMetadata {
-    #[cfg(test)]
     pub fn load(root: &Path) -> ProjectResult<Self> {
-        Self::load_mode(root, false)
-    }
-
-    pub fn load_mode(root: &Path, compat: bool) -> ProjectResult<Self> {
-        let native = root.join("project.arco/Project.arcade");
-        let legacy = root.join("Arcade/Project.arcade");
-        let path = if native.exists() {
-            native
-        } else if legacy.exists() {
-            legacy
-        } else {
-            root.join(if compat { "Arcade" } else { "project.arco" })
-                .join("Project.arcade")
-        };
+        let path = root.join("Arcade/Project.arcade");
         if !path.exists() {
             fs::create_dir_all(path.parent().unwrap())?;
             write_if_missing(&path, &serde_json::to_vec(&Self::default())?)?;

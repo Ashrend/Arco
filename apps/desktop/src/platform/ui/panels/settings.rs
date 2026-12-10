@@ -209,7 +209,7 @@ impl ViewportWindow {
             1. - body_motion,
             true,
             |frame| match page {
-                SettingsPage::Skin => self.skin_content(frame, layout, body),
+                SettingsPage::Skin => self.skin_content(frame, rect, body),
                 SettingsPage::Hotkeys => self.hotkey_panel(frame, body, now),
                 SettingsPage::Video => self.video_settings(frame, layout, body),
                 SettingsPage::RadialMenu => self.radial_settings(frame, body),
@@ -403,7 +403,7 @@ impl ViewportWindow {
                         &format!(
                             "{}{}   ·   {}",
                             Text::VersionPrefix.get(locale),
-                            env!("CARGO_PKG_VERSION"),
+                            crate::version::DISPLAY_VERSION,
                             env!("CARGO_PKG_LICENSE")
                         ),
                     );
@@ -738,19 +738,6 @@ impl ViewportWindow {
             true,
         );
         let card = editing_card(body, 5);
-        frame.setting_card_in(
-            card,
-            Text::ArcadeCompatibilityMode.get(locale),
-            Text::CompatibilityDescription.get(locale),
-            118.,
-        );
-        toggle(
-            frame,
-            card,
-            Action::ToggleArcadeCompat,
-            prefs.arcade_compat_mode,
-        );
-        let card = editing_card(body, 6);
         let count = i18n::loaded_externaltools_lua_scripts(locale, self.scripts.tool_infos().len());
         frame.setting_card_in(card, Text::ExternalTools.get(locale), &count, 264.);
         frame.button(
@@ -798,7 +785,7 @@ impl ViewportWindow {
     fn audio_settings(&self, frame: &mut Frame, layout: &Layout, body: Rect) {
         let locale = frame.font_locale;
         let prefs = &self.preferences;
-        let row = |index| editing_card(body, index);
+        let row = |index| settings_card_row(body, index, 7);
         for (i, (label, description, field, value)) in [
             (
                 Text::MusicVolume.get(locale),
@@ -969,7 +956,7 @@ impl ViewportWindow {
 }
 
 fn editing_card(body: Rect, index: usize) -> Rect {
-    settings_card_row(body, index, 7)
+    settings_card_row(body, index, 6)
 }
 
 fn settings_card_row(body: Rect, index: usize, count: usize) -> Rect {
@@ -1010,12 +997,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editing_settings_fit_all_seven_cards_with_equal_gaps() {
-        let body = Rect::new(0., 80., 960., 746.);
-        let cards = std::array::from_fn::<_, 7, _>(|index| editing_card(body, index));
-        assert!(cards[6].bottom() <= body.bottom());
-        assert!(cards.windows(2).all(|pair| {
-            pair[0].height == pair[1].height && (pair[1].y - pair[0].bottom() - 10.).abs() < 0.001
-        }));
+    fn editing_settings_fit_six_cards_with_equal_gaps() {
+        for height in [530., 746.] {
+            let body = Rect::new(0., 80., 960., height);
+            let cards = std::array::from_fn::<_, 6, _>(|index| editing_card(body, index));
+            let content_height = height.min(6. * tokens::SETTING_CARD_HEIGHT + 50.);
+            assert!((cards[5].bottom() - body.y - content_height).abs() < 0.001);
+            assert!(cards.windows(2).all(|pair| {
+                pair[0].height == pair[1].height
+                    && (pair[1].y - pair[0].bottom() - 10.).abs() < 0.001
+            }));
+        }
     }
 }

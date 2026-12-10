@@ -157,6 +157,37 @@ impl SceneCache {
 }
 
 impl Graphics {
+    pub fn measure_label_width(
+        &mut self,
+        locale: arco_presentation::ui::FontLocale,
+        value: &str,
+        size: u16,
+        font: arco_presentation::ui::Font,
+    ) -> f32 {
+        self.ui
+            .measure_label_width(&self.queue, locale, value, size, font)
+    }
+
+    pub fn text_caret_index(
+        &self,
+        value: &str,
+        mark: arco_presentation::ui::EditMark,
+        pointer: [f64; 2],
+    ) -> Option<usize> {
+        self.ui.text_caret_index(value, mark, pointer)
+    }
+
+    pub fn measure_text_caret(
+        &mut self,
+        layout: &Layout,
+        frame: &Frame,
+        field: arco_presentation::ui::TextField,
+        point: [f32; 2],
+    ) -> Option<usize> {
+        self.ui
+            .measure_text_caret(&self.queue, layout, frame, field, point)
+    }
+
     pub fn rendering_api(&self) -> &'static str {
         match self.backend {
             gpu::Backend::Noop => "—",
@@ -895,11 +926,16 @@ fn paint_fingerprint(mut hash: Fingerprint, paint: &[Paint]) -> u64 {
                 hash.word(u64::from(*fit));
                 match edit {
                     Some(EditMark {
+                        field,
                         cursor,
                         selection,
                         preedit,
                     }) => {
                         hash.word(1);
+                        use std::hash::{Hash, Hasher};
+                        let mut id = rustc_hash::FxHasher::default();
+                        field.hash(&mut id);
+                        hash.word(id.finish());
                         hash.word(*cursor as u64);
                         hash.word(selection[0] as u64);
                         hash.word(selection[1] as u64);

@@ -584,9 +584,7 @@ impl PlayfieldPass {
         let trace_time = frame.static_traces.map(|traces| traces.now_ms);
         let advancing_traces = trace_time.is_some() && trace_time != self.trace_time;
         self.trace_time = trace_time;
-        let taps_changed = self
-            .arc_taps
-            .stage(device, queue, frame.arc_taps.as_ref(), frame.side);
+        let taps_changed = self.arc_taps.stage(device, queue, frame.arc_taps.as_ref());
         let quads_changed = self.note_quads.stage(device, queue, frame);
         let grouping_changed = self.grouped_judgments != frame.grouped_judgments;
         self.grouped_judgments = frame.grouped_judgments;

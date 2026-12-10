@@ -15,8 +15,6 @@ use super::{Preferences, media::AudioFile};
 pub struct BackgroundChoice {
     pub name: String,
     pub image: Option<PathBuf>,
-    pub side: Option<String>,
-    pub theme: Option<String>,
     pub external: bool,
 }
 
@@ -145,7 +143,6 @@ impl SkinAssets {
     pub fn backgrounds(preferences: &Preferences) -> Vec<BackgroundChoice> {
         let root = resolve_skin_root(preferences);
         let spec = read_skin_spec(&root);
-        let themes: Vec<_> = collection_names(&spec["theme"]).collect();
         let mut choices = Vec::<BackgroundChoice>::new();
         if let Some(entries) = spec["background"].as_array() {
             for entry in entries {
@@ -153,9 +150,7 @@ impl SkinAssets {
                     continue;
                 };
                 let filename = entry["file"].as_str().unwrap_or(name);
-                let Some(image) = asset(&join_rel(&root, "Playfield/Background"), filename, "jpg")
-                    .filter(|path| path.is_file())
-                else {
+                let Some(image) = editor_background(&root, filename) else {
                     continue;
                 };
                 if choices.iter().any(|choice| choice.name == name) {
@@ -165,61 +160,35 @@ impl SkinAssets {
                     name: name.into(),
                     image: Some(image),
                     external: false,
-                    side: entry["side"]
-                        .as_str()
-                        .map(str::to_ascii_lowercase)
-                        .filter(|side| {
-                            matches!(side.as_str(), "light" | "conflict" | "colorless" | "lephon")
-                        }),
-                    theme: entry["theme"]
-                        .as_str()
-                        .filter(|name| themes.contains(name))
-                        .map(str::to_owned),
                 });
             }
         }
-        if choices.is_empty() {
-            let default_theme = themes[0];
-            for path in native_backgrounds(&root) {
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
-                if choices.iter().any(|choice| choice.name == stem) {
-                    continue;
-                }
-                let lower = stem.to_ascii_lowercase();
-                let side = if lower.contains("conflict") || lower.contains("dark") {
-                    "conflict"
-                } else if lower.contains("colorless") {
-                    "colorless"
-                } else if lower.contains("lephon") {
-                    "lephon"
-                } else {
-                    "light"
-                };
+        for path in native_backgrounds(&root) {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
+            if !choices.iter().any(|choice| choice.name == stem) {
                 choices.push(BackgroundChoice {
                     name: stem.to_owned(),
                     image: Some(path),
-                    side: Some(side.into()),
-                    theme: Some(default_theme.into()),
                     external: false,
                 });
             }
         }
         if choices.is_empty() {
-            let default_theme = themes[0];
-            for (name, side) in [
-                ("DefaultLight", "light"),
-                ("DefaultConflict", "conflict"),
-                ("DefaultColorless", "colorless"),
-                ("DefaultLephon", "colorless"),
-            ] {
+            for (name, file) in DEFAULT_BACKGROUNDS {
                 choices.push(BackgroundChoice {
-                    name: format!("\"{name}\""),
-                    image: None,
-                    side: Some(side.into()),
-                    theme: Some(default_theme.into()),
+                    name: name.into(),
+                    image: default_background(&root, file),
                     external: false,
                 });
             }
+        }
+        if let Some(default) =
+            resolve_pack_background(&root, &spec, None, Self::prefers_native_root(&root))
+            && let Some(index) = choices
+                .iter()
+                .position(|choice| choice.image.as_ref() == Some(&default))
+        {
+            choices[..=index].rotate_right(1);
         }
         choices.extend(
             external_backgrounds()
@@ -227,8 +196,6 @@ impl SkinAssets {
                 .map(|(name, path)| BackgroundChoice {
                     name,
                     image: Some(path),
-                    side: None,
-                    theme: None,
                     external: true,
                 }),
         );
@@ -239,33 +206,23 @@ impl SkinAssets {
         let root = resolve_skin_root(preferences);
         let prefer_native = Self::prefers_native_root(&root);
         let spec = read_skin_spec(&root);
-        let background = spec["background"].as_array().and_then(|entries| {
-            match &preferences.selected_background {
-                Some(name) => entries
-                    .iter()
-                    .find(|entry| entry["name"].as_str() == Some(name)),
-                None => entries
-                    .iter()
-                    .find(|entry| entry["name"].as_str().is_some()),
-            }
-        });
-        let selected_side = if preferences.selected_side.is_empty() {
-            background
-                .and_then(|entry| entry["side"].as_str())
-                .unwrap_or("light")
-        } else {
-            &preferences.selected_side
-        }
-        .to_ascii_lowercase();
-        let side = if selected_side == "conflict" {
+        let track_side = preferences.selected_side.to_ascii_lowercase();
+        let track_side_key = match track_side.as_str() {
+            "conflict" | "colorless" | "lephon" => track_side.as_str(),
+            _ => "light",
+        };
+        let side = if track_side_key == "conflict" {
             SkinSide::Conflict
         } else {
             SkinSide::Light
         };
-        let theme = preferences
-            .selected_theme
-            .as_deref()
-            .or_else(|| background.and_then(|entry| entry["theme"].as_str()));
+        let note_side = match preferences.selected_note_side.as_deref() {
+            Some("light") => SkinSide::Light,
+            Some("conflict") => SkinSide::Conflict,
+            _ => side,
+        };
+        let note_conflict = note_side == SkinSide::Conflict;
+        let note_side_key = if note_conflict { "conflict" } else { "light" };
         let mut textures = HashMap::new();
         let field = root.join("Playfield");
         let note_directory = field.join("Note");
@@ -296,70 +253,70 @@ impl SkinAssets {
             }
         }
         let note = collection(&spec["note"], preferences.selected_note.as_deref());
-        let theme = collection(&spec["theme"], theme);
+        let theme = collection(&spec["theme"], preferences.selected_theme.as_deref());
         let is_conflict = side == SkinSide::Conflict;
         for (texture, key, folder, extension, fallback_files) in [
             (
-                Texture::Tap(side),
+                Texture::Tap(note_side),
                 "tapnote",
                 note_directory.join("TapNote"),
                 "png",
-                if is_conflict {
+                if note_conflict {
                     &["TapNoteDark.png"][..]
                 } else {
                     &["TapNoteLight.png"][..]
                 },
             ),
             (
-                Texture::Hold(side, false),
+                Texture::Hold(note_side, false),
                 "holdnote",
                 note_directory.join("HoldNote"),
                 "png",
-                if is_conflict {
+                if note_conflict {
                     &["HoldNoteDark.png"][..]
                 } else {
                     &["HoldNoteLight.png"][..]
                 },
             ),
             (
-                Texture::Hold(side, true),
+                Texture::Hold(note_side, true),
                 "holdnote-highlight",
                 note_directory.join("HoldNote"),
                 "png",
-                if is_conflict {
+                if note_conflict {
                     &["HoldNoteDarkHighlight.png"][..]
                 } else {
                     &["HoldNoteLightHighlight.png"][..]
                 },
             ),
             (
-                Texture::ArcTap(side),
+                Texture::ArcTap(note_side),
                 "arctap",
                 note_directory.join("ArcTap"),
                 "png",
-                if is_conflict {
+                if note_conflict {
                     &["ArcTapDark.png"][..]
                 } else {
                     &["ArcTapLight.png"][..]
                 },
             ),
             (
-                Texture::SfxArcTap(side, false),
+                Texture::SfxArcTap(note_side, false),
                 "sfx-arctap-note",
                 note_directory.join("SfxArcTap"),
                 "jpg",
-                if is_conflict {
+                if note_conflict {
                     &["SfxArcTapNoteDark.png", "SfxArcTapNoteDark.jpg"][..]
                 } else {
                     &["SfxArcTapNoteLight.png", "SfxArcTapNoteLight.jpg"][..]
                 },
             ),
             (
-                Texture::SfxArcTap(side, true),
+                Texture::SfxArcTap(note_side, true),
                 "sfx-arctap-core",
                 note_directory.join("SfxArcTap"),
                 "jpg",
-                if is_conflict {
+                if note_conflict {
                     &["SfxArcTapCoreDark.png", "SfxArcTapCoreDark.jpg"][..]
                 } else {
                     &["SfxArcTapCoreLight.png", "SfxArcTapCoreLight.jpg"][..]
@@ -416,13 +373,13 @@ impl SkinAssets {
                 &["NoteParticles.png"][..],
             ),
         ] {
-            let collection = if key.starts_with("track") || key == "particle-note" {
-                theme
+            let (collection, side_key) = if key.starts_with("track") || key == "particle-note" {
+                (theme, track_side_key)
             } else {
-                note
+                (note, note_side_key)
             };
-            let resolved = named_asset(collection, &selected_side, key, &folder, extension)
-                .or_else(|| {
+            let resolved =
+                named_asset(collection, side_key, key, &folder, extension).or_else(|| {
                     fallback_files
                         .iter()
                         .map(|file| folder.join(file))
@@ -432,55 +389,18 @@ impl SkinAssets {
                 textures.insert(texture, path);
             }
         }
-        let native_background = || {
-            let name = preferences
-                .selected_background
-                .as_deref()
-                .unwrap_or(if is_conflict {
-                    "base_conflict"
-                } else {
-                    "base_light"
-                });
-            native_backgrounds(&root)
-                .into_iter()
-                .find(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(name))
-        };
-        let named_background = || {
-            let entry = background?;
-            let name = entry["file"].as_str().or(entry["name"].as_str())?;
-            asset(&field.join("Background"), name, "jpg").filter(|path| path.is_file())
-        };
-        let legacy_background = || {
-            let candidates = if is_conflict {
-                &["BaseConflict.png", "BaseConflict.jpg"][..]
-            } else {
-                &["BaseLight.png", "BaseLight.jpg"][..]
-            };
-            candidates
-                .iter()
-                .map(|file| field.join("Background").join(file))
-                .find(|path| path.is_file())
-        };
         if let Some(path) = preferences.external_background.clone().or_else(|| {
-            if prefer_native {
-                native_background()
-                    .or_else(named_background)
-                    .or_else(legacy_background)
-            } else {
-                named_background()
-                    .or_else(|| {
-                        preferences
-                            .selected_background
-                            .as_ref()
-                            .and_then(|_| native_background())
-                    })
-                    .or_else(legacy_background)
-            }
+            resolve_pack_background(
+                &root,
+                &spec,
+                preferences.selected_background.as_deref(),
+                prefer_native,
+            )
         }) {
             textures.insert(Texture::Background(side), path);
         }
-        let note_color = |key| named_color(note, &selected_side, key);
-        let theme_color = |key| named_color(theme, &selected_side, key);
+        let note_color = |key| named_color(note, note_side_key, key);
+        let theme_color = |key| named_color(theme, track_side_key, key);
         let hit_sound = |legacy: &str, native: &str| {
             let legacy = root.join("Sound").join(legacy);
             let sfx = root.join("sfx").join(native);
@@ -493,19 +413,13 @@ impl SkinAssets {
             .into_iter()
             .find_map(AudioFile::open)
         };
-        let gameplay_model = match side {
+        let gameplay_model = match note_side {
             SkinSide::Light => "models/sfx_l.obj",
             SkinSide::Conflict => "models/sfx_d.obj",
         };
         let legacy_model = join_rel(&field, "Note/SfxArcTap/SfxArcTap.obj");
         let native_model = join_rel(&root, gameplay_model);
-        let model = if prefer_native {
-            [native_model, legacy_model]
-        } else {
-            [legacy_model, native_model]
-        }
-        .into_iter()
-        .find_map(|path| {
+        let model = [native_model, legacy_model].into_iter().find_map(|path| {
             let text = fs::read_to_string(&path).ok()?;
             let model = SfxMesh::parse(&text);
             if model.is_none() {
@@ -534,13 +448,13 @@ impl SkinAssets {
         .unwrap_or_else(|| join_rel(&root, "UI/UnknownCover.jpg"));
         Self {
             textures,
-            colorless: selected_side == "colorless",
+            colorless: track_side_key == "colorless",
             cover,
             ui_root: root.clone(),
             side,
             combo_color: theme_color("combo-text-color").map_or_else(
                 || {
-                    if selected_side == "colorless" {
+                    if track_side_key == "colorless" {
                         [85, 45, 115, 175]
                     } else if side == SkinSide::Conflict {
                         [150, 100, 175, 175]
@@ -551,6 +465,7 @@ impl SkinAssets {
                 |[r, g, b, _]| [r, g, b, 175. / 255.].map(|v| (v * 255.).round() as u8),
             ),
             notes: NoteSkin {
+                side: Some(note_side),
                 // High (start) and Low (end) color pairs,
                 // used for both default open-source skin and native external packs unless overridden.
                 arc_end: [
@@ -708,6 +623,88 @@ fn pack_label_for_root(root: &Path) -> String {
         .unwrap_or_else(|| root.display().to_string())
 }
 
+const DEFAULT_BACKGROUNDS: [(&str, &str); 4] = [
+    ("\"DefaultLight\"", "BaseLight"),
+    ("\"DefaultConflict\"", "BaseConflict"),
+    ("\"DefaultColorless\"", "BaseColorless"),
+    ("\"DefaultLephon\"", "BaseLephon"),
+];
+
+fn editor_background(root: &Path, name: &str) -> Option<PathBuf> {
+    let folder = join_rel(root, "Playfield/Background");
+    let file = Path::new(name);
+    if file.file_name() == Some(file.as_os_str())
+        && file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("png"))
+    {
+        return Some(folder.join(file)).filter(|path| path.is_file());
+    }
+    ["png", "jpg"]
+        .into_iter()
+        .filter_map(|extension| asset(&folder, name, extension))
+        .find(|path| path.is_file())
+}
+
+fn default_background(root: &Path, name: &str) -> Option<PathBuf> {
+    editor_background(root, name).or_else(|| {
+        let bundled = match name {
+            "BaseConflict" => "skins/Arco/Playfield/Background/BaseConflict.png",
+            _ => "skins/Arco/Playfield/Background/BaseLight.png",
+        };
+        super::assets::asset_path(bundled).ok()
+    })
+}
+
+fn resolve_pack_background(
+    root: &Path,
+    spec: &Value,
+    selected: Option<&str>,
+    prefer_native: bool,
+) -> Option<PathBuf> {
+    let entries = || spec["background"].as_array().into_iter().flatten();
+    let entry_image = |entry: &Value| {
+        let name = entry["name"].as_str()?;
+        editor_background(root, entry["file"].as_str().unwrap_or(name))
+    };
+    let native = native_backgrounds(root);
+    let native_image = |name| {
+        native
+            .iter()
+            .find(|path| path.file_stem().and_then(|stem| stem.to_str()) == Some(name))
+            .cloned()
+    };
+    if let Some(name) = selected {
+        let selected = entries()
+            .find(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|key| key.trim_matches('"') == name.trim_matches('"'))
+            })
+            .and_then(entry_image)
+            .or_else(|| {
+                let (_, file) = DEFAULT_BACKGROUNDS
+                    .iter()
+                    .find(|(key, _)| key.trim_matches('"') == name.trim_matches('"'))?;
+                default_background(root, file)
+            })
+            .or_else(|| native_image(name))
+            .or_else(|| editor_background(root, name));
+        if selected.is_some() {
+            return selected;
+        }
+    }
+    if prefer_native && let Some(path) = native_image("base_light") {
+        return Some(path);
+    }
+    entries()
+        .find_map(entry_image)
+        .or_else(|| editor_background(root, "BaseLight"))
+        .or_else(|| native_image("base_light"))
+        .or_else(|| native.into_iter().next())
+        .or_else(|| default_background(root, "BaseLight"))
+}
+
 fn native_backgrounds(root: &Path) -> Vec<PathBuf> {
     ["img/bg/1080", "img/bg"]
         .into_iter()
@@ -803,14 +800,19 @@ fn collection_names(base: &Value) -> impl Iterator<Item = &str> {
 
 fn collection<'a>(base: &'a Value, selected: Option<&str>) -> Collection<'a> {
     let chosen = selected
+        .map(|name| name.trim_matches('"'))
         .filter(|name| {
-            base["default"].as_str() != Some(*name) && base["default-name"].as_str() != Some(*name)
+            collection_names(base)
+                .next()
+                .map(|key| key.trim_matches('"'))
+                != Some(*name)
         })
         .and_then(|name| {
-            base["additional"]
-                .as_array()?
-                .iter()
-                .find(|entry| entry["name"].as_str() == Some(name))
+            base["additional"].as_array()?.iter().find(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|key| key.trim_matches('"') == name.trim_matches('"'))
+            })
         });
     (chosen.unwrap_or(base), base)
 }
@@ -905,6 +907,146 @@ fn executable_folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_background_and_note_resources_resolve_independently() {
+        let dir = SkinTestDir::new("independent");
+        dir.write("Arcade-editor-skin.json", br##"{
+            "background":[{"name":"Dusk","file":"Sky","side":"conflict","theme":"Neon"}],
+            "theme":{"light":{"track":"BaseTrack"},"additional":[{"name":"Neon",
+                "colorless":{"track":"NeonTrack","track-extra":"NeonExtra",
+                "track-critical-line":"NeonLine","track-critical-line-extra":"NeonExtraLine",
+                "particle-note":"NeonParticles","combo-text-color":"#cc8811"}}]},
+            "note":{"additional":[{"name":"Glass",
+                "light":{"tapnote":"TapL","holdnote":"HoldL","arctap":"ArcL","sfx-arctap-note":"SfxL","arc-blue-low":"#112233"},
+                "conflict":{"tapnote":"TapD","holdnote":"HoldD","arctap":"ArcD","sfx-arctap-note":"SfxD","arc-blue-low":"#775533"}}]}
+        }"##);
+        let sky = dir.write("Playfield/Background/Sky.png", b"sky");
+        let dark = dir.write("Playfield/Background/BaseConflict.png", b"dark");
+        let base_track = dir.write("Playfield/Track/TrackBase/BaseTrack.png", b"base");
+        let tracks = [
+            (
+                Texture::Track(SkinSide::Light),
+                dir.write("Playfield/Track/TrackBase/NeonTrack.png", b"track"),
+            ),
+            (
+                Texture::ExtraLane(SkinSide::Light),
+                dir.write("Playfield/Track/TrackExtra/NeonExtra.png", b"extra"),
+            ),
+            (
+                Texture::CriticalLine,
+                dir.write("Playfield/Track/CriticalLine/NeonLine.png", b"line"),
+            ),
+            (
+                Texture::ExtraCriticalLine,
+                dir.write(
+                    "Playfield/Track/CriticalLine/NeonExtraLine.png",
+                    b"extra line",
+                ),
+            ),
+            (
+                Texture::ParticleNote,
+                dir.write(
+                    "Playfield/Particle/ParticleNote/NeonParticles.png",
+                    b"particles",
+                ),
+            ),
+        ];
+        let mut preferences = dir.preferences();
+        preferences.selected_side.clear();
+        preferences.selected_background = Some("Dusk".into());
+        let first = SkinAssets::load(&preferences);
+        assert_eq!(first.side, SkinSide::Light);
+        assert_eq!(first.textures[&Texture::Track(SkinSide::Light)], base_track);
+        assert_eq!(first.textures[&Texture::Background(SkinSide::Light)], sky);
+
+        for (side, suffix, x, color) in [
+            (SkinSide::Light, "L", 1, [0x11u8, 0x22, 0x33]),
+            (SkinSide::Conflict, "D", 2, [0x77u8, 0x55, 0x33]),
+        ] {
+            let model = format!("v {x} 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\n");
+            dir.write(
+                &format!("models/sfx_{}.obj", suffix.to_ascii_lowercase()),
+                model.as_bytes(),
+            );
+            let notes = [
+                (
+                    Texture::Tap(side),
+                    dir.write(&format!("Playfield/Note/TapNote/Tap{suffix}.png"), b"tap"),
+                ),
+                (
+                    Texture::Hold(side, false),
+                    dir.write(
+                        &format!("Playfield/Note/HoldNote/Hold{suffix}.png"),
+                        b"hold",
+                    ),
+                ),
+                (
+                    Texture::ArcTap(side),
+                    dir.write(&format!("Playfield/Note/ArcTap/Arc{suffix}.png"), b"arc"),
+                ),
+                (
+                    Texture::SfxArcTap(side, false),
+                    dir.write(&format!("Playfield/Note/SfxArcTap/Sfx{suffix}.jpg"), b"sfx"),
+                ),
+            ];
+            preferences.selected_side = "colorless".into();
+            preferences.selected_background = Some("\"DefaultConflict\"".into());
+            preferences.selected_note = Some("Glass".into());
+            preferences.selected_theme = Some("Neon".into());
+            preferences.selected_note_side = Some(
+                if side == SkinSide::Conflict {
+                    "conflict"
+                } else {
+                    "light"
+                }
+                .into(),
+            );
+            let selected = SkinAssets::load(&preferences);
+            assert_eq!(selected.side, SkinSide::Light);
+            assert_eq!(selected.notes.side, Some(side));
+            assert_eq!(selected.combo_color, [0xcc, 0x88, 0x11, 175]);
+            assert_eq!(
+                selected.textures[&Texture::Background(SkinSide::Light)],
+                dark
+            );
+            assert_eq!(
+                selected.notes.arc_end[0],
+                Some([color[0], color[1], color[2], 255].map(|v| f32::from(v) / 255.))
+            );
+            assert_eq!(
+                selected
+                    .notes
+                    .sfx_model
+                    .unwrap()
+                    .model_vertices()
+                    .next()
+                    .unwrap()
+                    .offset[0],
+                -(x as f32 * 4.2)
+            );
+            for (texture, path) in tracks.iter().chain(notes.iter()) {
+                assert_eq!(selected.textures.get(texture), Some(path));
+            }
+        }
+        preferences.selected_note_side = None;
+        for (track, side) in [
+            ("conflict", SkinSide::Conflict),
+            ("colorless", SkinSide::Light),
+            ("lephon", SkinSide::Light),
+        ] {
+            preferences.selected_side = track.into();
+            let assets = SkinAssets::load(&preferences);
+            assert_eq!(assets.notes.side, Some(side));
+            assert!(assets.textures.contains_key(&Texture::Tap(side)));
+            assert_eq!(assets.textures[&Texture::Background(side)], dark);
+        }
+        preferences.external_background = Some(sky.clone());
+        assert_eq!(
+            SkinAssets::load(&preferences).textures[&Texture::Background(SkinSide::Light)],
+            sky
+        );
+    }
 
     struct SkinTestDir(PathBuf);
 

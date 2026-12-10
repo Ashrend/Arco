@@ -23,10 +23,7 @@ impl ViewportWindow {
                 ))? {
                     return Ok(String::new());
                 }
-                let chart = super::ChartView::open(
-                    Some(PathBuf::from(value)),
-                    self.preferences.arcade_compat_mode,
-                )?;
+                let chart = super::ChartView::open(Some(PathBuf::from(value)))?;
                 self.install_chart(chart);
                 Ok(Text::Opened.get(locale).into())
             }
@@ -177,7 +174,6 @@ impl ViewportWindow {
             | "fps"
             | "velocity"
             | "undo"
-            | "arcade-compat"
             | "audio-sync"
             | "sync"
             | "auto"
@@ -190,6 +186,7 @@ impl ViewportWindow {
             | "sort"
             | "skin"
             | "side"
+            | "note-side"
             | "note"
             | "theme"
             | "background"
@@ -269,6 +266,9 @@ impl ViewportWindow {
             self.request_skin_background()?;
         } else if changed_skin {
             self.reload_skin()?;
+            if name == "skin" {
+                self.reload_background_catalog();
+            }
         }
         if matches!(name, "resolution" | "fullscreen") {
             self.configure_window();
@@ -293,7 +293,6 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
         }
         "velocity" => settings.velocity = parse::<u32>(value)?.clamp(30, 195),
         "undo" => settings.undo_buffer_size = parse(value)?,
-        "arcade-compat" => settings.arcade_compat_mode = toggle(value)?,
         "sync" => settings.set_legacy_follow_audio(toggle(value)?),
         "force-audio-sync" => settings.set_legacy_strict_audio(toggle(value)?),
         "audio-sync" => {
@@ -339,12 +338,13 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             }
         }
         "skin" => {
-            settings.skin_folder = optional(value).map(dunce::canonicalize).transpose()?;
-            if let Some(path) = &settings.skin_folder
+            let folder = optional(value).map(dunce::canonicalize).transpose()?;
+            if let Some(path) = &folder
                 && !path.is_dir()
             {
                 return Err(invalid(Text::SkinFolderNotFound.get(locale)));
             }
+            settings.set_skin_folder(folder);
         }
         "side" => {
             if !["light", "conflict", "colorless", "lephon"]
@@ -357,13 +357,19 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
             }
             settings.selected_side = value.into();
         }
+        "note-side" => {
+            let side = value.to_ascii_lowercase();
+            settings.selected_note_side = match side.as_str() {
+                "" | "default" | "follow" => None,
+                "light" | "conflict" => Some(side),
+                _ => return Err(invalid(Text::UseNoteSideFollowLightOrConflict.get(locale))),
+            };
+        }
         "note" => settings.selected_note = optional(value).map(str::to_owned),
         "theme" => settings.selected_theme = optional(value).map(str::to_owned),
         "skin-background" => {
             settings.selected_background = optional(value).map(str::to_owned);
             settings.external_background = None;
-            settings.selected_side.clear();
-            settings.selected_theme = None;
         }
         "background" => {
             settings.external_background = optional(value).map(resolve_background).transpose()?;
@@ -375,7 +381,7 @@ fn patch_preference(settings: &mut Preferences, name: &str, value: &str) -> Proj
     }
     Ok(matches!(
         name,
-        "skin" | "side" | "note" | "theme" | "skin-background" | "background"
+        "skin" | "side" | "note-side" | "note" | "theme" | "skin-background" | "background"
     ))
 }
 
@@ -420,6 +426,57 @@ fn optional(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skin_commands_keep_background_and_style_preferences_independent() {
+        let mut preferences = Preferences {
+            external_background: Some("local.png".into()),
+            ..Preferences::default()
+        };
+        for (command, value) in [
+            ("side", "colorless"),
+            ("note-side", "CONFLICT"),
+            ("theme", "Neon"),
+            ("note", "Glass"),
+            ("skin-background", "\"DefaultConflict\""),
+        ] {
+            assert!(patch_preference(&mut preferences, command, value).unwrap());
+        }
+        assert_eq!(
+            preferences.selected_background.as_deref(),
+            Some("\"DefaultConflict\"")
+        );
+        assert!(preferences.external_background.is_none());
+        assert_eq!(preferences.selected_side, "colorless");
+        assert_eq!(preferences.selected_note_side.as_deref(), Some("conflict"));
+        assert_eq!(preferences.selected_theme.as_deref(), Some("Neon"));
+        assert_eq!(preferences.selected_note.as_deref(), Some("Glass"));
+
+        for locale in arco_presentation::ui::FontLocale::ALL {
+            preferences.ui_locale = locale;
+            assert_eq!(
+                patch_preference(&mut preferences, "note-side", "lephon")
+                    .unwrap_err()
+                    .to_string(),
+                Text::UseNoteSideFollowLightOrConflict.get(locale)
+            );
+            assert_eq!(preferences.selected_note_side.as_deref(), Some("conflict"));
+        }
+        preferences.external_background = Some("local.png".into());
+        assert!(patch_preference(&mut preferences, "skin", "default").unwrap());
+        assert!(preferences.skin_folder.is_none());
+        assert!(preferences.selected_background.is_none());
+        assert!(preferences.external_background.is_none());
+        assert!(preferences.selected_note.is_none());
+        assert!(preferences.selected_theme.is_none());
+        assert_eq!(preferences.selected_side, "colorless");
+        assert_eq!(preferences.selected_note_side.as_deref(), Some("conflict"));
+        for alias in ["", "follow", "default"] {
+            patch_preference(&mut preferences, "note-side", "light").unwrap();
+            assert!(patch_preference(&mut preferences, "note-side", alias).unwrap());
+            assert!(preferences.selected_note_side.is_none());
+        }
+    }
 
     #[test]
     fn audio_sync_commands_preserve_legacy_overrides() {

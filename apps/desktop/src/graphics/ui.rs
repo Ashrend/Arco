@@ -9,7 +9,7 @@ use std::{io, ops::Range, path::Path, sync::Arc};
 
 use arco_presentation::ui::{
     Align, Color, Corners, EditMark, Font, Frame, LayerTransform, Layout, Paint, RADIUS_CARD,
-    RADIUS_CONTROL, Rect, Sector, Sprite, SurfaceKind, TextEffect,
+    RADIUS_CONTROL, Rect, Sector, Sprite, SurfaceKind, TextEffect, TextField,
 };
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
@@ -40,9 +40,71 @@ pub struct UiPass {
     batches: Vec<(Option<[u32; 4]>, Range<u32>)>,
     vertices: Vec<Vertex>,
     layer_transform: Option<LayerTransform>,
+    text_caret: Option<TextCaret>,
+}
+
+struct TextCaret {
+    mark: EditMark,
+    value: String,
+    scale: f32,
+    inverse: Option<LayerTransform>,
+    origin: f32,
+    font: Font,
+    size: u16,
+    width: f32,
+    scroll: f32,
+    midpoints: Vec<f32>,
+}
+
+impl TextCaret {
+    fn matches(&self, value: &str, mark: EditMark) -> bool {
+        self.mark.field == mark.field
+            && self.value == value
+            && self.mark.preedit == mark.preedit
+            && (!mark.preedit || self.mark.selection == mark.selection)
+    }
+
+    fn index(&self, point: [f32; 2]) -> usize {
+        let x = local_text_x(point, self.scale, self.inverse);
+        caret_index(&self.midpoints, x - self.origin)
+    }
+}
+
+fn local_text_x(point: [f32; 2], scale: f32, inverse: Option<LayerTransform>) -> f32 {
+    inverse.map_or(point, |transform| transform.point(point))[0] * scale
+}
+
+fn caret_index(midpoints: &[f32], x: f32) -> usize {
+    midpoints
+        .iter()
+        .position(|&mid| x < mid)
+        .unwrap_or(midpoints.len())
 }
 
 impl UiPass {
+    pub(super) fn measure_label_width(
+        &mut self,
+        queue: &gpu::Queue,
+        locale: arco_presentation::ui::FontLocale,
+        value: &str,
+        size: u16,
+        font: Font,
+    ) -> f32 {
+        self.atlas.begin_frame(locale);
+        self.cached_fingerprint = None;
+        let label = Label {
+            rect: Rect::default(),
+            value,
+            size: f32::from(size),
+            color: [255; 4],
+            align: Align::Right,
+            font,
+            edit: None,
+        };
+        let glyphs = self.label_glyphs(queue, label, size, font);
+        fit::Line::measure(&glyphs).span.width(label.align)
+    }
+
     pub fn new(
         device: &gpu::Device,
         queue: &gpu::Queue,
@@ -106,6 +168,7 @@ impl UiPass {
             batches: Vec::new(),
             vertices: Vec::new(),
             layer_transform: None,
+            text_caret: None,
         })
     }
 
@@ -240,6 +303,7 @@ impl UiPass {
         let mut active = None;
         let mut clips: Vec<Rect> = Vec::new();
         self.layer_transform = None;
+        let previous_caret = self.text_caret.take();
         for (index, paint) in frame.paint.iter().enumerate() {
             match paint {
                 Paint::Surface {
@@ -434,7 +498,7 @@ impl UiPass {
                     if *fit {
                         self.fitted_label(queue, layout, label);
                     } else {
-                        self.label(queue, layout, label);
+                        self.label(queue, layout, label, previous_caret.as_ref());
                     }
                 }
                 Paint::HudLabel {
@@ -497,6 +561,81 @@ impl UiPass {
         } else {
             rect.intersect(layout.bounds)
         }
+    }
+
+    pub(super) fn text_caret_index(
+        &self,
+        value: &str,
+        mark: EditMark,
+        pointer: [f64; 2],
+    ) -> Option<usize> {
+        let caret = self.text_caret.as_ref()?;
+        caret
+            .matches(value, mark)
+            .then(|| caret.index(pointer.map(|coord| coord as f32 / caret.scale)))
+    }
+
+    pub(super) fn measure_text_caret(
+        &mut self,
+        queue: &gpu::Queue,
+        layout: &Layout,
+        frame: &Frame,
+        field: TextField,
+        point: [f32; 2],
+    ) -> Option<usize> {
+        let mut transform = None;
+        let mut target = None;
+        for paint in &frame.paint {
+            match paint {
+                Paint::Transform(layer) => transform = *layer,
+                Paint::Label {
+                    rect,
+                    value,
+                    size,
+                    color,
+                    align,
+                    font,
+                    edit: Some(edit),
+                    ..
+                } if edit.field == field => {
+                    target = Some((
+                        transform,
+                        Label {
+                            rect: *rect,
+                            value,
+                            size: *size,
+                            color: *color,
+                            align: *align,
+                            font: *font,
+                            edit: Some(*edit),
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let (transform, label) = target?;
+        let clip = if transform.is_some() {
+            label.rect
+        } else {
+            label.rect.intersect(layout.bounds)
+        };
+        if clip.width <= 0. || clip.height <= 0. {
+            return None;
+        }
+        self.atlas.begin_frame(frame.font_locale);
+        self.cached_fingerprint = None;
+        let size = Font::physical_size(label.size, layout.scale);
+        let glyphs = self.label_glyphs(queue, label, size, label.font);
+        let line = fit::Line::measure(&glyphs);
+        let x = local_text_x(point, layout.scale, transform.map(LayerTransform::inverse));
+        let origin = label.edit_origin(layout, clip, &line, label.origin(layout, &line));
+        let mut midpoints = line.caret_midpoints();
+        Some(
+            midpoints
+                .position(|mid| x - origin < mid)
+                .unwrap_or(glyphs.len()),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -802,7 +941,13 @@ impl UiPass {
         draw_glyphs(face, [0.0, 0.0], label.color, clip);
     }
 
-    fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
+    fn label(
+        &mut self,
+        queue: &gpu::Queue,
+        layout: &Layout,
+        label: Label<'_>,
+        previous: Option<&TextCaret>,
+    ) {
         let clip = self.label_clip(layout, label.rect);
         if clip.width <= 0. || clip.height <= 0. {
             return;
@@ -835,25 +980,35 @@ impl UiPass {
             return;
         }
         let cy = label.rect.center()[1] * layout.scale;
-        let edges = [
-            label.rect.x * layout.scale,
-            label.rect.right() * layout.scale,
-        ];
         for (index, line) in lines.iter().enumerate() {
             let baseline = (cy + vertical.center_offset() + index as f32 * line_height).round();
-            let mut x = line.span.origin(label.align, edges);
-            if !label.font.is_desktop() {
-                x = x.round();
-            }
+            let origin = label.origin(layout, line);
+            let mut x = origin;
             let mut caret = None;
             if let Some(edit) = label.edit {
                 let advance = |index| line.advance_at(index).round();
                 let cursor = advance(edit.cursor);
-                let right = (clip.right() * layout.scale).floor() - 1.;
-                x = x.min(right - cursor);
-                if matches!(label.align, Align::Right) {
-                    x = x.max((clip.x * layout.scale).ceil().min(right) - cursor);
-                }
+                let scroll = previous
+                    .filter(|previous| {
+                        previous.matches(label.value, edit)
+                            && previous.size == size
+                            && previous.font == label.font
+                            && previous.width == pixel_width
+                    })
+                    .map_or(0., |previous| previous.scroll);
+                x = label.edit_origin(layout, clip, line, origin + scroll);
+                self.text_caret = Some(TextCaret {
+                    mark: edit,
+                    value: label.value.to_owned(),
+                    scale: layout.scale,
+                    inverse: self.layer_transform.map(LayerTransform::inverse),
+                    origin: x,
+                    font: label.font,
+                    size,
+                    width: pixel_width,
+                    scroll: x - origin,
+                    midpoints: line.caret_midpoints().collect(),
+                });
                 let [begin, end] = edit.selection.map(advance);
                 let mark_y = if edit.preedit {
                     baseline + line.span.vertical.unwrap_or_default()[1] + 1.
@@ -984,6 +1139,11 @@ impl UiPass {
             .value
             .chars()
             .map(|character| {
+                let character = if label.edit.is_some() && character == '\n' {
+                    ' '
+                } else {
+                    character
+                };
                 let printable = if character.is_whitespace() && character != '\u{3000}' {
                     ' '
                 } else {
@@ -1304,6 +1464,20 @@ struct Label<'a> {
     edit: Option<EditMark>,
 }
 
+impl Label<'_> {
+    fn origin(&self, layout: &Layout, line: &fit::Line<'_>) -> f32 {
+        let edges = [self.rect.x, self.rect.right()].map(|x| x * layout.scale);
+        line.origin(self.align, edges, !self.font.is_desktop())
+    }
+
+    fn edit_origin(&self, layout: &Layout, clip: Rect, line: &fit::Line<'_>, origin: f32) -> f32 {
+        self.edit.map_or(origin, |edit| {
+            let bounds = [clip.x, clip.right()].map(|x| x * layout.scale);
+            fit::edit_origin(origin, line.advance_at(edit.cursor).round(), bounds)
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct HudLabel<'a> {
     rect: Rect,
@@ -1559,6 +1733,121 @@ fn vertex_buffer(device: &gpu::Device, size: u64) -> gpu::Buffer {
 mod tests {
     use super::{Align, Rect, atlas, hud_compression, hud_ink_x, hud_outline_clip, layout_hud_run};
     use fontdue::Metrics;
+
+    #[test]
+    fn editable_labels_hit_the_rendered_character_midpoints() {
+        use super::{
+            EditMark, Font, Label, LayerTransform, Layout, TextCaret, TextField, fit,
+            text::DesktopFonts,
+        };
+        use arco_presentation::ui::FontLocale;
+
+        let fonts = DesktopFonts::load().unwrap();
+        let layout = Layout::new([1280, 720], 0.).unwrap();
+        let transform = LayerTransform {
+            offset: [37., -12.],
+            pivot: [100., 64.],
+            scale: 1.4,
+        };
+        let rect = Rect::new(42., 28., 180., 30.);
+        for (value, font, align, layer) in [
+            ("Wave", Font::Regular, Align::Left, None),
+            ("1907", Font::Tabular, Align::Center, Some(transform)),
+            ("譜aかな🙂", Font::Semibold, Align::Right, Some(transform)),
+            ("•••", Font::Caption, Align::Center, None),
+            ("タイトル", Font::Skin, Align::Left, Some(transform)),
+            ("作曲者", Font::SkinSemibold, Align::Right, Some(transform)),
+            ("100", Font::Score, Align::Center, None),
+            ("123", Font::SkinCombo, Align::Center, None),
+            ("10+", Font::Difficulty, Align::Left, Some(transform)),
+        ] {
+            let mark = EditMark {
+                field: TextField::Title,
+                cursor: 1,
+                selection: [1, 1],
+                preedit: false,
+            };
+            let label = Label {
+                rect,
+                value,
+                size: 24.,
+                color: [255; 4],
+                align,
+                font,
+                edit: Some(mark),
+            };
+            let size = Font::physical_size(label.size, layout.scale);
+            let glyphs = value
+                .chars()
+                .map(|character| {
+                    let (metrics, _) = fonts.rasterize(
+                        FontLocale::JaJp,
+                        character,
+                        size,
+                        font == Font::Semibold,
+                        0,
+                    );
+                    fit::Glyph {
+                        character,
+                        printable: character,
+                        raster: atlas::Glyph {
+                            metrics,
+                            tile: None,
+                        },
+                        kern_before: 0.,
+                        desktop: font.is_desktop(),
+                        digit_cell: (font == Font::Tabular).then_some(12.),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let line = fit::Line::measure(&glyphs);
+            let origin = label.edit_origin(&layout, rect, &line, label.origin(&layout, &line));
+            let caret = TextCaret {
+                mark,
+                value: value.into(),
+                scale: layout.scale,
+                inverse: layer.map(LayerTransform::inverse),
+                origin,
+                size,
+                font,
+                width: rect.width * layout.scale,
+                scroll: 0.,
+                midpoints: line.caret_midpoints().collect(),
+            };
+            for index in 0..glyphs.len() {
+                let left = line.advance_at(index).round();
+                let right = line.advance_at(index + 1).round();
+                if font == Font::Tabular {
+                    assert_eq!(right - left, 12.);
+                }
+                let mid = (left + right) * 0.5;
+                for (delta, expected) in [(-0.1, index), (0.1, index + 1)] {
+                    let local = [(origin + mid + delta) / layout.scale, rect.center()[1]];
+                    let point = layer.map_or(local, |layer| layer.point(local));
+                    assert_eq!(caret.index(point), expected, "{value} · {index}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_keeps_the_caret_visible_at_both_edges_without_resetting_scroll() {
+        use super::{caret_index, fit::edit_origin};
+        let bounds = [20.25, 53.75];
+        let at_end = edit_origin(20.25, 100., bounds);
+        assert_eq!(at_end + 100., 52.);
+        assert_eq!(edit_origin(at_end, 80., bounds), at_end);
+        assert_eq!(
+            caret_index(
+                &[5., 15., 25., 35., 45., 55., 65., 75., 85., 95.],
+                32. - at_end
+            ),
+            8
+        );
+        let at_start = edit_origin(at_end, 0., bounds);
+        assert_eq!(at_start, 21.);
+        assert_eq!(edit_origin(-80., 0., bounds), 21.);
+    }
 
     #[test]
     #[ignore = "requires a Vulkan adapter"]

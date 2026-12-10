@@ -35,39 +35,6 @@ impl Wheel {
         } else {
             MENU_RADIUS_COMPACT
         };
-        Self::layout(items, origin, bounds, radius, false, WheelMode::Runtime)
-    }
-
-    pub fn for_preview(items: &[MenuItem], canvas: Rect) -> Self {
-        Self::layout(
-            items,
-            canvas.center(),
-            canvas.inset(4.),
-            PREVIEW_RADIUS,
-            false,
-            WheelMode::Trial,
-        )
-    }
-
-    pub fn for_editor(items: &[MenuItem], canvas: Rect, fixed: bool) -> Self {
-        Self::layout(
-            items,
-            canvas.center(),
-            canvas.inset(4.),
-            PREVIEW_RADIUS,
-            fixed,
-            WheelMode::Edit,
-        )
-    }
-
-    fn layout(
-        items: &[MenuItem],
-        origin: [f32; 2],
-        bounds: Rect,
-        radius: f32,
-        fixed_editor: bool,
-        mode: WheelMode,
-    ) -> Self {
         let margin = 8.;
         let radius = radius
             .min(bounds.width.min(bounds.height) * 0.5 - margin)
@@ -82,6 +49,29 @@ impl Wheel {
         } else {
             bounds.center()
         };
+        Self::layout(items, center, radius, false, WheelMode::Runtime)
+    }
+
+    pub fn for_preview(
+        items: &[MenuItem],
+        (center, radius): ([f32; 2], f32),
+        fixed: bool,
+        trial: bool,
+    ) -> Self {
+        if trial {
+            Self::layout(items, center, radius, false, WheelMode::Trial)
+        } else {
+            Self::layout(items, center, radius, fixed, WheelMode::Edit)
+        }
+    }
+
+    fn layout(
+        items: &[MenuItem],
+        center: [f32; 2],
+        radius: f32,
+        fixed_editor: bool,
+        mode: WheelMode,
+    ) -> Self {
         let ring_inner = radius * 0.41;
         let ring = Sector {
             center,
