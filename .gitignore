@@ -4,10 +4,11 @@
 !/Cargo.toml
 !/Cargo.lock
 !/LICENSE
-!/README.md
-!/README.zh_CN.md
-!/README.en_US.md
-!/README.ja_JP.md
+!/docs/
+!/docs/README.md
+!/docs/README.zh_CN.md
+!/docs/README.en_US.md
+!/docs/README.ja_JP.md
 !/packaging/
 !/packaging/windows.ps1
 !/packaging/linux.sh
@@ -73,6 +74,6 @@ probe.rs
 !/assets/fonts/OFL-IBMPlex.txt
 !/assets/fonts/README.md
 
-# Local project documentation and user-supplied Flick overrides are not distributed.
-/docs/
+# Internal project documentation and user-supplied Flick overrides are not distributed.
+/internal-docs/
 /assets/skins/Arco/Playfield/Note/Flick.png

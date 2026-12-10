@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/desktop/icons/arco.png" width="128" alt="Arco icon">
+<img src="../apps/desktop/icons/arco.png" width="128" alt="Arco icon">
 
 # Arco
 
@@ -46,7 +46,7 @@ cargo run -p arco --locked --release -- "path/to/chart.aff"
 
 ## 授權
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](../LICENSE)
 
 ## 免責聲明
 

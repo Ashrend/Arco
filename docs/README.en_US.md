@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/desktop/icons/arco.png" width="128" alt="Arco icon">
+<img src="../apps/desktop/icons/arco.png" width="128" alt="Arco icon">
 
 # Arco
 
@@ -46,7 +46,7 @@ Portable packages: `packaging/windows.ps1` (Windows) or `packaging/linux.sh` (Li
 
 ## License
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](../LICENSE)
 
 ## Disclaimer
 
