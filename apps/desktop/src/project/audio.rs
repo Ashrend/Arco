@@ -14,7 +14,6 @@ pub(crate) use provider::CachedAudioProvider;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 use std::{
     fs::File,
-    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -135,19 +134,18 @@ impl PreviewAudio {
     pub fn interface_sound(
         &mut self,
         sound: Option<&AudioFile>,
-        fallback: &'static [u8],
+        fallback_asset: &str,
     ) -> ProjectResult<()> {
         let volume = f32::from(self.volume.music.load(Ordering::Relaxed)) / 100.;
         if volume == 0. {
             return Ok(());
         }
-        if let Some(sound) = sound {
-            let source = Decoder::try_from(File::open(&sound.path)?)?;
-            self.output()?.mixer().add(source.amplify(volume));
-        } else {
-            let source = Decoder::try_from(Cursor::new(fallback))?;
-            self.output()?.mixer().add(source.amplify(volume));
-        }
+        let input = match sound {
+            Some(sound) => File::open(&sound.path)?,
+            None => File::open(super::assets::asset_path(fallback_asset)?)?,
+        };
+        let source = Decoder::try_from(input)?;
+        self.output()?.mixer().add(source.amplify(volume));
         Ok(())
     }
 

@@ -88,7 +88,7 @@ impl ViewportWindow {
                 let step = SCROLL_ROW * dpi;
                 let rows = ((point[1] - contact.scroll_y) / step).trunc() as i32;
                 if rows != 0 {
-                    self.ui_wheel(rows);
+                    self.ui_wheel(winit::event::MouseScrollDelta::LineDelta(0., rows as f32));
                     contact.scroll_y += f64::from(rows) * step;
                 }
             }

@@ -1,24 +1,20 @@
 //! Preserve the default skin's song-info fallback independently of desktop settings.
-use super::text::{em_scale, trim_ink};
-use ab_glyph::{Font, FontRef, ScaleFont};
+use super::text::{em_scale, load_face, trim_ink};
+use ab_glyph::{Font, FontVec, ScaleFont};
 use fontdue::Metrics;
 use std::io;
 
-pub(super) struct HudFallback(FontRef<'static>);
+pub(super) struct HudFallback(Box<FontVec>);
 impl HudFallback {
     pub fn load() -> io::Result<Self> {
-        FontRef::try_from_slice(include_bytes!(
-            "../../../../../assets/hud/SongInfoFallback.otf"
-        ))
-        .map(Self)
-        .map_err(io::Error::other)
+        load_face("hud/SongInfoFallback.otf").map(Self)
     }
     pub fn line_bounds(&self, size: u16) -> [f32; 2] {
         let scaled = self.0.as_scaled(em_scale(&self.0, size));
         [-scaled.ascent(), -scaled.descent()]
     }
     pub fn rasterize(&self, character: char, size: u16, semibold: bool) -> (Metrics, Vec<u8>) {
-        let face = &self.0;
+        let face = self.0.as_ref();
         let id = face.glyph_id(character);
         let scale = em_scale(face, size);
         let scaled = face.as_scaled(scale);

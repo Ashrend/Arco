@@ -16,6 +16,7 @@ const FOCUS_RING: f32 = 3.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Elevation {
     Card,
+    Drawer,
     Flyout,
     Dialog,
 }
@@ -25,6 +26,7 @@ impl Elevation {
     fn blur(self) -> f32 {
         match self {
             Self::Card => 12.,
+            Self::Drawer => 32.,
             Self::Flyout => 24.,
             Self::Dialog => 48.,
         }
@@ -32,6 +34,7 @@ impl Elevation {
     fn offset(self) -> f32 {
         match self {
             Self::Card => 3.,
+            Self::Drawer => 8.,
             Self::Flyout => 6.,
             Self::Dialog => 12.,
         }
@@ -99,13 +102,13 @@ pub enum Sprite {
     Control,
     Knob,
     Card,
-    MicaLight,
-    MicaDark,
     CutoffPast,
     CutoffPresent,
     CutoffFuture,
     CutoffBeyond,
     CutoffEternal,
+    CutoffMask,
+    Diamond,
     Thumb,
 }
 
@@ -134,13 +137,17 @@ pub enum Font {
     Skin,
     SkinSemibold,
     Score,
-    /// Gameplay combo label typeface, with an OFL fallback in the bundled skin.
+    /// Gameplay combo label typeface, with an OFL fallback in the default skin shipped with Arco.
     SkinCombo,
+    Tabular,
 }
 
 impl Font {
     pub fn is_desktop(self) -> bool {
-        matches!(self, Self::Regular | Self::Semibold | Self::Caption)
+        matches!(
+            self,
+            Self::Regular | Self::Semibold | Self::Caption | Self::Tabular
+        )
     }
     /// Rasterize the requested design em at the nearest whole device pixel.
     pub fn physical_size(size: f32, scale: f32) -> u16 {
@@ -214,8 +221,79 @@ pub enum TextEffect {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceKind {
+    Matte,
+    Acrylic,
+    MicaBar,
+    Scrim,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corners {
+    #[default]
+    All,
+    Left,
+    Right,
+    Bottom,
+    None,
+}
+
+/// A uniform scale and translation in desktop design units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerTransform {
+    pub offset: [f32; 2],
+    pub pivot: [f32; 2],
+    pub scale: f32,
+}
+
+impl LayerTransform {
+    pub fn point(self, point: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|i| {
+            self.pivot[i] + (point[i] - self.pivot[i]) * self.scale + self.offset[i]
+        })
+    }
+
+    pub fn inverse(self) -> Self {
+        Self {
+            scale: self.scale.recip(),
+            offset: self.offset.map(|value| -value / self.scale),
+            ..self
+        }
+    }
+
+    pub fn rect(self, rect: Rect) -> Rect {
+        let [x, y] = self.point([rect.x, rect.y]);
+        Rect::new(x, y, rect.width * self.scale, rect.height * self.scale)
+    }
+
+    fn compose(self, inner: Self) -> Self {
+        let origin = self.point(inner.point(inner.pivot));
+        Self {
+            pivot: inner.pivot,
+            offset: std::array::from_fn(|i| origin[i] - inner.pivot[i]),
+            scale: self.scale * inner.scale,
+        }
+    }
+
+    // Rebase a motion instruction when a legacy skin layer rewrites its local geometry.
+    fn rebase(&mut self, origin: [f32; 2], scale: f32) {
+        self.pivot = std::array::from_fn(|i| origin[i] + self.pivot[i] * scale);
+        self.offset = self.offset.map(|value| value * scale);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Paint {
+    /// Some pushes a local clip; None restores the preceding clip.
+    Clip(Option<Rect>),
+    Transform(Option<LayerTransform>),
+    Material {
+        rect: Rect,
+        kind: SurfaceKind,
+        corners: Corners,
+        color: Color,
+    },
     SkinFill {
         rect: Rect,
         color: Color,
@@ -229,6 +307,7 @@ pub enum Paint {
     /// Soft elevation shadow under a rounded surface. `blur` is the falloff distance.
     Shadow {
         rect: Rect,
+        corners: Corners,
         radius: f32,
         blur: f32,
         color: Color,
@@ -245,6 +324,7 @@ pub enum Paint {
         sector: Sector,
         width: f32,
         color: Color,
+        acrylic: bool,
     },
     Fill {
         rect: Rect,
@@ -508,6 +588,7 @@ pub enum Action {
     Seek,
     Flow,
     Rate,
+    DifficultyOptions,
     Difficulty(u8),
     Show(Panel),
     Close,
@@ -593,6 +674,8 @@ pub enum Action {
     ExportSonglist,
     Hotkey(u8),
     HotkeyScroll,
+    PanelScroll,
+    PickerScroll,
     ResetHotkeys,
     Recovery(u8),
     Reload,
@@ -616,12 +699,30 @@ pub enum Action {
     RunExternalTool(usize),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollKind {
+    Panel,
+    Options,
+    Message,
+    Picker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollRegion {
+    pub kind: ScrollKind,
+    pub max: f32,
+    pub step: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub rect: Rect,
     pub action: Option<Action>,
     pub editor_chrome: bool,
+    pub segment_origin: Option<usize>,
     sector: Option<Sector>,
+    clip: Option<Rect>,
+    scroll: Option<ScrollRegion>,
     scale: f32,
 }
 
@@ -629,12 +730,19 @@ pub struct Hit {
 pub struct Frame {
     pub colors: Palette,
     pub font_locale: super::FontLocale,
-    pub material: Option<Sprite>,
+    pub materials: bool,
+    pub allow_acrylic: bool,
+    pub desktop_scale: f32,
+    transform: Option<LayerTransform>,
     pub paint: Vec<Paint>,
     hits: Vec<Hit>,
     pub(super) pointer: Option<[f32; 2]>,
     pub(super) down: Option<Action>,
     pub feedback: Option<(Action, f32, bool)>,
+    pub hover: Option<[(Option<Action>, f32); 2]>,
+    pub segment_motion: Option<(Action, usize, f32)>,
+    pub toggle_motion: Option<(Action, f32)>,
+    pub dropdown_motion: f32,
     hits_only: bool,
 }
 
@@ -667,6 +775,92 @@ fn transformed_layers_scale_text_and_hit_regions_together() {
             .iter()
             .any(|paint| matches!(paint, Paint::Label { size: 36., .. }))
     );
+}
+
+#[cfg(test)]
+#[test]
+fn nested_clip_intersects_paint_and_hits_then_restores_outer_scope() {
+    let outer = Rect::new(10., 10., 40., 40.);
+    let mut frame = Frame::new(None, None);
+    frame.clip_layer(outer, |frame| {
+        frame.transform_layer([20., 20.], 2., |frame| {
+            frame.clip_layer(Rect::new(0., 0., 20., 20.), |frame| {
+                frame.region(Rect::new(-5., -5., 40., 40.), Action::Save);
+                frame.region(Rect::new(28., 0., 4., 4.), Action::Undo);
+            });
+        });
+        frame.region(Rect::new(10., 10., 8., 8.), Action::Open);
+    });
+    assert_eq!(
+        frame.control_rect(Action::Save),
+        Some(Rect::new(20., 20., 30., 30.))
+    );
+    assert!(frame.control_rect(Action::Undo).is_none());
+    assert_eq!(
+        frame.hit([12., 12.]).and_then(|hit| hit.action),
+        Some(Action::Open)
+    );
+    assert!(frame.hit([51., 30.]).is_none());
+    let clips: Vec<_> = frame
+        .paint
+        .iter()
+        .filter_map(|paint| match paint {
+            Paint::Clip(clip) => Some(*clip),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        clips,
+        [Some(outer), Some(Rect::new(20., 20., 40., 40.)), None, None]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn motion_layers_compose_without_changing_text_or_moving_the_outer_clip() {
+    let mut frame = Frame::new(Some([49., 16.]), None);
+    let viewport = Rect::new(38., 0., 20., 30.);
+    let label = Rect::new(4., 6., 16., 12.);
+    frame.clip_layer(viewport, |frame| {
+        frame.motion_layer([32., 0.], [0.; 2], 2., 1., true, |frame| {
+            frame.motion_layer([3., 2.], [0.; 2], 0.5, 0.5, true, |frame| {
+                assert_eq!(frame.pointer(), Some([11., 12.]));
+                frame.clip_layer(label, |frame| {
+                    frame.text(label, "Stable", 22., [255; 4], Align::Left);
+                    frame.region(label, Action::Save);
+                });
+            });
+        });
+    });
+    let [
+        Paint::Clip(Some(outer)),
+        Paint::Transform(Some(first)),
+        Paint::Transform(Some(inner)),
+        Paint::Clip(Some(local)),
+        Paint::Label {
+            rect, size, color, ..
+        },
+        Paint::Clip(None),
+        Paint::Transform(Some(restored)),
+        Paint::Transform(None),
+        Paint::Clip(None),
+    ] = frame.paint.as_slice()
+    else {
+        panic!("motion and clip layers must restore their enclosing states");
+    };
+    assert_eq!(*outer, viewport);
+    assert_eq!(*first, *restored);
+    assert_eq!(*local, label);
+    assert_eq!((*rect, *size, color[3]), (label, 22., 128));
+    assert_eq!(
+        inner.rect(label).intersect(viewport),
+        Rect::new(42., 10., 16., 12.)
+    );
+    assert_eq!(
+        frame.control_rect(Action::Save),
+        Some(Rect::new(42., 10., 16., 12.))
+    );
+    assert!(frame.hit([58.5, 15.]).is_none());
 }
 
 impl Frame {
@@ -712,6 +906,98 @@ impl Frame {
         }
     }
 
+    pub fn clip_layer(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        let start = self.hits.len();
+        let pointer = self.pointer;
+        self.pointer = pointer.filter(|&point| rect.contains(point));
+        self.emit(Paint::Clip(Some(rect)));
+        draw(self);
+        self.pointer = pointer;
+        self.emit(Paint::Clip(None));
+        let mut index = start;
+        for i in start..self.hits.len() {
+            let mut hit = self.hits[i];
+            if hit.sector.is_some() {
+                hit.clip = Some(hit.clip.map_or(rect, |clip| clip.intersect(rect)));
+            }
+            hit.rect = hit.rect.intersect(rect);
+            if hit.rect.width > 0. && hit.rect.height > 0. {
+                self.hits[index] = hit;
+                index += 1;
+            }
+        }
+        self.hits.truncate(index);
+    }
+
+    pub fn acrylic_enabled(&self) -> bool {
+        self.materials && self.allow_acrylic
+    }
+
+    pub fn acrylic(&mut self, rect: Rect) {
+        self.acrylic_with_corners(rect, Corners::All);
+    }
+
+    pub(super) fn acrylic_with_corners(&mut self, rect: Rect, corners: Corners) {
+        if self.acrylic_enabled() {
+            let color = if self.colors.layer == Palette::DARK.layer {
+                [32, 32, 36, 255]
+            } else {
+                [248, 248, 252, 255]
+            };
+            self.emit(Paint::Material {
+                rect,
+                kind: SurfaceKind::Acrylic,
+                corners,
+                color,
+            });
+        } else if corners == Corners::All {
+            self.surface_fill(rect, self.colors.layer);
+        } else {
+            self.matte(rect, corners, self.colors.layer);
+        }
+    }
+
+    pub(super) fn matte(&mut self, rect: Rect, corners: Corners, color: Color) {
+        self.emit(Paint::Material {
+            rect,
+            kind: SurfaceKind::Matte,
+            corners,
+            color,
+        });
+    }
+
+    pub fn mica_bar(&mut self, rect: Rect) {
+        if self.materials {
+            self.emit(Paint::Material {
+                rect,
+                kind: SurfaceKind::MicaBar,
+                corners: Corners::None,
+                color: self.colors.layer,
+            });
+        } else {
+            self.fill(rect, self.colors.layer);
+        }
+    }
+
+    pub fn scrim(&mut self, rect: Rect) {
+        let color = if self.colors.layer == Palette::DARK.layer {
+            [8, 10, 14, 112]
+        } else {
+            [18, 20, 28, 61]
+        };
+        if self.acrylic_enabled() {
+            self.emit(Paint::Material {
+                rect,
+                kind: SurfaceKind::Scrim,
+                corners: Corners::None,
+                color,
+            });
+        } else {
+            self.fill(rect, color);
+        }
+        self.block(rect);
+    }
+
     pub(super) fn emit(&mut self, paint: Paint) {
         if !self.hits_only {
             self.paint.push(paint);
@@ -747,7 +1033,9 @@ impl Frame {
         let pointer = self.pointer;
         let [ox, oy] = origin;
         self.pointer = pointer.map(|[x, y]| [(x - ox) / scale, (y - oy) / scale]);
+        let outer = self.transform.take();
         draw(self);
+        self.transform = outer;
         self.pointer = pointer;
         let point = |[x, y]: [f32; 2]| [ox + x * scale, oy + y * scale];
         let transform = |rect: &mut Rect| {
@@ -808,7 +1096,19 @@ impl Frame {
                     *radius *= scale;
                     *width *= scale;
                 }
-                Paint::Surface { rect, .. }
+                Paint::Clip(clip) => clip.iter_mut().for_each(transform),
+                Paint::Transform(transform) => {
+                    if let Some(inner) = transform {
+                        inner.rebase(origin, scale);
+                        if let Some(outer) = outer {
+                            *inner = outer.compose(*inner);
+                        }
+                    } else {
+                        *transform = outer;
+                    }
+                }
+                Paint::Material { rect, .. }
+                | Paint::Surface { rect, .. }
                 | Paint::Fill { rect, .. }
                 | Paint::SkinFill { rect, .. }
                 | Paint::Image { rect, .. }
@@ -829,6 +1129,9 @@ impl Frame {
         }
         for hit in &mut self.hits[first_hit..] {
             transform(&mut hit.rect);
+            if let Some(clip) = &mut hit.clip {
+                transform(clip);
+            }
             hit.scale *= scale;
             if let Some(sector) = &mut hit.sector {
                 transform_sector(sector);
@@ -836,11 +1139,111 @@ impl Frame {
         }
     }
 
+    /// Animate already laid-out paint, with input expressed in the same local coordinates.
+    pub fn motion_layer(
+        &mut self,
+        offset: [f32; 2],
+        pivot: [f32; 2],
+        scale: f32,
+        opacity: f32,
+        interactive: bool,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let opacity = opacity.clamp(0., 1.);
+        if opacity == 0. && !interactive {
+            return;
+        }
+        let first_paint = self.paint.len();
+        let first_hit = self.hits.len();
+        let pointer = self.pointer;
+        let outer = self.transform;
+        let local = (offset != [0.; 2] || scale != 1.).then_some(LayerTransform {
+            offset,
+            pivot,
+            scale,
+        });
+        if !interactive {
+            self.pointer = None;
+        }
+        if let Some(local) = local {
+            self.pointer = self.pointer.map(|point| local.inverse().point(point));
+            self.transform = Some(outer.map_or(local, |outer| outer.compose(local)));
+            self.emit(Paint::Transform(self.transform));
+        }
+        draw(self);
+        if local.is_some() {
+            self.transform = outer;
+            self.emit(Paint::Transform(outer));
+        }
+        self.pointer = pointer;
+        if opacity < 1. {
+            self.fade_from(first_paint, opacity);
+        }
+        if !interactive {
+            self.hits.truncate(first_hit);
+        } else if let Some(local) = local {
+            for hit in &mut self.hits[first_hit..] {
+                hit.rect = local.rect(hit.rect);
+                hit.clip = hit.clip.map(|clip| local.rect(clip));
+                hit.scale *= scale;
+                if let Some(sector) = &mut hit.sector {
+                    let center = local.point(sector.center);
+                    sector.scale(scale);
+                    sector.center = center;
+                }
+            }
+        }
+    }
+
+    /// Replay a standalone paint list under the current animation, including its nested motion.
+    pub fn replay_paint(&mut self, paints: &[Paint]) {
+        if !self.paints() {
+            return;
+        }
+        let outer = self.transform;
+        self.paint
+            .extend(paints.iter().cloned().map(|paint| match paint {
+                Paint::Transform(transform) => Paint::Transform(match (outer, transform) {
+                    (Some(outer), Some(inner)) => Some(outer.compose(inner)),
+                    (Some(outer), None) => Some(outer),
+                    (None, transform) => transform,
+                }),
+                paint => paint,
+            }));
+    }
+
+    pub fn ring(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        self.emit(Paint::Ring {
+            rect,
+            radius,
+            width,
+            color,
+        });
+    }
+
+    pub fn danger_button(&mut self, rect: Rect, action: Action, text: &str) {
+        self.button(rect, action, text, super::tokens::FONT_BUTTON, true, false);
+        self.emit(Paint::Ring {
+            rect: self.pressed_rect(rect, action),
+            radius: RADIUS_CONTROL,
+            width: 1.5,
+            color: self.colors.error,
+        });
+    }
+
+    /// Finds the topmost region at a logical UI point, with later regions covering earlier ones.
     pub fn hit(&self, point: [f32; 2]) -> Option<Hit> {
         self.hits.iter().rev().copied().find(|hit| {
-            hit.sector
-                .map_or_else(|| hit.rect.contains(point), |sector| sector.contains(point))
+            if let Some(sector) = hit.sector {
+                sector.contains(point) && hit.clip.is_none_or(|clip| clip.contains(point))
+            } else {
+                hit.rect.contains(point)
+            }
         })
+    }
+
+    pub fn segment_origin(&self, action: Action) -> Option<usize> {
+        self.control_hit(action).and_then(|hit| hit.segment_origin)
     }
 
     pub fn control_rect(&self, action: Action) -> Option<Rect> {
@@ -855,6 +1258,7 @@ impl Frame {
             .copied()
     }
 
+    /// Cycles through eligible controls in this frame whose centers are unobstructed.
     pub fn next_focus(&self, current: Option<Action>, backwards: bool) -> Option<Action> {
         let mut items = Vec::new();
         for hit in &self.hits {
@@ -904,16 +1308,26 @@ impl Frame {
 
     /// Elevation shadow for a rounded surface. Draw it before the surface itself.
     pub fn shadow(&mut self, rect: Rect, elevation: Elevation) {
+        self.shadow_with_corners(rect, elevation, Corners::All);
+    }
+
+    pub(super) fn shadow_with_corners(
+        &mut self,
+        rect: Rect,
+        elevation: Elevation,
+        corners: Corners,
+    ) {
         if !self.paints() {
             return;
         }
         self.emit(Paint::Shadow {
             rect: Rect::new(rect.x, rect.y + elevation.offset(), rect.width, rect.height),
+            corners,
             radius: RADIUS_CARD,
             blur: elevation.blur(),
             color: match elevation {
                 Elevation::Card => self.colors.shadow_card,
-                Elevation::Flyout => self.colors.shadow_flyout,
+                Elevation::Drawer | Elevation::Flyout => self.colors.shadow_flyout,
                 Elevation::Dialog => self.colors.shadow_dialog,
             },
         });
@@ -922,8 +1336,79 @@ impl Frame {
     /// Elevated surface for menus, dropdown lists and pop-up panels.
     pub fn flyout(&mut self, rect: Rect) {
         self.shadow(rect, Elevation::Flyout);
-        self.surface_fill(rect, self.colors.layer);
+        self.acrylic(rect);
         self.block(rect);
+    }
+
+    pub(super) fn mark_segment(&mut self, from: Option<usize>) {
+        if let Some(hit) = self.hits.last_mut() {
+            hit.segment_origin = from;
+        }
+    }
+
+    /// Sample the action's hover transition or the current pointer overlap.
+    pub fn hover_amount(&self, rect: Rect, action: Action) -> f32 {
+        self.hover.map_or_else(
+            || {
+                f32::from(u8::from(
+                    self.pointer.is_some_and(|point| rect.contains(point)),
+                ))
+            },
+            |samples| {
+                samples
+                    .into_iter()
+                    .filter(|(id, _)| *id == Some(action))
+                    .map(|(_, amount)| amount)
+                    .fold(0., f32::max)
+            },
+        )
+    }
+
+    pub fn flyout_layer(&mut self, rect: Rect, anchor_y: f32, draw: impl FnOnce(&mut Self)) {
+        let left = self.dropdown_motion;
+        if left <= 0. {
+            self.flyout(rect);
+            draw(self);
+            return;
+        }
+        let above = rect.y < anchor_y;
+        let height = (rect.height + 46.) * (1. - left);
+        let y = if above {
+            rect.bottom() + 22. - height
+        } else {
+            rect.y - 24.
+        };
+        let shift = if above { 6. } else { -6. };
+        self.motion_layer([0., shift * left], [0.; 2], 1., 1. - left, true, |frame| {
+            frame.clip_layer(
+                Rect::new(rect.x - 30., y, rect.width + 60., height),
+                |frame| {
+                    frame.flyout(rect);
+                    draw(frame);
+                },
+            );
+        });
+    }
+
+    pub fn scroll_region(&mut self, rect: Rect, region: ScrollRegion) {
+        self.block(rect);
+        self.hits.last_mut().expect("scroll region hit").scroll = Some(region);
+    }
+
+    pub fn scroll_at(&self, point: [f32; 2]) -> Option<(ScrollRegion, f32)> {
+        self.hits.iter().rev().find_map(|hit| {
+            hit.scroll
+                .filter(|_| hit.rect.contains(point))
+                .map(|region| (region, hit.scale))
+        })
+    }
+
+    pub fn scroll_limits(&self, kind: ScrollKind) -> Option<ScrollRegion> {
+        self.hits
+            .iter()
+            .rev()
+            .filter_map(|hit| hit.scroll)
+            .find(|region| region.kind == kind)
     }
 
     pub fn block(&mut self, rect: Rect) {
@@ -931,7 +1416,10 @@ impl Frame {
             rect,
             action: None,
             editor_chrome: false,
+            segment_origin: None,
             sector: None,
+            clip: None,
+            scroll: None,
             scale: 1.,
         });
     }
@@ -940,7 +1428,10 @@ impl Frame {
             rect,
             action: None,
             editor_chrome: true,
+            segment_origin: None,
             sector: None,
+            clip: None,
+            scroll: None,
             scale: 1.,
         });
     }
@@ -949,7 +1440,10 @@ impl Frame {
             rect,
             action: Some(action),
             editor_chrome: false,
+            segment_origin: None,
             sector: None,
+            clip: None,
+            scroll: None,
             scale: 1.,
         });
     }
@@ -958,7 +1452,10 @@ impl Frame {
             rect: anchor,
             action: Some(action),
             editor_chrome: false,
+            segment_origin: None,
             sector: Some(sector),
+            clip: None,
+            scroll: None,
             scale: 1.,
         });
     }
@@ -967,6 +1464,16 @@ impl Frame {
             sector,
             width,
             color,
+            acrylic: false,
+        });
+    }
+
+    pub fn acrylic_sector(&mut self, sector: Sector, color: Color) {
+        self.emit(Paint::Sector {
+            sector,
+            width: 0.,
+            color,
+            acrylic: self.acrylic_enabled(),
         });
     }
     pub fn fill(&mut self, rect: Rect, color: Color) {
@@ -1044,8 +1551,9 @@ impl Frame {
             compress: false,
         });
     }
+    /// Draw a skin-font HUD label compressed horizontally if it exceeds `rect`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn hud_label_fitted(
+    pub fn hud_label_fitted(
         &mut self,
         rect: Rect,
         value: impl Into<String>,
@@ -1092,6 +1600,28 @@ impl Frame {
             fit: false,
         });
     }
+    pub fn tabular_text(
+        &mut self,
+        rect: Rect,
+        value: impl Into<String>,
+        size: f32,
+        color: Color,
+        align: Align,
+    ) {
+        if self.paints() {
+            self.emit(Paint::Label {
+                rect,
+                value: value.into(),
+                size,
+                color,
+                align,
+                font: Font::Tabular,
+                edit: None,
+                fit: false,
+            });
+        }
+    }
+
     /// Fluent 2 Semibold desktop text for titles, headings, card titles, and primary emphasis.
     pub fn strong_text(
         &mut self,
@@ -1155,60 +1685,8 @@ impl Frame {
             .filter(|(id, _, _)| *id == action)
             .map_or(0., |(_, amount, _)| amount)
     }
-    pub fn release_amount(&self, action: Action) -> f32 {
-        self.feedback
-            .filter(|(id, _, released)| *id == action && *released)
-            .map_or(0., |(_, amount, _)| amount)
-    }
     pub(super) fn pressed_rect(&self, rect: Rect, action: Action) -> Rect {
         rect.inset(self.pressure(action) * 2.5)
-    }
-
-    pub fn entrance_layer(&mut self, bounds: Rect, remaining: f32, draw: impl FnOnce(&mut Self)) {
-        if remaining <= 0. {
-            draw(self);
-            return;
-        }
-        let first = self.paint.len();
-        let hit_start = self.hits.len();
-        let ease = remaining * remaining;
-        let shift = 12. * ease;
-        let pointer = self.pointer;
-        self.pointer = pointer.map(|[x, y]| [x, y - shift]);
-        draw(self);
-        self.pointer = pointer;
-        self.fade_from(first, 1. - 0.36 * ease);
-        for paint in &mut self.paint[first..] {
-            match paint {
-                Paint::Surface { rect, .. }
-                | Paint::Fill { rect, .. }
-                | Paint::Image { rect, .. }
-                | Paint::ImageClipped { rect, .. }
-                | Paint::Label { rect, .. }
-                | Paint::HudLabel { rect, .. }
-                | Paint::Thumbnail { rect, .. }
-                | Paint::SkinFill { rect, .. }
-                | Paint::Shadow { rect, .. }
-                | Paint::Ring { rect, .. } => {
-                    if *rect != bounds {
-                        rect.y += shift;
-                    }
-                }
-                Paint::Sector { sector, .. } => sector.center[1] += shift,
-                Paint::Line { from, to, .. } => {
-                    from[1] += shift;
-                    to[1] += shift;
-                }
-            }
-        }
-        for hit in &mut self.hits[hit_start..] {
-            if hit.rect != bounds {
-                hit.rect.y += shift;
-            }
-            if let Some(sector) = &mut hit.sector {
-                sector.center[1] += shift;
-            }
-        }
     }
 
     /// Translate and fade a UI chrome layer for mode-switch enter/exit transitions.
@@ -1242,7 +1720,19 @@ impl Frame {
         if dx != 0. || dy != 0. {
             for paint in &mut self.paint[first..] {
                 match paint {
-                    Paint::Surface { rect, .. }
+                    Paint::Clip(clip) => {
+                        if let Some(rect) = clip {
+                            rect.x += dx;
+                            rect.y += dy;
+                        }
+                    }
+                    Paint::Transform(transform) => {
+                        if let Some(transform) = transform {
+                            transform.rebase(offset, 1.);
+                        }
+                    }
+                    Paint::Material { rect, .. }
+                    | Paint::Surface { rect, .. }
                     | Paint::Fill { rect, .. }
                     | Paint::Image { rect, .. }
                     | Paint::ImageClipped { rect, .. }
@@ -1272,6 +1762,10 @@ impl Frame {
             self.hits.truncate(hit_start);
         } else if dx != 0. || dy != 0. {
             for hit in &mut self.hits[hit_start..] {
+                if let Some(clip) = &mut hit.clip {
+                    clip.x += dx;
+                    clip.y += dy;
+                }
                 hit.rect.x += dx;
                 hit.rect.y += dy;
                 if let Some(sector) = &mut hit.sector {
@@ -1280,6 +1774,25 @@ impl Frame {
                 }
             }
         }
+    }
+
+    pub fn tabular_button(
+        &mut self,
+        rect: Rect,
+        action: Action,
+        text: &str,
+        size: f32,
+        enabled: bool,
+        active: bool,
+    ) {
+        self.button(rect, action, "", size, enabled, active);
+        self.tabular_text(
+            self.pressed_rect(rect, action).inset(5.),
+            text,
+            size,
+            self.control_text(enabled, active),
+            Align::Center,
+        );
     }
 
     pub fn button(
@@ -1390,7 +1903,21 @@ impl Frame {
                 } else {
                     Align::Center
                 },
-                font: Font::Regular,
+                font: if matches!(
+                    field,
+                    TextField::Velocity
+                        | TextField::BaseBpm
+                        | TextField::Offset
+                        | TextField::Time
+                        | TextField::Density
+                        | TextField::Property(_)
+                        | TextField::MusicVolume
+                        | TextField::EffectVolume
+                ) {
+                    Font::Tabular
+                } else {
+                    Font::Regular
+                },
                 edit,
                 fit: false,
             });
@@ -1453,18 +1980,23 @@ impl Frame {
     /// Fluent 2 scrollbar: a thin thumb that widens with a track while the pointer is over it.
     pub fn scrollbar(&mut self, rect: Rect, action: Action, position: f32, visible: f32) {
         if self.paints() {
-            let engaged =
-                self.down == Some(action) || self.pointer.is_some_and(|point| rect.contains(point));
+            let engagement = if self.down == Some(action) {
+                1.
+            } else {
+                self.hover_amount(rect, action)
+            };
             let center = rect.center()[0];
-            if engaged {
+            if engagement > 0. {
+                let mut track = self.colors.surface;
+                track[3] = (f32::from(track[3]) * engagement).round() as u8;
                 self.tint(
                     Rect::new(center - 4.5, rect.y, 9., rect.height),
                     Sprite::Control,
-                    self.colors.surface,
+                    track,
                 );
             }
-            let width = if engaged { 6. } else { 3. };
-            let height = (rect.height * visible).clamp(24., rect.height);
+            let width = 3. + 3. * engagement;
+            let height = (rect.height * visible).clamp(24_f32.min(rect.height), rect.height);
             let handle = Rect::new(
                 center - width * 0.5,
                 rect.y + (rect.height - height) * position,
@@ -1479,9 +2011,11 @@ impl Frame {
     /// A row inside a flyout: no border, a rounded highlight under the pointer and a check when selected.
     pub fn menu_item(&mut self, rect: Rect, action: Action, value: &str, selected: bool) {
         if self.paints() {
-            let hovered = self.pointer.is_some_and(|pointer| rect.contains(pointer));
+            let hovered = self.hover_amount(rect, action);
             let held = self.down == Some(action);
-            if hovered || held || self.pressure(action) > 0. {
+            if hovered > 0. || held || self.pressure(action) > 0. {
+                let mut rest = self.colors.hover;
+                rest[3] = 0;
                 self.tint(
                     rect,
                     Sprite::Control,
@@ -1489,7 +2023,7 @@ impl Frame {
                         rect,
                         action,
                         true,
-                        self.colors.hover,
+                        rest,
                         self.colors.hover,
                         self.colors.pressed,
                     ),
@@ -1532,13 +2066,7 @@ impl Frame {
     }
 
     /// Subtle controls fill only for hover, press and selection; the caller skips disabled ones.
-    pub(super) fn subtle_tint(
-        &self,
-        rect: Rect,
-        action: Action,
-        enabled: bool,
-        active: bool,
-    ) -> Color {
+    pub fn subtle_tint(&self, rect: Rect, action: Action, enabled: bool, active: bool) -> Color {
         let (fill, pressed) = if active {
             // A selected row keeps its own tint while pressed instead of flashing the neutral grey.
             (
@@ -1548,7 +2076,11 @@ impl Frame {
         } else {
             (self.colors.hover, self.colors.pressed)
         };
-        self.state_tint(rect, action, enabled, fill, fill, pressed)
+        let mut rest = fill;
+        if !active {
+            rest[3] = 0;
+        }
+        self.state_tint(rect, action, enabled, rest, fill, pressed)
     }
 
     fn state_tint(
@@ -1563,13 +2095,10 @@ impl Frame {
         if !enabled {
             return self.colors.surface;
         }
-        let hovered = self.pointer.is_some_and(|point| rect.contains(point));
         let base = if self.down == Some(action) && self.feedback.is_none() {
             pressed
-        } else if hovered {
-            hover
         } else {
-            rest
+            mix(rest, hover, self.hover_amount(rect, action))
         };
         mix(base, pressed, self.pressure(action))
     }
@@ -1586,9 +2115,6 @@ impl Frame {
 
     pub fn surface(&mut self, rect: Rect) {
         self.surface_fill(rect, self.colors.layer);
-        if let Some(material) = self.material {
-            self.image(rect.inset(2.), material);
-        }
     }
     pub fn surface_fill(&mut self, rect: Rect, fill: Color) {
         self.card(rect, fill, self.colors.stroke);
@@ -1609,7 +2135,9 @@ impl Frame {
         let fade = |color: &mut Color| color[3] = (color[3] as f32 * opacity).round() as u8;
         for paint in &mut self.paint[first..] {
             match paint {
-                Paint::SkinFill { color, .. }
+                Paint::Clip(_) | Paint::Transform(_) => {}
+                Paint::Material { color, .. }
+                | Paint::SkinFill { color, .. }
                 | Paint::Fill { color, .. }
                 | Paint::Line { color, .. }
                 | Paint::Label { color, .. }
@@ -1716,22 +2244,29 @@ impl Frame {
     }
 
     pub fn tool_button(&mut self, rect: Rect, action: Action, active: bool, enabled: bool) {
+        self.nav_item(rect, action, active, enabled);
+        if self.paints() && active {
+            self.tint(
+                Rect::new(rect.x, rect.center()[1] - 12., 4.5, 24.),
+                Sprite::Thumb,
+                self.colors.accent,
+            );
+        }
+    }
+
+    pub fn nav_item(&mut self, rect: Rect, action: Action, active: bool, enabled: bool) {
         if self.paints() {
-            let hovered = self.pointer.is_some_and(|point| rect.contains(point));
+            let hovered = self.hover_amount(rect, action);
             if enabled
-                && (active || hovered || self.pressure(action) > 0. || self.down == Some(action))
+                && (active
+                    || hovered > 0.
+                    || self.pressure(action) > 0.
+                    || self.down == Some(action))
             {
                 self.tint(
                     self.pressed_rect(rect, action),
                     Sprite::Control,
                     self.subtle_tint(rect, action, enabled, active),
-                );
-            }
-            if active {
-                self.tint(
-                    Rect::new(rect.x, rect.center()[1] - 12., 4.5, 24.),
-                    Sprite::Thumb,
-                    self.colors.accent,
                 );
             }
         }
@@ -1816,7 +2351,10 @@ impl Frame {
     /// Fluent 2 ToggleSwitch: a pill track whose knob stretches while pressed.
     pub fn toggle(&mut self, rect: Rect, action: Action, on: bool) {
         if self.paints() {
-            let tail = self.release_amount(action);
+            let tail = self
+                .toggle_motion
+                .filter(|(id, _)| *id == action)
+                .map_or(0., |(_, left)| left);
             let position = if on { 1. - tail } else { tail };
             self.emit(Paint::Surface {
                 rect,
@@ -1832,10 +2370,16 @@ impl Frame {
                     self.colors.stroke
                 },
             });
-            let knob = 18. + self.pressure(action) * 6.;
-            let x = rect.x + 6. + position * (rect.width - 12. - knob);
+            let knob_height = 18.;
+            let knob_width = knob_height + self.pressure(action) * 6.;
+            let x = rect.x + 6. + position * (rect.width - 12. - knob_width);
             self.tint(
-                Rect::new(x, rect.center()[1] - knob * 0.5, knob, knob),
+                Rect::new(
+                    x,
+                    rect.center()[1] - knob_height * 0.5,
+                    knob_width,
+                    knob_height,
+                ),
                 Sprite::Thumb,
                 if on {
                     self.colors.on_accent

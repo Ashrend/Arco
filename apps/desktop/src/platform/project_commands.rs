@@ -15,11 +15,13 @@ impl ViewportWindow {
         let value = value.trim_matches('"');
         match name {
             "open" => {
-                if self.chart.has_unsaved_file() {
-                    return Err(invalid(Text::SaveTheCurrentChartFirst.get(locale)));
-                }
                 if value.is_empty() {
                     return Err(invalid(Text::EnterAProjectFolderOrAffPath.get(locale)));
+                }
+                if !self.guard_document_replace(super::ui::PendingUnsavedAction::OpenPath(
+                    PathBuf::from(value),
+                ))? {
+                    return Ok(String::new());
                 }
                 let chart = super::ChartView::open(
                     Some(PathBuf::from(value)),
@@ -207,7 +209,7 @@ impl ViewportWindow {
         project.write_fault_report(self.chart.editor.chart())
     }
 
-    fn edit_project(&mut self, name: &str, value: &str) -> ProjectResult<String> {
+    pub(super) fn edit_project(&mut self, name: &str, value: &str) -> ProjectResult<String> {
         let locale = self.preferences.ui_locale;
         if name == "offset" {
             self.chart.editor.set_audio_offset(parse(value)?)?;
@@ -236,9 +238,9 @@ impl ViewportWindow {
             "title" => data.title = Some(value.into()),
             "artist" => data.artist = Some(value.into()),
             "rating" => {
-                data.difficulties[difficulty]
-                    .get_or_insert_with(Default::default)
-                    .rating = Some(value.into())
+                let entry = data.difficulties[difficulty].get_or_insert_with(Default::default);
+                entry.rating = Some(value.into());
+                entry.rating_explicit = Some(true);
             }
             "bpm" if scoped => {
                 data.difficulties[difficulty]

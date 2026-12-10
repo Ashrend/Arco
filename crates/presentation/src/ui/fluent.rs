@@ -4,13 +4,11 @@
 //! should compose from these primitives so spacing, borders, elevation, hover/press states,
 //! and typography stay uniform across rails, side panels, dialogs, settings, and extensions.
 
-use super::{Action, Align, Color, Elevation, Font, Frame, Layout, Paint, Rect, Sprite};
+use super::{Action, Align, Corners, Elevation, Font, Frame, Layout, Paint, Rect, Sprite};
 
 /// Shared Fluent 2 spacing, sizing, and typography tokens (in design units; 1.5 units = 1 px at 100%).
 pub mod tokens {
-    use super::Color;
 
-    pub const SCRIM: Color = [12, 10, 18, 96];
     pub const PANEL_PAD: f32 = 22.;
     pub const DIALOG_PAD: f32 = 32.;
     pub const HEADER_HEIGHT: f32 = 66.;
@@ -128,7 +126,23 @@ pub fn dialog_rect(layout: &Layout, ideal_width: f32, ideal_height: f32) -> Rect
     )
 }
 
-/// Splits `rect` horizontally into `columns` equal-width cells separated by `gap`.
+/// Seat a drawer flush with the inner edge of its toolbar.
+pub fn drawer_rect(layout: &Layout, width: f32, top: f32, left: bool) -> Rect {
+    let available = layout.bounds.width - layout.left_rail - layout.right_rail;
+    let width = width.min(available).max(0.);
+    let x = if left {
+        layout.left_rail
+    } else {
+        layout.bounds.width - layout.right_rail - width
+    };
+    Rect::new(
+        x,
+        top,
+        width,
+        (layout.bounds.height - layout.bar_height - 8. - top).max(0.),
+    )
+}
+
 pub fn split_horizontal(rect: Rect, columns: usize, gap: f32) -> Vec<Rect> {
     let count = columns.max(1);
     let cell_w = (rect.width - gap * (count - 1) as f32).max(0.) / count as f32;
@@ -156,9 +170,12 @@ impl Frame {
         enabled: bool,
     ) {
         if self.paints() {
-            let hovered = self.pointer.is_some_and(|p| rect.contains(p));
+            let hovered = self.hover_amount(rect, action);
             if enabled
-                && (active || hovered || self.pressure(action) > 0. || self.down == Some(action))
+                && (active
+                    || hovered > 0.
+                    || self.pressure(action) > 0.
+                    || self.down == Some(action))
             {
                 let pressed = self.pressed_rect(rect, action);
                 self.tint(
@@ -218,9 +235,19 @@ impl Frame {
         }
     }
 
-    /// Uniform Fluent 2 inner card section (`Sprite::Card` with `control` fill and hairline stroke).
+    /// A hairline around a content card on the current floating surface.
     pub fn card_section(&mut self, rect: Rect) {
-        self.surface_fill(rect, self.colors.control);
+        if self.acrylic_enabled() {
+            self.matte(rect, Corners::All, self.colors.acrylic_card);
+            self.ring(
+                rect,
+                super::RADIUS_CARD,
+                1.5,
+                self.colors.acrylic_card_stroke,
+            );
+        } else {
+            self.surface_fill(rect, self.colors.control);
+        }
     }
 
     /// Uniform Fluent 2 docked or floating side panel (`Properties`, `Timing`, `Groups`, `AgentMcp`).
@@ -231,6 +258,29 @@ impl Frame {
         } else {
             self.flyout(rect);
         }
+    }
+
+    pub fn drawer_side(&mut self, rect: Rect, title: &str, is_left: bool) -> Rect {
+        let corners = if is_left {
+            Corners::Right
+        } else {
+            Corners::Left
+        };
+        self.shadow_with_corners(rect, Elevation::Drawer, corners);
+        self.acrylic_with_corners(rect, corners);
+        self.block(rect);
+        self.panel_header(rect, title, true)
+    }
+
+    pub fn dialog_footer(&mut self, rect: Rect, height: f32) {
+        let strip = Rect::new(rect.x, rect.bottom() - height, rect.width, height);
+        let fill = if self.acrylic_enabled() {
+            self.colors.acrylic_card
+        } else {
+            self.colors.control
+        };
+        self.matte(strip, Corners::Bottom, fill);
+        self.divider(Rect::new(strip.x, strip.y, strip.width, 1.5));
     }
 
     /// Draws a subtle 1-unit hairline divider.
@@ -310,12 +360,22 @@ impl Frame {
         }
         let inner = rect.inset(3.);
         let cells = split_horizontal(inner, items.len(), 4.);
+        let from = items.iter().position(|item| item.active);
+
         for (cell, item) in cells.into_iter().zip(items.iter().copied()) {
             if item.active {
                 if self.paints() {
                     let pressed = self.pressed_rect(cell, item.action);
+                    let mut pill = pressed;
+                    if let Some((action, from, left)) = self.segment_motion
+                        && action == item.action
+                    {
+                        let pitch = cell.width + 4.;
+                        let current = ((cell.x - inner.x) / pitch).round();
+                        pill.x += (from as f32 - current) * pitch * left;
+                    }
                     self.emit(Paint::Surface {
-                        rect: pressed,
+                        rect: pill,
                         sprite: Sprite::Control,
                         fill: self.control_tint(pressed, item.action, item.enabled, true),
                         stroke: if item.enabled {
@@ -341,6 +401,9 @@ impl Frame {
                     false,
                     item.enabled,
                 );
+            }
+            if item.enabled {
+                self.mark_segment(from);
             }
         }
     }
@@ -386,20 +449,28 @@ impl Frame {
         self.card_section(rect);
         let text_w = (rect.width - 28. - right_reserve - 20.).max(140.);
         let height = rect.height / tokens::SETTING_CARD_HEIGHT;
+        let title_height = 36. * height;
+        let title_y = if description.is_empty() {
+            rect.center()[1] - title_height * 0.5
+        } else {
+            rect.y + 14. * height
+        };
         self.strong_text(
-            Rect::new(rect.x + 26., rect.y + 14. * height, text_w, 36. * height),
+            Rect::new(rect.x + 26., title_y, text_w, title_height),
             title,
             tokens::FONT_CARD_TITLE,
             self.colors.text,
             Align::Left,
         );
-        self.text(
-            Rect::new(rect.x + 26., rect.y + 54. * height, text_w, 30. * height),
-            description,
-            tokens::FONT_SUBTITLE,
-            self.colors.secondary,
-            Align::Left,
-        );
+        if !description.is_empty() {
+            self.text(
+                Rect::new(rect.x + 26., rect.y + 54. * height, text_w, 30. * height),
+                description,
+                tokens::FONT_SUBTITLE,
+                self.colors.secondary,
+                Align::Left,
+            );
+        }
     }
 
     /// Standard right-aligned value control slot inside a `setting_card`.
@@ -478,11 +549,10 @@ impl Frame {
 
     /// Unified modal dialog chrome: scrim backdrop, `Elevation::Dialog` shadow, rounded surface,
     /// left-aligned Semibold title, and optional top-right subtle close button.
-    pub fn dialog_backdrop(&mut self, layout: &Layout, rect: Rect, title: &str, show_close: bool) {
-        self.block(layout.bounds);
-        self.fill(layout.bounds, tokens::SCRIM);
+    pub fn dialog_backdrop(&mut self, rect: Rect, title: &str, show_close: bool) {
         self.shadow(rect, Elevation::Dialog);
-        self.surface(rect);
+        self.acrylic(rect);
+        self.block(rect);
         let title_width = rect.width - tokens::DIALOG_PAD * 2. - if show_close { 56. } else { 0. };
         self.strong_text(
             Rect::new(
@@ -534,6 +604,7 @@ impl Frame {
             self.emit(Paint::Shadow {
                 rect: Rect::new(rect.x, rect.y + 3., rect.width, rect.height),
                 radius: super::RADIUS_CONTROL,
+                corners: Corners::All,
                 blur: 12.,
                 color: shadow,
             });
@@ -565,4 +636,21 @@ impl Frame {
         }
         self.region(rect, action);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn drawers_share_rail_insets_and_leave_the_bottom_bar_clear() {
+    let layout = Layout::new([1280, 720], 0.).unwrap();
+    let right = drawer_rect(&layout, 460., 240., false);
+    let left = drawer_rect(&layout, 440., 130., true);
+    assert_eq!(right.width, 460.);
+    assert_eq!(right.right(), layout.bounds.right() - layout.right_rail);
+    assert_eq!(left.x, layout.left_rail);
+    assert_eq!(left.width, 440.);
+    assert_eq!(right.bottom(), left.bottom());
+    assert_eq!(
+        right.bottom(),
+        layout.bounds.bottom() - layout.bar_height - 8.
+    );
 }

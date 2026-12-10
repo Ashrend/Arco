@@ -12,7 +12,6 @@ const SLIDE: Duration = Duration::from_millis(160);
 pub(super) struct Toasts {
     entries: VecDeque<Toast>,
     next_id: u8,
-    sampled_at: Option<Instant>,
     deadline: Option<Instant>,
 }
 
@@ -87,6 +86,12 @@ impl Toasts {
         self.entries.is_empty()
     }
 
+    pub fn animates(&self, now: Instant) -> bool {
+        self.entries.iter().any(|toast| {
+            toast.paused_at.is_none() || now.saturating_duration_since(toast.appeared) < SLIDE
+        })
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -118,10 +123,14 @@ impl Toasts {
         }
     }
 
-    pub fn views(&self, motion: bool) -> impl DoubleEndedIterator<Item = ToastView<'_>> {
+    pub fn views(
+        &self,
+        now: Instant,
+        motion: bool,
+    ) -> impl DoubleEndedIterator<Item = ToastView<'_>> {
         self.entries
             .iter()
-            .filter_map(move |toast| self.sampled_at.map(|now| toast.view(now, motion)))
+            .map(move |toast| toast.view(now, motion))
     }
 
     fn remove_expired(&mut self, now: Instant) {
@@ -129,15 +138,18 @@ impl Toasts {
     }
 
     fn sample(&mut self, now: Instant, motion: bool) {
-        self.sampled_at = Some(now);
         self.deadline = self
             .entries
             .iter()
             .filter_map(|toast| {
                 if toast.paused_at.is_none() {
-                    Some((now + FRAME).min(toast.expires))
+                    Some(if motion {
+                        toast.expires
+                    } else {
+                        (now + FRAME).min(toast.expires)
+                    })
                 } else if motion && now < toast.appeared + SLIDE {
-                    Some((now + FRAME).min(toast.appeared + SLIDE))
+                    Some(toast.appeared + SLIDE)
                 } else {
                     None
                 }

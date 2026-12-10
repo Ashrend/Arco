@@ -1,3 +1,4 @@
+use arco_presentation::ui::ScrollKind;
 use arco_presentation::ui::i18n::{self, Text};
 use std::time::Instant;
 
@@ -16,6 +17,7 @@ use super::{MarkingMenu, MarkingPage, ViewportWindow, panels, scene_control};
 mod actions;
 use crate::{
     platform::{
+        chart_view::SourceTimeMs,
         edit_panel::parse_property,
         project_commands::{invalid, parse, split},
     },
@@ -235,6 +237,25 @@ impl ViewportWindow {
         }
         let hit = self.ui_hit();
         let action = hit.and_then(|h| h.action);
+        if pressed
+            && self.ui.panel == Some(Panel::Command)
+            && self.messages.is_empty()
+            && let Some((layout, pointer)) = self.ui_layout(Instant::now()).zip(self.pointer)
+        {
+            let now = Instant::now();
+            let left = self.overlay_amount(
+                super::motion::OverlayMotion::Command,
+                self.ui.panel_opened,
+                now,
+            );
+            let mut rect = panels::dialogs::command_rect(&layout);
+            rect.y -= 16. * left;
+            if !rect.contains(layout.logical_point(pointer)) {
+                self.close_ui_panel();
+                self.window.request_redraw();
+                return true;
+            }
+        }
         if pressed && let Some(Action::DismissToast(id)) = action {
             self.apply_ui_action(Action::DismissToast(id));
             return true;
@@ -282,7 +303,7 @@ impl ViewportWindow {
                 self.commit_field();
             }
             if self.ui.dropdown.is_some() && !action.is_some_and(is_dropdown) {
-                self.ui.dropdown = None;
+                self.set_ui_dropdown(None);
             }
             self.ui.pressed = action;
             self.press_radial_sector(action);
@@ -306,9 +327,14 @@ impl ViewportWindow {
         if self.release_radial_sector(hit.and_then(|hit| hit.action)) {
             return true;
         }
-        if !is_slider(action) && hit.is_some_and(|hit| hit.action == Some(action)) {
+        if !is_slider(action)
+            && let Some(hit) = hit.filter(|hit| hit.action == Some(action))
+        {
+            if let Some(from) = hit.segment_origin {
+                self.ui.segment_motion = Some((action, from, Instant::now()));
+            }
             if let Action::Edit(field) = action {
-                self.focus_field(field, hit.map(|hit| hit.rect));
+                self.focus_field(field, Some(hit.rect));
             } else {
                 self.apply_ui_action(action);
             }
@@ -320,10 +346,14 @@ impl ViewportWindow {
         self.move_properties_gesture();
         self.update_radial_drag();
         self.drag_ui_slider();
+        let action = (self.preferences.ui_motion || self.ui.menu.is_some())
+            .then(|| self.ui_hit().and_then(|hit| hit.action))
+            .flatten();
+        self.update_control_hover(Instant::now(), action);
         if let Some(menu) = self.ui.menu.filter(|menu| !menu.pinned)
             && let Some(layout) = self.ui_layout(Instant::now())
             && self.marking_pointer(menu, &layout).is_some()
-            && let Some(action) = self.ui_hit().and_then(|hit| hit.action)
+            && let Some(action) = action
             && self.menu_has_submenu(action)
         {
             if self
@@ -401,25 +431,26 @@ impl ViewportWindow {
         };
         let fraction = rect.fraction_at(point[0]);
         match self.ui.pressed {
-            Some(Action::MessageScroll) => {
-                if let Some(message) = self.messages.front_mut() {
+            Some(
+                action @ (Action::MessageScroll
+                | Action::SettingsOptionsScroll
+                | Action::HotkeyScroll
+                | Action::SkinScroll
+                | Action::PanelScroll
+                | Action::PickerScroll),
+            ) => {
+                let kind = match action {
+                    Action::MessageScroll => ScrollKind::Message,
+                    Action::SettingsOptionsScroll => ScrollKind::Options,
+                    Action::PickerScroll => ScrollKind::Picker,
+                    _ => ScrollKind::Panel,
+                };
+                if let Some(region) = self.ui_hit_frame(&layout).scroll_limits(kind) {
                     let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
-                    message.set_fraction(fraction, &layout);
+                    self.ui
+                        .scroll_mut(kind)
+                        .snap(fraction * region.max, region.max);
                 }
-            }
-            Some(Action::SettingsOptionsScroll) => {
-                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
-                self.ui.scroll =
-                    (fraction * self.settings_option_last_row() as f32).round() as usize;
-            }
-            Some(Action::HotkeyScroll) => {
-                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
-                self.ui.scroll = (fraction * Self::hotkey_last_row() as f32).round() as usize;
-            }
-            Some(Action::SkinScroll) => {
-                let fraction = ((point[1] - rect.y) / rect.height).clamp(0., 1.);
-                self.ui.skin_page =
-                    (fraction * self.last_background_page() as f32).round() as usize;
             }
             Some(Action::Seek) => {
                 let (start, end) = self.chart.seek_bar_range();
@@ -514,6 +545,10 @@ impl ViewportWindow {
                         | Panel::Groups
                         | Panel::AgentMcp
                         | Panel::ExternalTools
+                        | Panel::Faults
+                        | Panel::Obs
+                        | Panel::Songlist
+                        | Panel::Command
                 )
             })
     }
@@ -576,79 +611,55 @@ impl ViewportWindow {
     }
 
     pub(in crate::platform) fn touch_can_scroll(&self) -> bool {
-        !self.messages.is_empty()
-            || self.ui.dropdown.is_some()
-            || matches!(
-                self.ui.panel,
-                Some(
-                    Panel::Skin
-                        | Panel::Hotkeys
-                        | Panel::Timing
-                        | Panel::Groups
-                        | Panel::ExternalTools
-                )
-            )
+        let now = Instant::now();
+        self.ui_layout(now)
+            .zip(self.pointer)
+            .is_some_and(|(layout, pointer)| {
+                self.ui_hit_frame(&layout)
+                    .scroll_at(layout.logical_point(pointer))
+                    .is_some_and(|(region, _)| region.max > 0.)
+            })
     }
 
-    pub(in crate::platform) fn ui_wheel(&mut self, steps: i32) -> bool {
-        if !self.messages.is_empty() {
-            self.scroll_message(-(steps as isize));
+    pub(in crate::platform) fn ui_wheel(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
+        let now = Instant::now();
+        let Some((layout, pointer)) = self.ui_layout(now).zip(self.pointer) else {
             return true;
-        }
-        let hit = self.ui_hit();
-        if hit.is_none() && self.ui.menu.is_none() && self.ui.focus.is_none() {
-            return self.ui_layout(Instant::now()).zip(self.pointer).is_none_or(
-                |(layout, point)| !layout.permits_playfield(layout.logical_point(point)),
-            );
-        }
-        if self.ui.panel == Some(Panel::Settings)
-            && self.ui.settings_page == arco_presentation::ui::SettingsPage::RadialMenu
-            && self.scroll_radial_picker(steps)
-        {
-            self.window.request_redraw();
-            return true;
-        }
-        if matches!(self.ui.panel, Some(Panel::Timing | Panel::ExternalTools))
-            && self.ui.dropdown.is_none()
-        {
-            if let Some(layout) = self.ui_layout(Instant::now()) {
-                let last = if self.ui.panel == Some(Panel::Timing) {
-                    self.timing_last_row(&layout)
-                } else {
-                    self.external_tool_last_row(&layout)
-                };
-                self.ui.scroll = self
-                    .ui
-                    .scroll
-                    .min(last)
-                    .saturating_add_signed(-(steps as isize))
-                    .min(last);
+        };
+        let point = layout.logical_point(pointer);
+        let frame = self.ui_hit_frame(&layout);
+        let region = frame.scroll_at(point).or_else(|| {
+            if self.ui.dropdown.is_some() && frame.hit(point).is_some() {
+                frame
+                    .scroll_limits(ScrollKind::Options)
+                    .map(|region| (region, 1.))
+            } else {
+                None
             }
-            self.window.request_redraw();
-        } else if matches!(
-            self.ui.panel,
-            Some(Panel::Timing | Panel::Groups | Panel::Hotkeys)
-        ) || self.ui.dropdown.is_some()
+        });
+        if let Some((region, layer_scale)) = region
+            && (self.messages.is_empty() || region.kind == ScrollKind::Message)
         {
-            self.ui.scroll = self.ui.scroll.saturating_add_signed(-(steps as isize)).min(
-                if self.ui.panel == Some(Panel::Hotkeys) {
-                    Self::hotkey_last_row()
-                } else if matches!(self.ui.panel, Some(Panel::Settings | Panel::Volume)) {
-                    self.settings_option_last_row()
-                } else {
-                    100_000
-                },
+            let pixels = match delta {
+                winit::event::MouseScrollDelta::LineDelta(_, y) => y * region.step * 1.5,
+                winit::event::MouseScrollDelta::PixelDelta(point) => {
+                    point.y as f32 / (layout.scale * layer_scale)
+                }
+            };
+            self.ui.scroll_mut(region.kind).move_by(
+                -pixels,
+                region.max,
+                now,
+                self.preferences.ui_motion,
             );
             self.window.request_redraw();
-        } else if self.ui.panel == Some(Panel::Skin) {
-            self.ui.skin_page = self
-                .ui
-                .skin_page
-                .saturating_add_signed(-(steps as isize))
-                .min(self.last_background_page());
-            self.window.request_redraw();
+            return true;
         }
-        true
+        !self.messages.is_empty()
+            || self.ui.menu.is_some()
+            || self.ui.focus.is_some()
+            || frame.hit(point).is_some()
+            || !layout.permits_playfield(point)
     }
 
     pub(in crate::platform) fn traverse_ui(&mut self, key: KeyCode) -> bool {
@@ -667,7 +678,7 @@ impl ViewportWindow {
             let Some(layout) = self.ui_layout(Instant::now()) else {
                 return false;
             };
-            if layout.player != 0. {
+            if layout.player != 0. && self.ui.panel != Some(Panel::Exit) {
                 return false;
             }
             let current = self
@@ -688,6 +699,14 @@ impl ViewportWindow {
             if key == KeyCode::Escape {
                 self.ui.keyboard_focus = None;
             } else if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) {
+                let now = Instant::now();
+                if self.preferences.ui_motion
+                    && let Some(from) = self
+                        .ui_layout(now)
+                        .and_then(|layout| self.ui_hit_frame(&layout).segment_origin(action))
+                {
+                    self.ui.segment_motion = Some((action, from, now));
+                }
                 self.ui.button_motion = Some(super::motion::ButtonMotion::new(
                     action,
                     true,
@@ -749,7 +768,6 @@ impl ViewportWindow {
                     self.close_marking_menu();
                 } else {
                     self.close_ui_panel();
-                    self.confirm_close = false;
                 }
             }
             self.update_status();
@@ -764,6 +782,10 @@ impl ViewportWindow {
                         | Panel::Groups
                         | Panel::AgentMcp
                         | Panel::ExternalTools
+                        | Panel::Faults
+                        | Panel::Obs
+                        | Panel::Songlist
+                        | Panel::Command
                 )
             })
     }
@@ -798,7 +820,7 @@ impl ViewportWindow {
             }
             TextField::SkinSearch => {
                 self.ui.skin_search.clone_from(&input.text);
-                self.ui.skin_page = 0;
+                self.ui.reset_scroll(ScrollKind::Panel);
             }
             TextField::Radial(arco_presentation::ui::RadialField::Search) => {
                 self.search_radial(&input.text.clone())
@@ -811,7 +833,7 @@ impl ViewportWindow {
         if self.ui.chart_clock {
             self.chart.seek(value);
         } else {
-            self.chart.seek_source(value);
+            self.chart.seek_source(SourceTimeMs(value));
         }
     }
 
@@ -847,7 +869,7 @@ impl ViewportWindow {
             TextField::Time => if self.ui.chart_clock {
                 self.chart.time().0
             } else {
-                self.chart.source_time()
+                self.chart.source_time().0
             }
             .to_string(),
             TextField::Velocity => format!("{:.1}", preferences.velocity as f32 / 30.),
@@ -860,11 +882,11 @@ impl ViewportWindow {
                 .and_then(|project| project.metadata.artist.clone())
                 .unwrap_or_default(),
             TextField::Rating => project
-                .and_then(|project| {
-                    project.metadata.difficulties[project.difficulty.index()]
-                        .as_ref()?
-                        .rating
-                        .clone()
+                .map(|project| {
+                    project
+                        .metadata
+                        .difficulty_rating_display(project.difficulty)
+                        .into_owned()
                 })
                 .unwrap_or_default(),
             TextField::Density => self.chart.grid_density.to_string(),
@@ -958,7 +980,7 @@ impl ViewportWindow {
 
     fn apply_field(&mut self, field: TextField, input: &str) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        let input = if matches!(field, TextField::ExternalToolParam(_)) {
+        let input = if matches!(field, TextField::ExternalToolParam(_) | TextField::Rating) {
             input
         } else {
             input.trim()
@@ -1074,13 +1096,16 @@ impl ViewportWindow {
                 self.preferences = prefs;
                 self.chart.configure(&self.preferences);
             }
+            TextField::Rating => {
+                let notice = self.edit_project("rating", input)?;
+                self.announce_info(notice);
+            }
             field => {
                 let name = match field {
                     TextField::BaseBpm => "bpm",
                     TextField::Offset => "offset",
                     TextField::Title => "title",
                     TextField::Artist => "artist",
-                    TextField::Rating => "rating",
                     TextField::UndoLimit => "undo",
                     TextField::GlobalOffset => "global-offset",
                     TextField::AudioDeviceBuffer => "audio-device-buffer",
@@ -1129,7 +1154,9 @@ impl ViewportWindow {
 fn is_dropdown(action: Action) -> bool {
     matches!(
         action,
-        Action::TimingGroupOptions
+        Action::DifficultyOptions
+            | Action::Difficulty(_)
+            | Action::TimingGroupOptions
             | Action::SceneControlOptions
             | Action::SceneControlChoice(_)
             | Action::PropertyOptions(_)
@@ -1171,6 +1198,8 @@ fn is_slider(action: Action) -> bool {
             | Action::SpectrumFloor
             | Action::SpectrumOpacity
             | Action::HotkeyScroll
+            | Action::PanelScroll
+            | Action::PickerScroll
             | Action::SkinScroll
             | Action::SettingsOptionsScroll
     )

@@ -267,12 +267,14 @@ fn chart_entry<'a>(
     let index = difficulty.index();
     let data = metadata.difficulties.get(index).and_then(Option::as_ref);
     let settings = &settings.difficulties[index];
-    let rating = nonempty(
-        &settings.rating,
-        data.and_then(|entry| entry.rating.as_deref())
-            .unwrap_or_default(),
-    )
-    .trim();
+    let mut rating = settings.rating.trim();
+    if rating.is_empty() {
+        rating = data
+            .and_then(|entry| entry.rating.as_deref())
+            .filter(|text| text.trim() != difficulty.label())
+            .and_then(|text| text.split_whitespace().next_back())
+            .unwrap_or_default();
+    }
     let (rating, rating_plus) = if rating.is_empty() {
         (0, false)
     } else {
@@ -527,6 +529,34 @@ mod tests {
             }]})
         );
         assert_eq!(encoded.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn exports_project_rating_text_as_a_songlist_constant() {
+        let beyond = Difficulty::new(3).unwrap();
+        let mut settings = SonglistSettings::default();
+        for (rating, override_rating, expected) in [
+            ("Beyond 11+", "", (11, true)),
+            ("11+", "", (11, true)),
+            ("Beyond", "", (0, false)),
+            ("", "", (0, false)),
+            ("Beyond 11+", "10", (10, false)),
+        ] {
+            let metadata = serde_json::from_value(json!({
+                "Difficulties": [null, null, null, {"Rating": rating}]
+            }))
+            .unwrap();
+            settings.difficulties[beyond.index()].rating = override_rating.into();
+            let chart = chart_entry(
+                Path::new(""),
+                &metadata,
+                &settings,
+                beyond,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!((chart.rating, chart.rating_plus), expected);
+        }
     }
 
     #[test]

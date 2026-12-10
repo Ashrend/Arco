@@ -152,9 +152,4 @@ impl NoteQuadGpu {
         pass.set_vertex_buffer(0, self.buffer.slice(..));
         pass.draw(0..6, self.ranges[layer as usize].clone());
     }
-
-    #[cfg(test)]
-    pub fn instance_bytes(&self) -> usize {
-        self.staging.len() * size_of::<Instance>()
-    }
 }

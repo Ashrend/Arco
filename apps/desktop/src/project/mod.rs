@@ -1,3 +1,4 @@
+pub(crate) mod assets;
 mod audio;
 pub(crate) use audio::{AnalysisJob, AnalyzedAudio, CachedAudioProvider};
 mod faults;

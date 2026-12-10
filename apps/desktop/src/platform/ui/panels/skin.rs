@@ -1,10 +1,15 @@
 use arco_presentation::ui::i18n::{self, Text};
-use arco_presentation::ui::{Action, Align, Frame, Layout, Paint, Rect, TextField, Thumbnail};
+use arco_presentation::ui::{
+    Action, Align, Frame, Layout, Paint, Rect, ScrollKind, TextField, Thumbnail, tokens,
+};
 
-use super::{SIDES, ViewportWindow, below, draw_choices};
+use super::super::motion::scroll_rows;
+use super::{SIDES, ViewportWindow, below};
 use crate::project::{BackgroundChoice, ProjectResult, SkinAssets};
 
 const COLUMNS: usize = 4;
+const GRID_PITCH: f32 = 154.;
+const GRID_SLOTS: usize = 12;
 const SIDE_LABELS: [Text; 4] = [
     Text::LightSkin,
     Text::Conflict,
@@ -21,7 +26,7 @@ impl ViewportWindow {
     pub(in crate::platform::ui) fn reload_background_catalog(&mut self) {
         self.ui.skin_backgrounds = SkinAssets::backgrounds(&self.preferences);
         self.ui.skin_search.clear();
-        self.ui.skin_page = 0;
+        self.ui.reset_scroll(ScrollKind::Panel);
     }
 
     pub(in crate::platform::ui) fn choose_background(&mut self, index: usize) -> ProjectResult<()> {
@@ -76,7 +81,9 @@ impl ViewportWindow {
 
     pub(super) fn skin_content(&self, frame: &mut Frame, layout: &Layout, rect: Rect) {
         let locale = frame.font_locale;
-        let search = Rect::new(rect.x + 43., rect.y + 107., 719., 38.);
+        let open = Rect::new(rect.right() - 346., rect.y, 210., 44.);
+        let reload = Rect::new(open.right() + 8., rect.y, 128., 44.);
+        let search = Rect::new(rect.x, rect.y, (open.x - rect.x - 10.).max(0.), 44.);
         self.draw_left_field(
             frame,
             search,
@@ -86,46 +93,35 @@ impl ViewportWindow {
         );
         if self.ui.skin_search.is_empty() && self.ui_focus_value(TextField::SkinSearch).is_none() {
             frame.text(
-                search.inset(6.),
+                search.inset(9.),
                 Text::SearchBackgrounds.get(locale),
-                24.,
+                tokens::FONT_BODY,
                 frame.colors.secondary,
                 Align::Left,
             );
         }
-        self.draw_backgrounds(
-            frame,
-            Rect::new(search.x, rect.y + 147., search.width, 214.),
-        );
-
-        let active = self.current_background();
-        let background_row = rect.y + 396.;
-        let labels_x = rect.x + 217.;
-        let box_x = rect.x + 385.;
-        frame.text(
-            Rect::new(labels_x, background_row, 162., 38.),
-            Text::BackgroundFolder.get(locale),
-            30.,
-            frame.colors.text,
-            Align::Left,
-        );
-        for (x, action, title) in [
-            (box_x, Action::BackgroundFolder, Text::Open.get(locale)),
-            (
-                box_x + 108.,
-                Action::BackgroundReload,
-                Text::Reload.get(locale),
-            ),
+        for (rect, action, label) in [
+            (open, Action::BackgroundFolder, Text::OpenBackgroundFolder),
+            (reload, Action::BackgroundReload, Text::Reload),
         ] {
-            frame.button(
-                Rect::new(x, background_row, 92., 38.),
+            frame.subtle_button(
+                rect,
                 action,
-                title,
-                22.,
-                true,
+                label.get(locale),
+                tokens::FONT_BUTTON,
                 false,
+                true,
             );
         }
+        let grid = Rect::new(
+            rect.x,
+            rect.y + 56.,
+            rect.width,
+            (rect.height - 456.).clamp(120., 290.),
+        );
+        self.draw_backgrounds(frame, grid);
+
+        let active = self.current_background();
         let side = SIDES
             .iter()
             .position(|side| side.eq_ignore_ascii_case(&self.preferences.selected_side))
@@ -140,165 +136,188 @@ impl ViewportWindow {
             .selected_theme
             .as_deref()
             .unwrap_or(Text::Default.get(locale));
-        for (kind, (label, value, enabled)) in [
+        let values = [SIDE_LABELS[side].get(locale), theme, note];
+        let cards_y = grid.bottom() + 12.;
+        let mut dropdown = None;
+        for (index, (label, enabled)) in [
             (
-                Text::Side.get(locale),
-                SIDE_LABELS[side].get(locale),
+                Text::Side,
                 active.is_none_or(|choice| choice.side.is_none()),
             ),
             (
-                Text::Theme.get(locale),
-                theme,
+                Text::Theme,
                 active.is_none_or(|choice| choice.theme.is_none()),
             ),
-            (Text::NoteStyle.get(locale), note, true),
+            (Text::NoteStyle, true),
         ]
         .into_iter()
         .enumerate()
         {
-            let y = background_row + 56.5 * (kind + 1) as f32;
-            frame.text(
-                Rect::new(labels_x, y, 162., 38.),
-                label,
-                30.,
-                frame.colors.text,
-                Align::Left,
-            );
-            let location = Rect::new(box_x, y, 200., 38.);
-            let action = Action::SkinSelect(kind as u8);
-            frame.dropdown(location, action, value, enabled);
+            let card = Rect::new(rect.x, cards_y + 90. * index as f32, rect.width, 80.);
+            frame.setting_card_in(card, label.get(locale), "", 254.);
+            let entry = frame.setting_value_rect(card);
+            let action = Action::SkinSelect(index as u8);
+            frame.dropdown(entry, action, values[index], enabled);
+            if self.ui.dropdown == Some(action) {
+                dropdown = Some((index as u8, below(entry)));
+            }
         }
-        let pack_y = background_row + 226.;
+        let pack = Rect::new(rect.x, cards_y + 270., rect.width, 80.);
         let pack_label = i18n::skin_pack(
             locale,
             i18n::builtin(&SkinAssets::pack_label(&self.preferences), locale),
         );
-        frame.text(
-            Rect::new(rect.x + 43., pack_y, 330., 38.),
-            pack_label,
-            24.,
-            frame.colors.text,
-            Align::Left,
-        );
-        frame.button(
-            Rect::new(box_x, pack_y, 130., 38.),
-            Action::SkinFolderPick,
-            Text::ChooseSkin.get(locale),
-            22.,
-            true,
-            false,
-        );
-        frame.button(
-            Rect::new(box_x + 140., pack_y, 110., 38.),
-            Action::SkinFolderReset,
-            Text::ResetToDefault.get(locale),
-            22.,
-            self.preferences.skin_folder.is_some(),
-            false,
-        );
-        frame.button(
-            Rect::new(box_x + 260., pack_y, 117., 38.),
-            Action::SkinReload,
-            Text::ReloadSkin.get(locale),
-            22.,
-            true,
-            false,
-        );
-        if let Some(Action::SkinSelect(kind @ 0..=2)) = self.ui.dropdown {
-            let anchor = below(Rect::new(
-                box_x,
-                background_row + 56.5 * f32::from(kind + 1),
-                200.,
-                38.,
-            ));
-            if kind == 0 {
-                draw_choices(
-                    frame,
-                    layout.bounds,
-                    anchor,
-                    &SIDE_LABELS.map(|s| s.get(locale)),
-                    Action::SkinSide,
-                    0,
-                    Some(side),
-                );
+        frame.setting_card_in(pack, &pack_label, "", 480.);
+        let actions = [
+            (Action::SkinFolderPick, Text::ChooseSkin, true),
+            (
+                Action::SkinFolderReset,
+                Text::ResetToDefault,
+                self.preferences.skin_folder.is_some(),
+            ),
+            (Action::SkinReload, Text::ReloadSkin, true),
+        ];
+        for (i, (action, label, enabled)) in actions.into_iter().enumerate() {
+            let button = Rect::new(
+                pack.right() - 470. + i as f32 * 150.,
+                pack.y + 18.,
+                142.,
+                44.,
+            );
+            frame.button(
+                button,
+                action,
+                label.get(locale),
+                tokens::FONT_BUTTON,
+                enabled,
+                false,
+            );
+        }
+        if let Some((kind, anchor)) = dropdown {
+            let side_labels = SIDE_LABELS.map(|label| label.get(locale));
+            let choices;
+            let labels = if kind == 0 {
+                &side_labels[..]
             } else {
-                let choices = &self.ui.skin_choices;
-                let start = self.ui.scroll.min(choices.len().saturating_sub(7));
-                let labels: Vec<_> = choices
+                choices = self
+                    .ui
+                    .skin_choices
                     .iter()
-                    .skip(start)
-                    .take(7)
                     .map(String::as_str)
-                    .collect();
-                let selected = labels.iter().position(|label| {
-                    *label == [SIDE_LABELS[side].get(locale), theme, note][kind as usize]
-                });
-                draw_choices(
+                    .collect::<Vec<_>>();
+                &choices[..]
+            };
+            let menu = super::fit_dropdown(layout.bounds, anchor, labels.len().min(7));
+            frame.flyout_layer(menu, anchor.y, |frame| {
+                let rows = Rect::new(menu.x + 3., menu.y + 4., menu.width - 6., menu.height - 8.);
+                scroll_rows(
                     frame,
-                    layout.bounds,
-                    anchor,
-                    &labels,
-                    |index| Action::SkinChoice(kind, (start + usize::from(index)) as u16),
-                    0,
-                    selected,
+                    rows,
+                    ScrollKind::Options,
+                    self.ui.scroll(ScrollKind::Options),
+                    labels.len(),
+                    super::FLYOUT_ROW,
+                    |frame, index, y| {
+                        let action = if kind == 0 {
+                            Action::SkinSide(index as u8)
+                        } else {
+                            Action::SkinChoice(kind, index as u16)
+                        };
+                        frame.menu_item(
+                            Rect::new(rows.x, y, rows.width, super::FLYOUT_ROW - 1.),
+                            action,
+                            labels[index],
+                            labels[index] == values[kind as usize],
+                        );
+                    },
                 );
-            }
+            });
         }
     }
 
     fn draw_backgrounds(&self, frame: &mut Frame, rect: Rect) {
         let pages = self.background_pages();
-        let index = self.ui.skin_page.min(pages.len() - 1);
-        let page = &pages[index];
         let active = self.current_background();
-        frame.fill(rect, frame.colors.surface);
-        frame.text(
-            Rect::new(rect.x + 14., rect.y + 8., rect.width - 38., 32.),
-            page.title,
-            20.,
-            frame.colors.text,
-            Align::Left,
+        frame.card_section(rect);
+        let list = Rect::new(
+            rect.x + 10.,
+            rect.y + 8.,
+            rect.width - 32.,
+            rect.height - 16.,
         );
-        for (slot, (index, choice)) in page.choices.iter().enumerate() {
-            let tile = Rect::new(rect.x + 14. + slot as f32 * 160., rect.y + 53., 144., 108.);
-            let is_selected = active.is_some_and(|selected| std::ptr::eq(selected, *choice));
-            frame.surface(Rect::new(
-                tile.x - 8.,
-                tile.y - 8.,
-                tile.width + 16.,
-                tile.height + 16.,
-            ));
-            if frame.paints() {
-                let source = match &choice.image {
-                    Some(path) => Thumbnail::File(path.clone()),
-                    None if choice.side.as_deref() == Some("conflict") => Thumbnail::Conflict,
-                    None => Thumbnail::Light,
-                };
-                frame.paint.push(Paint::Thumbnail {
-                    rect: tile,
-                    slot: slot as u8,
-                    source,
-                    selected: is_selected,
-                    opacity: 255,
-                });
-            }
-            let label = Rect::new(tile.x - 5., tile.bottom(), 154., 36.);
-            frame.text(label, &choice.name, 18., frame.colors.text, Align::Center);
-            frame.region(
-                Rect::new(tile.x, tile.y, tile.width, tile.height + 36.),
-                Action::SkinBackground(*index),
+        let scroll = self.ui.scroll(ScrollKind::Panel);
+        scroll_rows(
+            frame,
+            list,
+            ScrollKind::Panel,
+            scroll,
+            pages.len(),
+            GRID_PITCH,
+            |frame, row, y| {
+                let page = &pages[row];
+                frame.section_label(Rect::new(list.x + 4., y, list.width, 25.), page.title);
+                let width = list.width / COLUMNS as f32;
+                for (column, (index, choice)) in page.choices.iter().enumerate() {
+                    let cell = Rect::new(
+                        list.x + column as f32 * width + 4.,
+                        y + 27.,
+                        width - 8.,
+                        123.,
+                    );
+                    let is_selected =
+                        active.is_some_and(|selected| std::ptr::eq(selected, *choice));
+                    frame.surface_fill(cell, frame.colors.surface);
+                    let tile_w = (cell.width - 12.).min(120.);
+                    let tile = Rect::new(cell.center()[0] - tile_w * 0.5, cell.y + 5., tile_w, 90.);
+                    if frame.paints() && tile.intersect(list).height > 0. {
+                        let source = match &choice.image {
+                            Some(path) => Thumbnail::File(path.clone()),
+                            None if choice.side.as_deref() == Some("conflict") => {
+                                Thumbnail::Conflict
+                            }
+                            None => Thumbnail::Light,
+                        };
+                        frame.paint.push(Paint::Thumbnail {
+                            rect: tile,
+                            slot: ((row * COLUMNS + column) % GRID_SLOTS) as u8,
+                            source,
+                            selected: is_selected,
+                            opacity: 255,
+                        });
+                    }
+                    if is_selected {
+                        frame.ring(
+                            cell,
+                            arco_presentation::ui::RADIUS_CARD,
+                            2. / frame.desktop_scale,
+                            frame.colors.accent,
+                        );
+                    }
+                    frame.fitted_text(
+                        Rect::new(cell.x + 4., cell.bottom() - 28., cell.width - 8., 26.),
+                        &choice.name,
+                        tokens::FONT_CAPTION,
+                        if is_selected {
+                            frame.colors.accent
+                        } else {
+                            frame.colors.text
+                        },
+                        arco_presentation::ui::Font::Regular,
+                    );
+                    frame.region(cell, Action::SkinBackground(*index));
+                }
+            },
+        );
+        let total = pages.len() as f32 * GRID_PITCH;
+        let max = (total - list.height).max(0.);
+        if max > 0. {
+            frame.scrollbar(
+                Rect::new(rect.right() - 20., list.y, 18., list.height),
+                Action::SkinScroll,
+                scroll.offset(max) / max,
+                list.height / total,
             );
         }
-        frame.scrollbar(
-            Rect::new(rect.right() - 19., rect.y, 19., rect.height),
-            Action::SkinScroll,
-            index as f32 / (pages.len() - 1).max(1) as f32,
-            (1.65 / pages.len() as f32).min(1.),
-        );
-    }
-
-    pub(in crate::platform::ui) fn last_background_page(&self) -> usize {
-        self.background_pages().len() - 1
     }
 
     fn background_pages(&self) -> Vec<Page<'_>> {

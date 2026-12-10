@@ -3,13 +3,18 @@ use arco_editor::{
 };
 use arco_playback::Step;
 use arco_presentation::ui::i18n::{self, Text};
-use arco_presentation::ui::{Action, Align, Frame, Panel, Rect};
+use arco_presentation::ui::{
+    Action, Align, Frame, Panel, RADIUS_CONTROL, Rect, ScrollKind, ScrollRegion, Sprite, tokens,
+};
 use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, ModifiersState};
 
 use crate::project::ProjectResult;
 
-use super::ViewportWindow;
+use super::{
+    ViewportWindow,
+    motion::{scroll_bar, scroll_content},
+};
 
 const CONTROL: u8 = 1;
 const ALT: u8 = 2;
@@ -268,8 +273,6 @@ const BINDINGS: &[Binding] = &[
     binding!(RANGE, Text::RangeSelection, ShiftLeft, 0, SelectionModifier),
 ];
 
-const HOTKEY_VISIBLE_ROWS: usize = 12;
-
 const HOTKEY_GROUPS: &[(Text, &[&str])] = &[
     (Text::Selection, &[MULTIPLE, RANGE]),
     (Text::EditHotkeys, &["save", "undo", "redo"]),
@@ -320,82 +323,147 @@ const HOTKEY_GROUPS: &[(Text, &[&str])] = &[
     (Text::Other, &["cancel-fixed", "grid", "camera"]),
 ];
 
-enum HotkeyRow<'a> {
-    Heading(&'a str),
-    Binding(&'a str),
-    Reset,
-}
-
 impl ViewportWindow {
-    pub(super) fn hotkey_panel(&self, frame: &mut Frame, rect: Rect) {
+    pub(super) fn hotkey_panel(&self, frame: &mut Frame, rect: Rect, now: Instant) {
+        const ROW: f32 = 56.;
+        const HEADING: f32 = 32.;
+        const GROUP_GAP: f32 = 20.;
         let locale = frame.font_locale;
-        let ink = frame.colors.text;
-        let start = self.ui.scroll.min(Self::hotkey_last_row());
-        let groups = HOTKEY_GROUPS.iter().flat_map(|(title, ids)| {
-            std::iter::once(HotkeyRow::Heading(title.get(locale)))
-                .chain(ids.iter().map(|id| HotkeyRow::Binding(id)))
-        });
-        let rows = groups.chain(std::iter::once(HotkeyRow::Reset));
-        for (row, item) in rows.skip(start).take(HOTKEY_VISIBLE_ROWS).enumerate() {
-            let y = rect.y + 99. + row as f32 * 49.;
-            let label = Rect::new(rect.x + 118., y, 265., 45.);
-            let key = Rect::new(rect.x + 386., y + 7., 278., 31.);
-            match item {
-                HotkeyRow::Heading(title) => frame.text(
-                    Rect::new(label.x, y, key.right() - label.x, label.height),
-                    title,
-                    30.,
-                    ink,
-                    Align::Center,
-                ),
-                HotkeyRow::Reset => {
-                    frame.button(key, ResetHotkeys, Text::Reset.get(locale), 23., true, false)
-                }
-                HotkeyRow::Binding("cancel-fixed") => {
-                    frame.text(label, Text::Cancel.get(locale), 30., ink, Align::Left);
-                    frame.text(key, "Esc", 30., ink, Align::Right);
-                }
-                HotkeyRow::Binding(id) => {
-                    let (index, binding) = BINDINGS
-                        .iter()
-                        .enumerate()
-                        .find(|(_, binding)| binding.id == id)
-                        .expect("hotkey group refers to a binding");
-                    let action = Hotkey(index as u8);
-                    let capture = self.ui.rebind == Some(index as u8);
-                    let display = if capture {
-                        "<>".into()
-                    } else {
-                        self.binding_display(binding)
-                    };
-                    frame.text(label, binding.label.get(locale), 30., ink, Align::Left);
-                    if matches!(binding.command, SelectionModifier) {
-                        frame.text(key, display, 30., ink, Align::Right);
-                        frame.region(key, action);
-                    } else {
-                        frame.button(key, action, &display, 23., true, false);
+        let reset = Rect::new(rect.right() - 308., rect.y, 308., 44.);
+        frame.text(
+            Rect::new(
+                rect.x,
+                rect.y,
+                (reset.x - rect.x - 14.).max(0.),
+                reset.height,
+            ),
+            Text::HotkeyHelp.get(locale),
+            tokens::FONT_BODY,
+            frame.colors.secondary,
+            Align::Left,
+        );
+        frame.button(
+            reset,
+            ResetHotkeys,
+            Text::ResetHotkeys.get(locale),
+            tokens::FONT_BUTTON,
+            true,
+            false,
+        );
+
+        let list = Rect::new(
+            rect.x,
+            rect.y + 56.,
+            rect.width - 22.,
+            (rect.height - 56.).max(0.),
+        );
+        let total: f32 = HOTKEY_GROUPS
+            .iter()
+            .map(|(_, ids)| HEADING + ROW * ids.len() as f32 + GROUP_GAP)
+            .sum::<f32>()
+            - GROUP_GAP;
+        let max = (total - list.height).max(0.);
+        let scroll = self.ui.scroll(ScrollKind::Panel);
+        let offset = scroll.paint_offset(max, frame.desktop_scale);
+        frame.scroll_region(
+            list,
+            ScrollRegion {
+                kind: ScrollKind::Panel,
+                max,
+                step: ROW,
+            },
+        );
+        scroll_content(frame, list, offset, |frame| {
+            let visible_top = list.y + offset;
+            let visible_bottom = visible_top + list.height;
+            let mut y = list.y;
+            for (title, ids) in HOTKEY_GROUPS {
+                let card = Rect::new(list.x, y + HEADING, list.width, ids.len() as f32 * ROW);
+                if y < visible_bottom && card.bottom() > visible_top {
+                    frame.section_label(
+                        Rect::new(list.x + 4., y, list.width - 4., HEADING),
+                        title.get(locale),
+                    );
+                    frame.card_section(card);
+                    for (index, id) in ids.iter().enumerate() {
+                        let row = Rect::new(card.x, card.y + index as f32 * ROW, card.width, ROW);
+                        if index > 0 {
+                            let hairline = frame.desktop_scale.recip();
+                            let mut color = frame.colors.stroke;
+                            color[3] = 90;
+                            frame.fill(
+                                Rect::new(row.x + 18., row.y, row.width - 36., hairline),
+                                color,
+                            );
+                        }
+                        if row.y < visible_bottom && row.bottom() > visible_top {
+                            self.hotkey_row(frame, row, id, now);
+                        }
                     }
                 }
+                y = card.bottom() + GROUP_GAP;
             }
-        }
-        frame.scrollbar(
-            Rect::new(rect.right() - 25., rect.y + 74., 19., rect.height - 140.),
-            HotkeyScroll,
-            start as f32 / Self::hotkey_last_row() as f32,
-            HOTKEY_VISIBLE_ROWS as f32 / Self::hotkey_row_count() as f32,
+        });
+        scroll_bar(frame, list, HotkeyScroll, scroll, total);
+    }
+
+    fn hotkey_row(&self, frame: &mut Frame, row: Rect, id: &str, now: Instant) {
+        let locale = frame.font_locale;
+        let key = Rect::new(row.right() - 206., row.center()[1] - 18., 188., 36.);
+        let label = Rect::new(
+            row.x + 22.,
+            row.y,
+            (key.x - row.x - 38.).max(0.),
+            row.height,
         );
-    }
-
-    fn hotkey_row_count() -> usize {
-        HOTKEY_GROUPS
+        let binding = BINDINGS
             .iter()
-            .map(|(_, ids)| ids.len() + 1)
-            .sum::<usize>()
-            + 1
-    }
+            .enumerate()
+            .find(|(_, binding)| binding.id == id);
+        let title = binding.map_or(Text::Cancel, |(_, binding)| binding.label);
+        frame.text(
+            label,
+            title.get(locale),
+            tokens::FONT_BODY,
+            frame.colors.text,
+            Align::Left,
+        );
 
-    pub(super) fn hotkey_last_row() -> usize {
-        Self::hotkey_row_count() - HOTKEY_VISIBLE_ROWS
+        if let Some((index, binding)) = binding {
+            let capture = self.ui.rebind == Some(index as u8);
+            let display = if capture {
+                Text::HotkeyCapture.get(locale).into()
+            } else {
+                frame.label_value(|| self.binding_display(binding))
+            };
+            frame.button(
+                key,
+                Hotkey(index as u8),
+                &display,
+                tokens::FONT_BUTTON,
+                true,
+                capture,
+            );
+            if capture
+                && self.preferences.ui_motion
+                && let Some(start) = self.ui.rebind_started
+            {
+                let phase = now.saturating_duration_since(start).as_secs_f32().min(0.9) / 0.9;
+                let mut color = frame.colors.on_accent;
+                color[3] = (140. * (std::f32::consts::PI * phase).sin().max(0.)) as u8;
+                frame.ring(key.inset(1.5), RADIUS_CONTROL, 1.5, color);
+            }
+        } else {
+            debug_assert_eq!(id, "cancel-fixed");
+            frame.tint(key, Sprite::Control, frame.colors.surface);
+            frame.text(
+                key,
+                "Esc",
+                tokens::FONT_BUTTON,
+                frame.colors.secondary,
+                Align::Center,
+            );
+        }
     }
 
     pub(in crate::platform) fn record_hotkey(&mut self, key: KeyCode, repeat: bool) -> bool {
@@ -515,6 +583,10 @@ impl ViewportWindow {
                         | Panel::Groups
                         | Panel::AgentMcp
                         | Panel::ExternalTools
+                        | Panel::Faults
+                        | Panel::Obs
+                        | Panel::Songlist
+                        | Panel::Command
                 )
             });
         let mut preview = None;

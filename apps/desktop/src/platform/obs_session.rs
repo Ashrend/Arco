@@ -11,6 +11,31 @@ use super::{
     project_commands::{invalid, parse},
 };
 
+#[derive(Clone, Copy)]
+enum ObsConnection {
+    Offline,
+    Connecting,
+    Connected { output_active: bool },
+    // Retain the last confirmed status until the worker acknowledges the disconnect.
+    Disconnecting { output_active: Option<bool> },
+}
+
+impl ObsConnection {
+    fn set_output_active(&mut self, active: bool) {
+        match self {
+            Self::Connected { output_active }
+            | Self::Disconnecting {
+                output_active: Some(output_active),
+            } => *output_active = active,
+            Self::Offline
+            | Self::Connecting
+            | Self::Disconnecting {
+                output_active: None,
+            } => {}
+        }
+    }
+}
+
 #[derive(Default, Eq, PartialEq)]
 enum Capture {
     #[default]
@@ -32,9 +57,7 @@ pub(super) struct ObsSession {
     path: PathBuf,
     settings: ObsSettings,
     worker: Option<ObsWorker>,
-    online: bool,
-    connecting: bool,
-    busy: bool,
+    connection: ObsConnection,
     capture: Capture,
 }
 
@@ -48,22 +71,26 @@ impl ObsSession {
             path,
             settings,
             worker: None,
-            online: false,
-            connecting: false,
-            busy: false,
+            connection: ObsConnection::Offline,
             capture: Capture::Idle,
         }
     }
 
     pub fn needs_poll(&self) -> bool {
-        self.online || self.connecting || self.is_recording()
+        !matches!(self.connection, ObsConnection::Offline) || self.is_recording()
     }
 
     pub fn settings(&self) -> &ObsSettings {
         &self.settings
     }
     pub fn is_online(&self) -> bool {
-        self.online
+        matches!(
+            self.connection,
+            ObsConnection::Connected { .. }
+                | ObsConnection::Disconnecting {
+                    output_active: Some(_)
+                }
+        )
     }
 
     pub fn is_recording(&self) -> bool {
@@ -86,26 +113,31 @@ impl ObsSession {
     ) -> ProjectResult<String> {
         let locale = chart.locale();
         let message = match name {
-            "obs-connect" if !self.online && !self.connecting => {
-                self.connecting = true;
+            "obs-connect" if matches!(self.connection, ObsConnection::Offline) => {
+                self.connection = ObsConnection::Connecting;
                 self.worker
                     .get_or_insert_with(ObsWorker::spawn)
                     .send(ObsCommand::Connect(self.settings.clone()));
                 Text::ConnectingToObs.get(locale)
             }
             "obs-connect" => return Err(invalid(Text::ObsIsConnectedOrConnecting.get(locale))),
-            "obs-disconnect" if self.online || self.connecting => {
+            "obs-disconnect" => {
+                let output_active = match self.connection {
+                    ObsConnection::Offline => return Ok(Text::ObsDisconnected.get(locale).into()),
+                    ObsConnection::Connecting => None,
+                    ObsConnection::Connected { output_active } => Some(output_active),
+                    ObsConnection::Disconnecting { output_active } => output_active,
+                };
                 self.cancel(chart, Instant::now());
-                self.connecting = true;
+                self.connection = ObsConnection::Disconnecting { output_active };
                 self.send(ObsCommand::Disconnect);
                 Text::DisconnectingObs.get(locale)
             }
-            "obs-disconnect" => Text::ObsDisconnected.get(locale),
             "obs-record" => {
-                if !self.online || self.connecting {
+                let ObsConnection::Connected { output_active } = self.connection else {
                     return Err(invalid(Text::ConnectToObsFirst.get(locale)));
-                }
-                if self.busy || self.is_recording() {
+                };
+                if output_active || self.is_recording() {
                     return Err(invalid(Text::ObsIsAlreadyRecording.get(locale)));
                 }
                 if chart.project_duration().is_none() {
@@ -121,12 +153,25 @@ impl ObsSession {
                 Text::StopQuickRecording.get(locale)
             }
             "obs-status" if self.is_recording() => Text::QuickRecordingInProgress.get(locale),
-            "obs-status" if self.online && self.busy => Text::ObsIsRecordingExternally.get(locale),
-            "obs-status" if self.online => Text::ObsConnected.get(locale),
-            "obs-status" if self.connecting => Text::ObsConnecting.get(locale),
-            "obs-status" => Text::ObsDisconnected.get(locale),
+            "obs-status" => match self.connection {
+                ObsConnection::Connected { output_active }
+                | ObsConnection::Disconnecting {
+                    output_active: Some(output_active),
+                } => {
+                    if output_active {
+                        Text::ObsIsRecordingExternally.get(locale)
+                    } else {
+                        Text::ObsConnected.get(locale)
+                    }
+                }
+                ObsConnection::Connecting
+                | ObsConnection::Disconnecting {
+                    output_active: None,
+                } => Text::ObsConnecting.get(locale),
+                ObsConnection::Offline => Text::ObsDisconnected.get(locale),
+            },
             setting => {
-                if self.online || self.connecting {
+                if !matches!(self.connection, ObsConnection::Offline) {
                     return Err(invalid(Text::DisconnectObsFirst.get(locale)));
                 }
                 let mut pending = self.settings.clone();
@@ -167,15 +212,13 @@ impl ObsSession {
         while let Some(event) = self.worker.as_ref().and_then(ObsWorker::next) {
             match event {
                 ObsEvent::Online(active) => {
-                    self.online = true;
-                    self.connecting = false;
-                    self.busy = active;
+                    self.connection = ObsConnection::Connected {
+                        output_active: active,
+                    };
                     notice = Some((ToastKind::Success, Text::ObsConnected.get(locale).into()));
                 }
                 ObsEvent::Offline => {
-                    self.online = false;
-                    self.connecting = false;
-                    self.busy = false;
+                    self.connection = ObsConnection::Offline;
                     self.reset_capture(chart, now);
                     if notice.is_none() {
                         notice = Some((
@@ -185,7 +228,7 @@ impl ObsSession {
                     }
                 }
                 ObsEvent::Status(active) => {
-                    self.busy = active;
+                    self.connection.set_output_active(active);
                     if !active
                         && matches!(self.capture, Capture::Lead(_) | Capture::PlayingUntil(_))
                     {
@@ -197,7 +240,7 @@ impl ObsSession {
                     }
                 }
                 ObsEvent::Started => {
-                    self.busy = true;
+                    self.connection.set_output_active(true);
                     if self.capture == Capture::Starting {
                         self.capture = Capture::Lead(now + Duration::from_millis(500));
                         notice = Some((
@@ -207,7 +250,7 @@ impl ObsSession {
                     }
                 }
                 ObsEvent::Stopped => {
-                    self.busy = false;
+                    self.connection.set_output_active(false);
                     self.reset_capture(chart, now);
                     notice = Some((
                         ToastKind::Success,

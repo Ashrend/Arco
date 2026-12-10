@@ -3,14 +3,15 @@ use arco_presentation::ui::i18n::Text;
 use arco_presentation::ui::{Action, Frame, Layout, Rect, Sprite};
 
 use super::wheel::Wheel;
-use crate::platform::{
-    ViewportWindow,
-    radial_menu::MenuItem,
-    ui::{MENU_FADE, MarkingMenu},
-};
+use crate::platform::{ViewportWindow, radial_menu::MenuItem, ui::MarkingMenu};
 
 impl ViewportWindow {
-    pub(super) fn draw_marking_menu(&self, frame: &mut Frame, layout: &Layout, menu: MarkingMenu) {
+    pub(in crate::platform::ui) fn draw_marking_menu(
+        &self,
+        frame: &mut Frame,
+        layout: &Layout,
+        menu: MarkingMenu,
+    ) {
         let locale = frame.font_locale;
         let pointer = self.marking_pointer(menu, layout);
         let joints = self.ui.menu_joints.iter().copied().chain([menu.origin]);
@@ -26,8 +27,7 @@ impl ViewportWindow {
         }
 
         frame.block(layout.bounds);
-        let elapsed = menu.entered.elapsed().as_secs_f32() / MENU_FADE.as_secs_f32();
-        let alpha = (255. * (1. - (1. - elapsed.clamp(0., 1.)).powi(2))).round() as u8;
+        let alpha = 255;
         let items = &self.ui.menu_items;
         let wheel = Wheel::for_menu(items, menu.origin, layout.bounds);
         let hovered = pointer.and_then(|point| wheel.item_at(point));

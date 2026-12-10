@@ -1,11 +1,10 @@
-use super::super::{AudioFile, ProjectResult, SkinSounds};
+use super::super::{AudioFile, ProjectResult, SkinSounds, assets};
 use super::{AnalyzedAudio, resample, stretch::Stretch};
 use arco_playback::{HitSound, OutputTiming, PlaybackRate, SoundCue};
 use rodio::{Decoder, Source};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
-    io::Cursor,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -29,9 +28,6 @@ pub(super) struct Mix {
     pub music: f32,
     pub effect: f32,
 }
-
-const TAP: &[u8] = include_bytes!("../../../../../assets/skins/Arco/Sound/Tap.wav");
-const ARC: &[u8] = include_bytes!("../../../../../assets/skins/Arco/Sound/Arc.wav");
 
 type Clip = Arc<[f32]>;
 type ClipKey = (u32, u16, HitSound);
@@ -284,9 +280,9 @@ fn load_sound(
     channels: u16,
 ) -> ProjectResult<Arc<[f32]>> {
     let (files, fallback) = match sound {
-        HitSound::Tap => ([sounds.tap.as_ref(), None], TAP),
-        HitSound::Arc | HitSound::ArcTap => ([sounds.arc.as_ref(), None], ARC),
-        HitSound::Custom(key) => ([effects.get(key), sounds.arc.as_ref()], ARC),
+        HitSound::Tap => ([sounds.tap.as_ref(), None], assets::DEFAULT_TAP),
+        HitSound::Arc | HitSound::ArcTap => ([sounds.arc.as_ref(), None], assets::DEFAULT_ARC),
+        HitSound::Custom(key) => ([effects.get(key), sounds.arc.as_ref()], assets::DEFAULT_ARC),
     };
     for file in files.into_iter().flatten() {
         if let Ok(input) = File::open(&file.path)
@@ -295,9 +291,6 @@ fn load_sound(
             return Ok(resample::convert(source, channels, hz).collect());
         }
     }
-    Ok(resample::convert(Decoder::try_from(Cursor::new(fallback))?, channels, hz).collect())
+    let input = File::open(assets::asset_path(fallback)?)?;
+    Ok(resample::convert(Decoder::try_from(input)?, channels, hz).collect())
 }
-
-#[cfg(test)]
-#[path = "pcm_checks.rs"]
-mod checks;

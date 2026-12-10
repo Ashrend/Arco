@@ -8,7 +8,7 @@ use arco_editor::{
 };
 use arco_playback::Timeline;
 use arco_presentation::playfield::CameraMode;
-use arco_script::{ExecutionMode, ScriptHost};
+use arco_script::{ExecutionMode, ScriptEffect, ScriptHost};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
@@ -100,7 +100,7 @@ impl ProtocolContext<'_> {
             .then(|| self.editor.staging())
             .flatten()
             .map(|overlay| {
-                Timeline::new(&overlay.preview_chart, self.base_bpm, self.speed_setting)
+                Timeline::new(overlay.preview_chart(), self.base_bpm, self.speed_setting)
                     .with_render_chart(self.editor.chart())
             });
         let timeline = staged_timeline.as_ref().unwrap_or(self.timeline);
@@ -360,17 +360,12 @@ fn tool_audio_clip(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Value, Str
     let provider = require_audio(ctx)?;
     let staged =
         if request.include_staging && (request.mix_hitsounds || request.include_spectrogram_png) {
-            ctx.editor
-                .engine()
-                .staged_chart()
-                .map_err(|e| e.to_string())?
+            ctx.editor.engine().staged_chart()
         } else {
             None
         };
-    let timeline = staged
-        .as_ref()
-        .map(|chart| Timeline::new(chart, ctx.base_bpm, ctx.speed_setting));
-    let chart = staged.as_ref().unwrap_or_else(|| ctx.editor.chart());
+    let timeline = staged.map(|chart| Timeline::new(chart, ctx.base_bpm, ctx.speed_setting));
+    let chart = staged.unwrap_or_else(|| ctx.editor.chart());
     let timeline = timeline.as_ref().unwrap_or(ctx.timeline);
     let pcm = provider.clip(chart, timeline, request)?;
     let wav = audio::encode_wav(&pcm)?;
@@ -487,11 +482,11 @@ fn build_summary_json(ctx: &ProtocolContext<'_>) -> Value {
     let summary = ctx.editor.query().summary();
     let staging = ctx.editor.staging().map(|s| {
         json!({
-            "label": s.transaction.label,
-            "source": s.source,
-            "op_count": s.transaction.ops.len(),
-            "preview_notes": s.preview_notes.len(),
-            "hidden_ids": s.hidden_ids.len(),
+            "label": s.label(),
+            "source": s.source(),
+            "op_count": s.operation_count(),
+            "preview_notes": s.preview_notes().len(),
+            "hidden_ids": s.hidden_ids().len(),
             "summary": s.summary(),
         })
     });
@@ -676,7 +671,7 @@ fn tool_spatial_occlusion(ctx: &ProtocolContext<'_>, args: &Value) -> Result<Val
         .then(|| ctx.editor.staging())
         .flatten()
         .map(|overlay| {
-            Timeline::new(&overlay.preview_chart, ctx.base_bpm, ctx.speed_setting)
+            Timeline::new(overlay.preview_chart(), ctx.base_bpm, ctx.speed_setting)
                 .with_render_chart(ctx.editor.chart())
         });
     let timeline = staged_timeline.as_ref().unwrap_or(ctx.timeline);
@@ -1098,9 +1093,9 @@ fn tool_proposal_status(ctx: &ProtocolContext<'_>) -> Result<Value, String> {
     let status = ctx.editor.staging().map(|s| {
         json!({
             "active": true,
-            "label": s.transaction.label,
-            "source": s.source,
-            "op_count": s.transaction.ops.len(),
+            "label": s.label(),
+            "source": s.source(),
+            "op_count": s.operation_count(),
             "summary": s.summary(),
         })
     });
@@ -1238,19 +1233,26 @@ fn tool_lua_tool_run(ctx: &mut ProtocolContext<'_>, args: &Value) -> Result<Valu
         )
         .map_err(|e| e.to_string())?;
 
-    if let Some(change) = &outcome.change {
-        ctx.apply_change_to_timeline(change);
-    } else if outcome.proposal.is_some() {
-        ctx.dirty = true;
-        ctx.notice = Some(format!("AI 已通过 Lua 预览提案 · {}", tool.name));
-    }
+    let (change, proposal, prompt_started) = match &outcome.effect {
+        ScriptEffect::Committed(change) => {
+            ctx.apply_change_to_timeline(change);
+            (Some(change), None, false)
+        }
+        ScriptEffect::Proposed(proposal) => {
+            ctx.dirty = true;
+            ctx.notice = Some(format!("AI 已通过 Lua 预览提案 · {}", tool.name));
+            (None, Some(proposal), false)
+        }
+        ScriptEffect::AwaitingPrompt => (None, None, true),
+        ScriptEffect::None => (None, None, false),
+    };
     Ok(text_json(&json!({
         "tool_id": tool.id.as_str(),
         "tool_name": tool.name,
         "mode": requested_mode,
-        "change": outcome.change,
-        "proposal": outcome.proposal,
-        "prompt_started": outcome.prompt_started,
+        "change": change,
+        "proposal": proposal,
+        "prompt_started": prompt_started,
         "logs": outcome.logs,
     })))
 }

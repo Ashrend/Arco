@@ -112,18 +112,6 @@ impl TraceGpu {
             .min(limits.max_compute_workgroups_per_dimension as usize * WORKGROUP / 2)
     }
 
-    #[cfg(test)]
-    pub fn frame_bytes(frame: &StaticTraceFrame<'_>) -> usize {
-        size_of::<Parameters>()
-            + frame.groups.len() * 16
-            + frame.arc_body_splits.len() * 8
-            + std::mem::size_of_val(frame.excluded)
-            + std::mem::size_of_val(frame.judgment)
-            + std::mem::size_of_val(frame.visible_slopes)
-            + std::mem::size_of_val(frame.ordered)
-            + (frame.shadow_runs.len() + frame.head_runs.len()) * INDIRECT_SIZE as usize
-    }
-
     pub fn new(
         device: &gpu::Device,
         camera: &gpu::BindGroupLayout,

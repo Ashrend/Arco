@@ -7,6 +7,7 @@ use wgpu as gpu;
 use winit::window::Window;
 
 use super::super::ImageJob;
+use crate::project::assets;
 
 const COMMAND_COUNT: u32 = Sprite::RadialMenu as u32 - Sprite::Save as u32 + 1;
 const COMMAND_SHEET: &[u8] = include_bytes!("../../../icons/commands.png");
@@ -16,8 +17,10 @@ const HEIGHT: u32 = 4096;
 const GLYPH_ROW: u32 = 2200;
 const THUMBNAIL_ROW: u32 = HEIGHT - 112;
 const THUMBNAIL_SIZE: [u32; 2] = [144, 108];
-const THUMBNAIL_SLOTS: usize = 4;
+const THUMBNAIL_SLOTS: usize = 12;
 const COVER_SIZE: u32 = 128;
+const LIGHT_THUMBNAIL: &str = "Playfield/Background/BaseLight.png";
+const CONFLICT_THUMBNAIL: &str = "Playfield/Background/BaseConflict.png";
 const COVER: Tile = Tile {
     x: 1,
     y: 1,
@@ -125,8 +128,10 @@ impl GlyphCache {
 pub struct Atlas {
     pub texture: gpu::Texture,
     images: Vec<Tile>,
+    default_cover: RgbaImage,
     glyphs: GlyphCache,
-    fonts: Vec<Option<fontdue::Font>>,
+    default_fonts: Vec<Option<Arc<fontdue::Font>>>,
+    fonts: Vec<Option<Arc<fontdue::Font>>>,
     combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
     hud_fallback: super::hud_fallback::HudFallback,
@@ -155,13 +160,13 @@ impl Atlas {
         });
         let mut images = Vec::new();
         let mut shelf = Shelf::new(COVER_SIZE + 4, GLYPH_ROW);
-        for (sprite, _, bytes, limit) in IMAGES {
-            let image = fit(decode(bytes)?, *limit);
+        for &(sprite, relative, limit) in IMAGES {
+            let image = fit(default_image(relative)?, limit);
             let tile = shelf
                 .alloc(image.width(), image.height())
                 .ok_or_else(|| io::Error::other("Not enough room in the UI sprite atlas"))?;
             upload(queue, &texture, tile, image.as_raw());
-            debug_assert_eq!(images.len(), *sprite as usize);
+            debug_assert_eq!(images.len(), sprite as usize);
             images.push(tile);
         }
         let commands = decode(COMMAND_SHEET)?;
@@ -202,14 +207,6 @@ impl Atlas {
             debug_assert_eq!(images.len(), sprite as usize);
             images.push(tile);
         }
-        for (sprite, dark) in [(Sprite::MicaLight, false), (Sprite::MicaDark, true)] {
-            let tile = shelf
-                .alloc(160, 160)
-                .ok_or_else(|| io::Error::other("Material atlas full"))?;
-            upload(queue, &texture, tile, &mica_pixels(dark));
-            debug_assert_eq!(images.len(), sprite as usize);
-            images.push(tile);
-        }
         for &(sprite, width, height, _) in HUD_SPRITES {
             let tile = shelf
                 .alloc(width, height)
@@ -220,16 +217,24 @@ impl Atlas {
             images.push(tile);
         }
         upload(queue, &texture, WHITE, &[255; 4]);
-        let fonts = default_skin_fonts()?;
+        let default_cover = image::imageops::resize(
+            &decode(&assets::read_bytes(assets::DEFAULT_COVER)?)?,
+            COVER_SIZE,
+            COVER_SIZE,
+            FilterType::Triangle,
+        );
+        let default_fonts = default_skin_fonts()?;
         debug_assert_eq!(small_commands.len(), COMMAND_COUNT as usize);
         let atlas = Self {
             texture,
             images,
+            default_cover,
             small_commands,
             desktop_fonts: super::text::DesktopFonts::load()?,
             hud_fallback: super::hud_fallback::HudFallback::load()?,
             locale: Default::default(),
-            fonts,
+            fonts: default_fonts.clone(),
+            default_fonts,
             combo_embolden: false,
             glyphs: GlyphCache::new(),
             thumbnails: Default::default(),
@@ -241,17 +246,23 @@ impl Atlas {
     }
 
     pub fn set_cover(&self, queue: &gpu::Queue, path: Option<&Path>) {
-        let image = path
+        let cover = path
             .and_then(|path| crate::project::load_image(path).ok())
-            .unwrap_or_else(|| decode(assets!("UI/UnknownCover.png")).expect("Bundled cover"));
-        let cover = image::imageops::resize(&image, COVER_SIZE, COVER_SIZE, FilterType::Triangle);
-        upload(queue, &self.texture, COVER, cover.as_raw());
+            .map(|image| {
+                image::imageops::resize(&image, COVER_SIZE, COVER_SIZE, FilterType::Triangle)
+            });
+        upload(
+            queue,
+            &self.texture,
+            COVER,
+            cover.as_ref().unwrap_or(&self.default_cover).as_raw(),
+        );
     }
 
     pub fn set_skin(&mut self, queue: &gpu::Queue, root: &Path) {
         self.reload_thumbnails();
         let prefer_native = crate::project::SkinAssets::prefers_native_root(root);
-        for &(sprite, relative, bytes, limit) in IMAGES {
+        for &(sprite, relative, limit) in IMAGES {
             if !is_customizable(sprite) {
                 continue;
             }
@@ -266,13 +277,19 @@ impl Atlas {
                             FilterType::Triangle,
                         )
                     })
-                    .unwrap_or_else(|| fit(decode(bytes).expect("Bundled editor skin"), limit));
-            upload(queue, &self.texture, tile, image.as_raw());
+                    .map_or_else(
+                        || default_image(relative).map(|image| fit(image, limit)),
+                        Ok,
+                    );
+            match image {
+                Ok(image) => upload(queue, &self.texture, tile, image.as_raw()),
+                Err(error) => eprintln!("{error}"),
+            }
         }
         for &(sprite, width, height, candidates) in HUD_SPRITES {
             let tile = self.images[sprite as usize];
-            if let Some(image) =
-                load_first_skin_image(root, candidates[0], &candidates[1..], prefer_native)
+            if let Some((&first, aliases)) = candidates.split_first()
+                && let Some(image) = load_first_skin_image(root, first, aliases, prefer_native)
             {
                 let resized =
                     image::imageops::resize(&image, tile.width, tile.height, FilterType::Triangle);
@@ -286,7 +303,6 @@ impl Atlas {
     }
 
     fn reload_skin_fonts(&mut self, root: &Path) {
-        let defaults = default_skin_fonts().expect("Bundled skin fonts");
         let candidates: [&[&str]; 4] = [
             &[
                 "Fonts/L2-Regular.ttf",
@@ -311,8 +327,10 @@ impl Atlas {
             ],
         ];
         let mut combo_embolden = false;
-        self.fonts = defaults
-            .into_iter()
+        self.fonts = self
+            .default_fonts
+            .iter()
+            .cloned()
             .zip(candidates)
             .enumerate()
             .map(|(index, (fallback, files))| {
@@ -500,7 +518,7 @@ impl Atlas {
     }
 
     fn skin_kern(
-        fonts: &[Option<fontdue::Font>],
+        fonts: &[Option<Arc<fontdue::Font>>],
         left: char,
         right: char,
         size: u16,
@@ -609,7 +627,7 @@ impl Atlas {
             Font::SkinSemibold => 1,
             Font::Score => 2,
             Font::SkinCombo => 3,
-            Font::Regular | Font::Semibold | Font::Caption => 0,
+            Font::Regular | Font::Semibold | Font::Caption | Font::Tabular => 0,
         }
     }
 
@@ -706,12 +724,11 @@ mod tests {
 
     #[test]
     fn skin_kern_scales_format_zero_pairs_and_skips_unavailable_pairs() {
-        let exo_bytes = assets!("Fonts/Exo-Regular.ttf");
-        let exo = font(exo_bytes).unwrap();
+        let mut bytes = assets::read_bytes(assets::DEFAULT_EXO).unwrap();
+        let exo = font(&bytes).unwrap();
         let one = exo.lookup_glyph_index('1');
         let adjustment = -200_i16;
         // Replace Exo's optional DSIG directory entry with a synthetic Format 0 kern table.
-        let mut bytes = exo_bytes.to_vec();
         let offset = bytes.len() as u32;
         let table = [0, 1, 0, 20, 1, 1, 6, 0, 0, one, one, adjustment as u16];
         bytes.extend(table.iter().flat_map(|word| word.to_be_bytes()));
@@ -768,6 +785,42 @@ mod tests {
             assert_eq!([padded.xmin, padded.ymin], [-1, -1]);
             let start = padded.width + 1;
             assert_eq!(&pixels[start..start + expected.len()], expected);
+        }
+    }
+
+    #[test]
+    fn procedural_menu_shapes_have_opaque_interiors_and_expected_edges() {
+        use super::*;
+
+        let [.., mask, diamond] = HUD_SPRITES else {
+            panic!("expected procedural menu shapes at the end of the HUD sprites");
+        };
+        assert_eq!(*mask, (Sprite::CutoffMask, 226, 49, &[][..]));
+        assert_eq!(*diamond, (Sprite::Diamond, 24, 24, &[][..]));
+        for &(sprite, width, height, _) in [mask, diamond] {
+            let pixels = procedural_hud_sprite(sprite, width, height);
+            let center = ((height / 2 * width + width / 2) * 4) as usize;
+            assert_eq!(pixels.len(), (width * height * 4) as usize);
+            assert_eq!(&pixels[center..center + 4], &[255; 4]);
+            assert_eq!(pixels[3], 0);
+        }
+        let diamond = procedural_hud_sprite(Sprite::Diamond, 24, 24);
+        assert_eq!(diamond[(24 + 11) * 4 + 3], 0);
+        assert_eq!(diamond[(2 * 24 + 11) * 4 + 3], 255);
+        let mask = procedural_hud_sprite(Sprite::CutoffMask, 226, 49);
+        assert!(
+            mask.chunks_exact(4)
+                .any(|pixel| (1..255).contains(&pixel[3]))
+        );
+        for &(sprite, width, height, _) in &HUD_SPRITES[..HUD_SPRITES.len() - 2] {
+            let ribbon = procedural_hud_sprite(sprite, width, height);
+            assert!(
+                ribbon
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .eq(mask.iter().skip(3).step_by(4))
+            );
         }
     }
 
@@ -932,8 +985,8 @@ fn thumbnail_tile(slot: usize) -> Tile {
 
 fn prepare_thumbnail(source: &Thumbnail) -> Option<RgbaImage> {
     let image = match source {
-        Thumbnail::Light => decode(assets!("Playfield/Background/BaseLight.png")).ok(),
-        Thumbnail::Conflict => decode(assets!("Playfield/Background/BaseConflict.png")).ok(),
+        Thumbnail::Light => default_thumbnail(LIGHT_THUMBNAIL),
+        Thumbnail::Conflict => default_thumbnail(CONFLICT_THUMBNAIL),
         Thumbnail::File(path) => crate::project::load_image(path).ok(),
     }?;
     let [width, height] = THUMBNAIL_SIZE;
@@ -978,34 +1031,32 @@ fn control_sprite(size: u32, radius: f32, shaded: bool) -> Vec<u8> {
     pixels
 }
 
-/// A static, opaque material sample shared by all windows and desktop backends.
-fn mica_pixels(dark: bool) -> Vec<u8> {
-    let mut rgba = control_sprite(160, 16., false);
-    let (warm, cool): ([f32; 3], [f32; 3]) = if dark {
-        ([57., 50., 66.], [41., 49., 57.])
-    } else {
-        ([248., 242., 251.], [229., 237., 246.])
+fn default_image(relative: &str) -> io::Result<RgbaImage> {
+    let path = format!("skins/Arco/{relative}");
+    decode(&assets::read_bytes(&path)?)
+        .map_err(|error| io::Error::new(error.kind(), format!("无法解码皮肤贴图 {path}。{error}")))
+}
+
+fn default_thumbnail(relative: &str) -> Option<RgbaImage> {
+    default_image(relative)
+        .inspect_err(|error| eprintln!("{error}"))
+        .ok()
+}
+
+fn font(bytes: impl AsRef<[u8]>) -> io::Result<Arc<fontdue::Font>> {
+    fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default())
+        .map(Arc::new)
+        .map_err(io::Error::other)
+}
+
+fn default_skin_fonts() -> io::Result<Vec<Option<Arc<fontdue::Font>>>> {
+    let load = |relative| {
+        font(assets::read_bytes(relative)?)
+            .map_err(|error| io::Error::new(error.kind(), format!("{relative}: {error}")))
     };
-    let mut noise = 197u32;
-    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
-        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
-        let t = ((i % 160) as f32 * 0.65 + (i / 160) as f32 * 0.35) / 159.;
-        let grain = ((noise >> 28) as f32 - 7.5) * 0.22;
-        for c in 0..3 {
-            pixel[c] = (warm[c] + (cool[c] - warm[c]) * t + grain).round() as u8;
-        }
-    }
-    rgba
-}
-
-fn font(bytes: impl AsRef<[u8]>) -> io::Result<fontdue::Font> {
-    fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default()).map_err(io::Error::other)
-}
-
-fn default_skin_fonts() -> io::Result<Vec<Option<fontdue::Font>>> {
-    let exo = font(assets!("Fonts/Exo-Regular.ttf"))?;
+    let exo = load(assets::DEFAULT_EXO)?;
     Ok(vec![
-        Some(font(assets!("Fonts/NotoSans-Regular.ttf"))?),
+        Some(load(assets::DEFAULT_NOTO_SANS)?),
         // Fall through to system Semibold so default skin badges/artists keep semibold weight.
         None,
         Some(exo.clone()),
@@ -1084,60 +1135,64 @@ const HUD_SPRITES: &[(Sprite, u32, u32, &[&str])] = &[
         49,
         &["UI/Difficulties/CutoffEternal.png", "img/cutoff_dia_4.png"],
     ),
+    (Sprite::CutoffMask, 226, 49, &[]),
+    (Sprite::Diamond, 24, 24, &[]),
 ];
 
-/// Open-source procedural defaults for gameplay preview HUD sprites when no third-party pack overrides them.
+/// Procedural HUD ribbons and menu-only shapes.
 fn procedural_hud_sprite(sprite: Sprite, width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width * height * 4) as usize];
-    if matches!(
-        sprite,
-        Sprite::CutoffPast
-            | Sprite::CutoffPresent
-            | Sprite::CutoffFuture
-            | Sprite::CutoffBeyond
-            | Sprite::CutoffEternal
-    ) {
+    if sprite == Sprite::Diamond {
+        let cx = width as f32 * 0.5;
+        let cy = height as f32 * 0.5;
+        let r = width.min(height) as f32 * 0.5 - 1.5;
+        for y in 0..height {
+            for x in 0..width {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let d = (px - cx).abs() + (py - cy).abs();
+                let cov = (r - d + 0.5).clamp(0.0, 1.0);
+                let i = ((y * width + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&[255, 255, 255, (cov * 255.0).round() as u8]);
+            }
+        }
+    } else {
         let base = match sprite {
             Sprite::CutoffPast => [58.0_f32, 162.0, 198.0],
             Sprite::CutoffPresent => [124.0, 168.0, 82.0],
             Sprite::CutoffFuture => [124.0, 82.0, 122.0],
             Sprite::CutoffBeyond => [156.0, 42.0, 62.0],
-            _ => [92.0, 80.0, 134.0],
+            Sprite::CutoffEternal => [92.0, 80.0, 134.0],
+            Sprite::CutoffMask => [255.0; 3],
+            _ => return pixels,
         };
-        // Slanted left edge (parallel to SongInfo diagonal) and flat right edge.
-        let slant = height as f32 * 0.92;
+        // 45-degree slanted left edge (matching Arcaea cutoff_dia sprites) and flat right edge.
+        let slant = height as f32;
         for y in 0..height {
             let left_edge = slant * (1.0 - (y as f32 + 0.5) / height as f32);
-            let shade = 0.92 + 0.14 * (1.0 - y as f32 / height as f32);
+            let shade = if sprite == Sprite::CutoffMask {
+                1.0
+            } else {
+                0.92 + 0.14 * (1.0 - y as f32 / height as f32)
+            };
+            let rgb = base.map(|channel| (channel * shade).clamp(0.0, 255.0) as u8);
             for x in 0..width {
-                let dist = (x as f32 + 0.5) - left_edge;
+                let dist = (x as f32 + 0.5) - left_edge + 0.5;
                 let cov = dist.clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    let i = ((y * width + x) * 4) as usize;
-                    pixels[i] = (base[0] * shade).clamp(0.0, 255.0) as u8;
-                    pixels[i + 1] = (base[1] * shade).clamp(0.0, 255.0) as u8;
-                    pixels[i + 2] = (base[2] * shade).clamp(0.0, 255.0) as u8;
-                    pixels[i + 3] = (cov * 238.0).round() as u8;
-                }
+                let i = ((y * width + x) * 4) as usize;
+                pixels[i..i + 3].copy_from_slice(&rgb);
+                pixels[i + 3] = (cov * 255.0).round() as u8;
             }
         }
-        return pixels;
     }
 
     pixels
 }
 
-macro_rules! assets {
-    ($file:literal) => {
-        include_bytes!(concat!("../../../../../assets/skins/Arco/", $file))
-    };
-}
-use assets;
-
 macro_rules! sprites {
     ($( $name:ident $file:literal $limit:literal ),+ $(,)?) => {
-        const IMAGES: &[(Sprite, &str, &[u8], u32)] = &[
-            $((Sprite::$name, $file, assets!($file), $limit)),+
+        const IMAGES: &[(Sprite, &str, u32)] = &[
+            $((Sprite::$name, $file, $limit)),+
         ];
     };
 }
@@ -1161,6 +1216,15 @@ sprites!(
     ShutterLeft "UI/Shutter/ShutterLeft.png" 540, ShutterRight "UI/Shutter/ShutterRight.png" 438,
     Tutorial "Playfield/Tutorial.png" 768,
 );
+
+#[cfg(test)]
+pub(in crate::graphics) fn default_sprite_paths() -> impl Iterator<Item = String> {
+    IMAGES
+        .iter()
+        .map(|&(_, relative, _)| relative)
+        .chain([LIGHT_THUMBNAIL, CONFLICT_THUMBNAIL])
+        .map(|relative| format!("skins/Arco/{relative}"))
+}
 
 fn is_customizable(sprite: Sprite) -> bool {
     (Sprite::Play as usize..=Sprite::ShutterRight as usize).contains(&(sprite as usize))

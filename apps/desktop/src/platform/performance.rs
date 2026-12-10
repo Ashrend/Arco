@@ -163,7 +163,7 @@ impl Snapshot {
             )
         };
         frame.shadow(panel, Elevation::Flyout);
-        frame.surface_fill(panel, frame.colors.layer);
+        frame.acrylic(panel);
         let labels = [
             ("CPU", percent(self.resources.cpu)),
             ("GPU", percent(self.resources.gpu)),
@@ -184,14 +184,14 @@ impl Snapshot {
         ];
         for (index, (label, value)) in labels.into_iter().enumerate() {
             let y = 10. + index as f32 * 24.;
-            frame.text(
+            frame.tabular_text(
                 row(14., y, 132., 24.),
                 label,
                 19. * scale,
                 frame.colors.secondary,
                 Align::Left,
             );
-            frame.text(
+            frame.tabular_text(
                 row(150., y, 156., 24.),
                 value,
                 19. * scale,
@@ -202,14 +202,14 @@ impl Snapshot {
 
         let chart = row(14., 183., 292., 72.);
         let max_ms = (self.graph.iter().copied().fold(16.7, f32::max) / 10.).ceil() * 10.;
-        frame.text(
+        frame.tabular_text(
             row(14., 153., 156., 26.),
             Text::FrameTime.get(locale),
             19. * scale,
             frame.colors.secondary,
             Align::Left,
         );
-        frame.text(
+        frame.tabular_text(
             row(150., 153., 156., 26.),
             format!("0–{max_ms:.0} ms"),
             18. * scale,

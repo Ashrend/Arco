@@ -55,10 +55,17 @@ pub struct ScriptToolInfo {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub enum ScriptEffect {
+    #[default]
+    None,
+    Committed(ChangeSet),
+    Proposed(ProposalSummary),
+    AwaitingPrompt,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptExecutionOutcome {
-    pub change: Option<ChangeSet>,
-    pub proposal: Option<ProposalSummary>,
-    pub prompt_started: bool,
+    pub effect: ScriptEffect,
     pub toasts: Vec<ScriptMessage>,
     pub logs: Vec<String>,
 }
@@ -267,7 +274,7 @@ impl ScriptHost {
     }
 
     /// Runs a registered Lua tool against `editor`.
-    /// For `AsyncEditing` tools, this starts an `InteractivePrompt` on `editor` and returns `prompt_started = true`.
+    /// For `AsyncEditing` tools, this starts an `InteractivePrompt` on `editor` and returns `ScriptEffect::AwaitingPrompt`.
     #[allow(clippy::too_many_arguments)]
     pub fn run_tool(
         &self,
@@ -290,7 +297,7 @@ impl ScriptHost {
         if let ScriptToolKind::AsyncEditing(steps) = &tool.info.kind {
             editor.begin_prompt(id.clone(), steps.clone(), Some(current_time))?;
             return Ok(ScriptExecutionOutcome {
-                prompt_started: true,
+                effect: ScriptEffect::AwaitingPrompt,
                 ..ScriptExecutionOutcome::default()
             });
         }
@@ -428,9 +435,7 @@ impl ScriptHost {
 
         if ops.is_empty() {
             return Ok(ScriptExecutionOutcome {
-                change: None,
-                proposal: None,
-                prompt_started: false,
+                effect: ScriptEffect::None,
                 toasts,
                 logs,
             });
@@ -443,17 +448,8 @@ impl ScriptHost {
             tx.push(op);
         }
 
-        match mode {
-            ExecutionMode::Commit => {
-                let change = editor.commit_transaction(tx)?;
-                Ok(ScriptExecutionOutcome {
-                    change: Some(change),
-                    proposal: None,
-                    prompt_started: false,
-                    toasts,
-                    logs,
-                })
-            }
+        let effect = match mode {
+            ExecutionMode::Commit => ScriptEffect::Committed(editor.commit_transaction(tx)?),
             ExecutionMode::Preview => {
                 let proposal = editor.propose_transaction(
                     StagingSource::ScriptPreview {
@@ -461,15 +457,14 @@ impl ScriptHost {
                     },
                     tx,
                 )?;
-                Ok(ScriptExecutionOutcome {
-                    change: None,
-                    proposal: Some(proposal),
-                    prompt_started: false,
-                    toasts,
-                    logs,
-                })
+                ScriptEffect::Proposed(proposal)
             }
-        }
+        };
+        Ok(ScriptExecutionOutcome {
+            effect,
+            toasts,
+            logs,
+        })
     }
 
     fn build_param_args(

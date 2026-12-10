@@ -1,8 +1,7 @@
 mod arc_tap_gpu;
+mod backdrop;
 mod copy;
 mod filter;
-#[cfg(test)]
-mod gameplay_probe;
 mod image_job;
 mod note_quad_gpu;
 mod playfield;
@@ -25,6 +24,13 @@ use playfield::{DEPTH_FORMAT, PlayfieldPass};
 
 use crate::project::{Preferences, SkinAssets};
 pub(crate) use image_job::ImageJob;
+
+#[cfg(test)]
+pub(crate) fn default_sprite_paths() -> impl Iterator<Item = String> {
+    skin::default_sprite_paths()
+        .map(str::to_owned)
+        .chain(ui::default_sprite_paths())
+}
 
 pub(crate) struct PreparedSkin {
     assets: SkinAssets,
@@ -78,6 +84,7 @@ pub struct Graphics {
     ui: ui::UiPass,
     /// The playfield scene of the frame on screen, reused while the scene stays the same.
     scene: Option<copy::SceneCopy>,
+    backdrop: Option<backdrop::BackdropBlur>,
     scene_state: Option<SceneState>,
     scene_cache: SceneCache,
     ui_state: Option<u64>,
@@ -131,8 +138,8 @@ struct SceneCache {
 }
 
 impl SceneCache {
-    fn advance(&mut self, redraw_scene: bool) -> SceneRoute {
-        let route = if redraw_scene && self.consecutive_scene_redraws >= 1 {
+    fn advance(&mut self, redraw_scene: bool, acrylic: bool) -> SceneRoute {
+        let route = if !acrylic && redraw_scene && self.consecutive_scene_redraws >= 1 {
             SceneRoute::DrawDirect
         } else if redraw_scene || !self.scene_cache_valid {
             SceneRoute::DrawAndCache
@@ -212,11 +219,6 @@ impl Graphics {
         self.ui_state = None;
     }
 
-    #[cfg(all(test, windows))]
-    pub(crate) fn thumbnail_ready(&self, slot: u8, source: &Thumbnail) -> bool {
-        self.ui.thumbnail_ready(slot, source)
-    }
-
     pub async fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
         let size = window.inner_size();
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
@@ -269,6 +271,7 @@ impl Graphics {
             playfield,
             ui,
             scene: None,
+            backdrop: None,
             scene_state: None,
             scene_cache: SceneCache::default(),
             ui_state: None,
@@ -297,6 +300,8 @@ impl Graphics {
         self.depth = Some(self.create_depth_view());
         self.refresh_filter();
         self.scene = Some(copy::SceneCopy::new(&self.device, &self.config));
+        self.backdrop = None;
+        self.ui.set_backdrop(&self.device, None);
         self.scene_cache = SceneCache::default();
         self.scene_state = None;
         self.force = true;
@@ -381,7 +386,18 @@ impl Graphics {
     ) -> gpu::CommandBuffer {
         let depth = self.depth.as_ref().expect("drawable depth");
         let cache = self.scene.as_ref().expect("drawable scene cache");
-        let route = self.scene_cache.advance(plan.scene);
+        use arco_presentation::ui::SurfaceKind::{Acrylic, Scrim};
+        let acrylic = ui.acrylic_enabled()
+            && ui.paint.iter().any(|paint| {
+                matches!(
+                    paint,
+                    Paint::Material {
+                        kind: Acrylic | Scrim,
+                        ..
+                    } | Paint::Sector { acrylic: true, .. }
+                )
+            });
+        let route = self.scene_cache.advance(plan.scene, acrylic);
         let scene_output = if route == SceneRoute::DrawDirect {
             target
         } else {
@@ -400,6 +416,21 @@ impl Graphics {
                 filter.encode_into(&mut encoder, scene_output);
             }
         }
+        if acrylic && self.backdrop.is_none() {
+            let backdrop = backdrop::BackdropBlur::new(
+                &self.device,
+                [self.config.width, self.config.height],
+                &cache.view,
+            );
+            self.ui.set_backdrop(&self.device, Some(&backdrop.view));
+            self.backdrop = Some(backdrop);
+        }
+        if let Some(backdrop) = &mut self.backdrop {
+            backdrop.valid &= route == SceneRoute::ReuseCache;
+            if acrylic && !backdrop.valid {
+                backdrop.update(&mut encoder);
+            }
+        }
         if route != SceneRoute::DrawDirect {
             cache.encode_into(&mut encoder, target);
         }
@@ -410,7 +441,8 @@ impl Graphics {
             target,
             layout,
             ui,
-            Some(plan.ui),
+            Some(plan.ui.rotate_left(17) ^ plan.overlay),
+            acrylic,
         );
         encoder.finish()
     }
@@ -650,6 +682,35 @@ fn ui_fingerprint(layout: &Layout, ui: &Frame, paint: &[Paint], generation: u64)
 fn paint_fingerprint(mut hash: Fingerprint, paint: &[Paint]) -> u64 {
     for paint in paint {
         match paint {
+            Paint::Clip(rect) => {
+                hash.word(13);
+                hash.word(u64::from(rect.is_some()));
+                if let Some(rect) = rect {
+                    hash.rect(*rect);
+                }
+            }
+            Paint::Transform(transform) => {
+                hash.word(17);
+                hash.word(u64::from(transform.is_some()));
+                if let Some(transform) = transform {
+                    for value in transform.offset.into_iter().chain(transform.pivot) {
+                        hash.float(value);
+                    }
+                    hash.float(transform.scale);
+                }
+            }
+            Paint::Material {
+                rect,
+                kind,
+                corners,
+                color,
+            } => {
+                hash.word(14);
+                hash.rect(*rect);
+                hash.word(*kind as u64);
+                hash.word(*corners as u64);
+                hash.color(*color);
+            }
             Paint::SkinFill { rect, color } => {
                 hash.word(0);
                 hash.rect(*rect);
@@ -669,12 +730,14 @@ fn paint_fingerprint(mut hash: Fingerprint, paint: &[Paint]) -> u64 {
             }
             Paint::Shadow {
                 rect,
+                corners,
                 radius,
                 blur,
                 color,
             } => {
                 hash.word(2);
                 hash.rect(*rect);
+                hash.word(*corners as u64);
                 hash.float(*radius);
                 hash.float(*blur);
                 hash.color(*color);
@@ -695,8 +758,10 @@ fn paint_fingerprint(mut hash: Fingerprint, paint: &[Paint]) -> u64 {
                 sector,
                 width,
                 color,
+                acrylic,
             } => {
                 hash.word(9);
+                hash.word(u64::from(*acrylic));
                 for value in [
                     sector.center[0],
                     sector.center[1],
@@ -869,13 +934,17 @@ mod tests {
         use SceneRoute::{DrawAndCache, DrawDirect, ReuseCache};
 
         let mut cache = SceneCache::default();
-        assert_eq!(cache.advance(true), DrawAndCache);
-        assert_eq!(cache.advance(false), ReuseCache);
-        assert_eq!(cache.advance(true), DrawAndCache);
-        assert_eq!(cache.advance(true), DrawDirect);
-        assert_eq!(cache.advance(true), DrawDirect);
-        assert_eq!(cache.advance(false), DrawAndCache);
-        assert_eq!(cache.advance(false), ReuseCache);
-        assert_eq!(cache.advance(true), DrawAndCache);
+        assert_eq!(cache.advance(true, false), DrawAndCache);
+        assert_eq!(cache.advance(false, false), ReuseCache);
+        assert_eq!(cache.advance(true, false), DrawAndCache);
+        assert_eq!(cache.advance(true, false), DrawDirect);
+        assert_eq!(cache.advance(true, false), DrawDirect);
+        assert_eq!(cache.advance(false, false), DrawAndCache);
+        assert_eq!(cache.advance(false, false), ReuseCache);
+        assert_eq!(cache.advance(true, false), DrawAndCache);
+
+        assert_eq!(cache.advance(true, true), DrawAndCache);
+        assert_eq!(cache.advance(true, true), DrawAndCache);
+        assert_eq!(cache.advance(false, true), ReuseCache);
     }
 }

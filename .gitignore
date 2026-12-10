@@ -4,6 +4,7 @@
 !/Cargo.toml
 !/Cargo.lock
 !/LICENSE
+!/README.md
 !/packaging/
 !/packaging/windows.ps1
 !/packaging/linux.sh
@@ -48,11 +49,13 @@
 !/assets/skins/Arco/**/LICENSE*
 !/assets/skins/Arco/Fonts/OFL-*.txt
 
-# Private test modules may live beside runtime code.
+# Private test and probe modules are excluded from the minimal public tree.
 tests/
 tests.rs
 *_test.rs
-!/apps/desktop/src/platform/ui/play_toggle_test.rs
+*_probe.rs
+probe.rs
+*_checks.rs
 
 !/apps/desktop/icons/commands.png
 !/apps/desktop/icons/draw.py

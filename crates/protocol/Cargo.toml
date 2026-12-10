@@ -13,7 +13,7 @@ arco-editor = { path = "../editor", features = ["serde"] }
 arco-playback = { path = "../playback" }
 arco-presentation = { path = "../presentation" }
 arco-script = { path = "../script" }
-base64 = "0.22"
-png = "0.18.1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+base64.workspace = true
+png.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

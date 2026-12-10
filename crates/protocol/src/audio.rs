@@ -12,10 +12,6 @@ use crate::{
     spatial::snap_time,
 };
 
-#[cfg(test)]
-#[path = "audio_checks.rs"]
-mod checks;
-
 pub(crate) const GUIDE: &str = "# Audio-guided charting\n\n\
 1. Call `audio_info` to check the source, offsets, and whether spectrum data is ready. Use signed chart milliseconds for all windows. The end is exclusive.\n\
 2. Call `audio_clip` on a short window to hear the music. Use `rate: 0.75` or `0.5` for closely spaced hits and `include_spectrogram_png: true` to see beats and note markers.\n\

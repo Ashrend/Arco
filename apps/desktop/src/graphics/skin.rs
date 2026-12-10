@@ -1,114 +1,156 @@
 use std::{
     io::{self, Cursor},
     path::Path,
+    sync::OnceLock,
 };
 
-use crate::project::{SkinAssets, load_image};
+use crate::project::{SkinAssets, assets, load_image};
 use arco_presentation::playfield::{
     SkinSide::{Conflict, Light},
     Texture,
 };
 use wgpu as gpu;
 
-macro_rules! png {
+macro_rules! playfield_asset {
     ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/skins/Arco/Playfield/",
-            $file
-        ))
+        concat!("skins/Arco/Playfield/", $file)
     };
 }
 
-const SPRITES: &[(Texture, &[u8])] = &[
-    (Texture::Background(Light), png!("Background/BaseLight.png")),
+const SPRITES: &[(Texture, &str)] = &[
+    (
+        Texture::Background(Light),
+        playfield_asset!("Background/BaseLight.png"),
+    ),
     (
         Texture::Background(Conflict),
-        png!("Background/BaseConflict.png"),
+        playfield_asset!("Background/BaseConflict.png"),
     ),
-    (Texture::BackgroundDarken, png!("BackgroundDarken.png")),
+    (
+        Texture::BackgroundDarken,
+        playfield_asset!("BackgroundDarken.png"),
+    ),
     (
         Texture::Track(Light),
-        png!("Track/TrackBase/TrackWhite.png"),
+        playfield_asset!("Track/TrackBase/TrackWhite.png"),
     ),
     (
         Texture::Track(Conflict),
-        png!("Track/TrackBase/TrackDark.png"),
+        playfield_asset!("Track/TrackBase/TrackDark.png"),
     ),
     (
         Texture::ExtraLane(Light),
-        png!("Track/TrackExtra/ExtraLaneLight.png"),
+        playfield_asset!("Track/TrackExtra/ExtraLaneLight.png"),
     ),
     (
         Texture::ExtraLane(Conflict),
-        png!("Track/TrackExtra/ExtraLaneConflict.png"),
+        playfield_asset!("Track/TrackExtra/ExtraLaneConflict.png"),
     ),
     (
         Texture::CriticalLine,
-        png!("Track/CriticalLine/TrackCriticalLine.png"),
+        playfield_asset!("Track/CriticalLine/TrackCriticalLine.png"),
     ),
     (
         Texture::ExtraCriticalLine,
-        png!("Track/CriticalLine/TrackCriticalLineExtraLight.png"),
+        playfield_asset!("Track/CriticalLine/TrackCriticalLineExtraLight.png"),
     ),
-    (Texture::Divider, png!("Track/TrackLaneDivider.png")),
-    (Texture::LaneHit, png!("Track/LaneHit.png")),
-    (Texture::SkyInputLine, png!("SkyInput/SkyInputLine.png")),
-    (Texture::SkyInputLabel, png!("SkyInput/SkyInputLabel.png")),
+    (
+        Texture::Divider,
+        playfield_asset!("Track/TrackLaneDivider.png"),
+    ),
+    (Texture::LaneHit, playfield_asset!("Track/LaneHit.png")),
+    (
+        Texture::SkyInputLine,
+        playfield_asset!("SkyInput/SkyInputLine.png"),
+    ),
+    (
+        Texture::SkyInputLabel,
+        playfield_asset!("SkyInput/SkyInputLabel.png"),
+    ),
     (
         Texture::ParticleNote,
-        png!("Particle/ParticleNote/NoteParticles.png"),
+        playfield_asset!("Particle/ParticleNote/NoteParticles.png"),
     ),
-    (Texture::ParticleSfxTap, png!("Particle/ParticleSfxTap.png")),
-    (Texture::ParticleArc, png!("Particle/ParticleArc.png")),
-    (Texture::ArcBody(false), png!("Note/ArcBody/ArcBody.png")),
+    (
+        Texture::ParticleSfxTap,
+        playfield_asset!("Particle/ParticleSfxTap.png"),
+    ),
+    (
+        Texture::ParticleArc,
+        playfield_asset!("Particle/ParticleArc.png"),
+    ),
+    (
+        Texture::ArcBody(false),
+        playfield_asset!("Note/ArcBody/ArcBody.png"),
+    ),
     (
         Texture::ArcBody(true),
-        png!("Note/ArcBody/ArcBodyHighlight.png"),
+        playfield_asset!("Note/ArcBody/ArcBodyHighlight.png"),
     ),
-    (Texture::ArcTap(Light), png!("Note/ArcTap/ArcTapLight.png")),
+    (
+        Texture::ArcTap(Light),
+        playfield_asset!("Note/ArcTap/ArcTapLight.png"),
+    ),
     (
         Texture::ArcTap(Conflict),
-        png!("Note/ArcTap/ArcTapDark.png"),
+        playfield_asset!("Note/ArcTap/ArcTapDark.png"),
     ),
-    (Texture::ArcTapShadow, png!("Note/ArcTapShadow.png")),
-    (Texture::ArcCap, png!("Note/ArcCap.png")),
-    (Texture::HeightIndicator, png!("Note/HeightIndicator.png")),
+    (
+        Texture::ArcTapShadow,
+        playfield_asset!("Note/ArcTapShadow.png"),
+    ),
+    (Texture::ArcCap, playfield_asset!("Note/ArcCap.png")),
+    (
+        Texture::HeightIndicator,
+        playfield_asset!("Note/HeightIndicator.png"),
+    ),
     (
         Texture::SfxArcTap(Light, false),
-        png!("Note/SfxArcTap/SfxArcTapNoteLight.png"),
+        playfield_asset!("Note/SfxArcTap/SfxArcTapNoteLight.png"),
     ),
     (
         Texture::SfxArcTap(Light, true),
-        png!("Note/SfxArcTap/SfxArcTapCoreLight.png"),
+        playfield_asset!("Note/SfxArcTap/SfxArcTapCoreLight.png"),
     ),
     (
         Texture::SfxArcTap(Conflict, false),
-        png!("Note/SfxArcTap/SfxArcTapNoteDark.png"),
+        playfield_asset!("Note/SfxArcTap/SfxArcTapNoteDark.png"),
     ),
     (
         Texture::SfxArcTap(Conflict, true),
-        png!("Note/SfxArcTap/SfxArcTapCoreDark.png"),
+        playfield_asset!("Note/SfxArcTap/SfxArcTapCoreDark.png"),
     ),
-    (Texture::Tap(Light), png!("Note/TapNote/TapNoteLight.png")),
-    (Texture::Tap(Conflict), png!("Note/TapNote/TapNoteDark.png")),
+    (
+        Texture::Tap(Light),
+        playfield_asset!("Note/TapNote/TapNoteLight.png"),
+    ),
+    (
+        Texture::Tap(Conflict),
+        playfield_asset!("Note/TapNote/TapNoteDark.png"),
+    ),
     (
         Texture::Hold(Light, false),
-        png!("Note/HoldNote/HoldNoteLight.png"),
+        playfield_asset!("Note/HoldNote/HoldNoteLight.png"),
     ),
     (
         Texture::Hold(Conflict, false),
-        png!("Note/HoldNote/HoldNoteDark.png"),
+        playfield_asset!("Note/HoldNote/HoldNoteDark.png"),
     ),
     (
         Texture::Hold(Light, true),
-        png!("Note/HoldNote/HoldNoteLightHighlight.png"),
+        playfield_asset!("Note/HoldNote/HoldNoteLightHighlight.png"),
     ),
     (
         Texture::Hold(Conflict, true),
-        png!("Note/HoldNote/HoldNoteDarkHighlight.png"),
+        playfield_asset!("Note/HoldNote/HoldNoteDarkHighlight.png"),
     ),
+    (Texture::Cover, assets::DEFAULT_COVER),
 ];
+
+#[cfg(test)]
+pub(super) fn default_sprite_paths() -> impl Iterator<Item = &'static str> {
+    SPRITES.iter().map(|&(_, relative)| relative)
+}
 
 // Keep this count in sync with skin_textures in playfield.wgsl.
 pub(super) const TEXTURE_COUNT: u32 = 45;
@@ -220,12 +262,7 @@ impl Skin {
         let bar = gameplay_image(Texture::Bar).unwrap_or(white);
         upload(Texture::Bar, &bar);
         let mut background_aspect = None;
-        let default_cover = include_bytes!("../../../../assets/skins/Arco/UI/UnknownCover.png");
-        for (texture, bytes) in SPRITES
-            .iter()
-            .copied()
-            .chain([(Texture::Cover, default_cover.as_slice())])
-        {
+        for &(texture, relative) in SPRITES {
             // SkinAssets resolves selected backgrounds, including explicit external files.
             let prefer_native = assets.is_some_and(SkinAssets::prefers_native)
                 && !matches!(texture, Texture::Background(_) | Texture::Cover);
@@ -240,14 +277,15 @@ impl Skin {
             {
                 background_aspect = Some(image.width as f32 / image.height as f32);
             }
-            let mut image = chosen_external
-                .map_or_else(|| SkinImage::decode(bytes), Ok)
-                .map_err(|error| {
+            let mut image = match chosen_external {
+                Some(image) => image,
+                None => SkinImage::decode(&assets::read_bytes(relative)?).map_err(|error| {
                     io::Error::new(
                         error.kind(),
-                        format!("Skin texture {texture:?} failed to decode. {error}"),
+                        format!("无法解码皮肤贴图 {relative}。{error}"),
                     )
-                })?;
+                })?,
+            };
             // Hold, ArcTap (including SFX), and track opacity come from the
             // material color; ignore alpha from the source texture.
             if matches!(
@@ -270,7 +308,7 @@ impl Skin {
                 || override_image(texture),
                 || gameplay_image(texture),
             );
-            let image = image.unwrap_or_else(|| procedural_hit_label(label, kind));
+            let image = image.map_or_else(|| procedural_hit_label(label, kind), Ok)?;
             upload(texture, &image);
         }
         for (texture, fallback) in [
@@ -360,19 +398,25 @@ enum HitTextKind {
 }
 
 /// Procedural open-source default judgment sprite (114x108 to match official aspect ratio).
-fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
+fn procedural_hit_label(text: &str, kind: HitTextKind) -> io::Result<SkinImage> {
+    static FONT: OnceLock<io::Result<fontdue::Font>> = OnceLock::new();
+    let font = FONT
+        .get_or_init(|| {
+            fontdue::Font::from_bytes(
+                assets::read_bytes(assets::DEFAULT_EXO)?,
+                fontdue::FontSettings::default(),
+            )
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {error}", assets::DEFAULT_EXO),
+                )
+            })
+        })
+        .as_ref()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
     let (width, height) = (114u32, 108u32);
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    let font_bytes = include_bytes!("../../../../assets/skins/Arco/Fonts/Exo-Regular.ttf");
-    let Ok(font) =
-        fontdue::Font::from_bytes(font_bytes.as_slice(), fontdue::FontSettings::default())
-    else {
-        return SkinImage {
-            width,
-            height,
-            rgba,
-        };
-    };
     let px_size = 28.0_f32;
     let glyphs: Vec<_> = text.chars().map(|ch| font.rasterize(ch, px_size)).collect();
     let spacing = 1.5_f32;
@@ -499,11 +543,11 @@ fn procedural_hit_label(text: &str, kind: HitTextKind) -> SkinImage {
             }
         }
     }
-    SkinImage {
+    Ok(SkinImage {
         width,
         height,
         rgba,
-    }
+    })
 }
 
 /// Upward arrow; the note quad rotates it to match the Flick velocity.

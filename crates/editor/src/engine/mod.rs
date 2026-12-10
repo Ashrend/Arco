@@ -227,19 +227,63 @@ struct HistoryRecord {
 
 /// Staged transaction preview used by scripts and AI agent proposals.
 pub struct StagingOverlay {
-    pub version: u64,
-    pub source: StagingSource,
-    pub base_revision: u64,
-    pub transaction: Transaction,
-    pub preview_chart: Chart,
-    pub preview_notes: Vec<DraftNote>,
-    pub hidden_ids: HashSet<EventId>,
-    pub change_set: ChangeSet,
-    pub faults_after: Vec<ChartFault>,
-    pub new_faults: Vec<ChartFault>,
+    version: u64,
+    source: StagingSource,
+    base_revision: u64,
+    transaction: Transaction,
+    preview_chart: Chart,
+    preview_notes: Vec<DraftNote>,
+    hidden_ids: HashSet<EventId>,
+    change_set: ChangeSet,
+    faults_after: Vec<ChartFault>,
+    new_faults: Vec<ChartFault>,
 }
 
 impl StagingOverlay {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn source(&self) -> &StagingSource {
+        &self.source
+    }
+
+    pub fn base_revision(&self) -> u64 {
+        self.base_revision
+    }
+
+    pub fn label(&self) -> &str {
+        &self.transaction.label
+    }
+
+    pub fn operation_count(&self) -> usize {
+        self.transaction.ops.len()
+    }
+
+    pub fn preview_chart(&self) -> &Chart {
+        &self.preview_chart
+    }
+
+    pub fn preview_notes(&self) -> &[DraftNote] {
+        &self.preview_notes
+    }
+
+    pub fn hidden_ids(&self) -> &HashSet<EventId> {
+        &self.hidden_ids
+    }
+
+    pub fn change_set(&self) -> &ChangeSet {
+        &self.change_set
+    }
+
+    pub fn faults_after(&self) -> &[ChartFault] {
+        &self.faults_after
+    }
+
+    pub fn new_faults(&self) -> &[ChartFault] {
+        &self.new_faults
+    }
+
     pub fn as_draft_preview(&self) -> DraftPreview<'_> {
         DraftPreview {
             notes: &self.preview_notes,
@@ -338,16 +382,9 @@ impl DocumentEngine {
         self.staging.is_some()
     }
 
-    /// Materializes the pending proposal for read-only consumers using the same commit rules.
-    pub fn staged_chart(&self) -> Result<Option<Chart>, EngineError> {
-        let Some(overlay) = self.staging() else {
-            return Ok(None);
-        };
-        let mut sandbox = Self::new(self.chart.clone());
-        sandbox.revision = self.revision;
-        sandbox.next_revision = self.next_revision;
-        sandbox.commit(overlay.transaction.clone())?;
-        Ok(Some(sandbox.chart))
+    /// Borrows the chart produced by validating the proposal against the current revision.
+    pub fn staged_chart(&self) -> Option<&Chart> {
+        self.staging().map(StagingOverlay::preview_chart)
     }
 
     pub fn drain_changes(&mut self) -> Vec<ChangeSet> {
@@ -525,7 +562,7 @@ impl DocumentEngine {
             source,
             base_revision: self.revision,
             transaction: tx,
-            preview_chart: sandbox.chart().clone(),
+            preview_chart: sandbox.chart,
             preview_notes,
             hidden_ids,
             change_set,

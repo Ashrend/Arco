@@ -10,6 +10,25 @@ try {
         throw 'Run the Windows packager with a Windows MSVC Rust toolchain.'
     }
     $arch = @{ x86_64 = 'x64'; aarch64 = 'arm64'; i686 = 'x86' }[$Matches[1]]
+    $dist = Join-Path $root 'dist'
+    $app = Join-Path $dist 'Arco'
+    $data = Join-Path $app 'Arco_Data'
+    $defaultFolders = @('Background', 'Skin', 'Tool')
+    foreach ($directory in $dist, $app, $data) {
+        $item = Get-Item -LiteralPath $directory -Force -ErrorAction SilentlyContinue
+        if ($item -and (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw "Expected a regular directory at $directory."
+        }
+    }
+    if (Test-Path -LiteralPath $data) {
+        $resolved = (Resolve-Path -LiteralPath $data).ProviderPath
+        if ($resolved -ne [IO.Path]::GetFullPath($data) -or !$resolved.StartsWith(
+            $root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to clean Arco_Data outside the workspace at $resolved."
+        }
+        Remove-Item -LiteralPath $data -Recurse -Force
+    }
+
     # An explicit target keeps the static CRT flags off build scripts and procedural macros.
     cargo build --locked --release --package arco --target $target --config "target.$target.rustflags=['-C','target-feature=+crt-static']"
     if ($LASTEXITCODE) { throw 'Cargo release build failed.' }
@@ -24,10 +43,6 @@ try {
         if ($line -match '^(\S+) v(\S+)') { $used[$Matches[1] + ' ' + $Matches[2]] = $true }
     }
 
-    $dist = Join-Path $root 'dist'
-    $app = Join-Path $dist 'Arco'
-    $data = Join-Path $app 'Arco_Data'
-    $defaultFolders = @('Background', 'Skin', 'Tool')
     [IO.Directory]::CreateDirectory($data) | Out-Null
     foreach ($folder in $defaultFolders) {
         [IO.Directory]::CreateDirectory((Join-Path $app $folder)) | Out-Null
@@ -60,6 +75,20 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arco.exe") -Destination (Join-Path $app 'Arco.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $data 'LICENSE.txt') -Force
+    $assets = Join-Path $root 'assets'
+    foreach ($folder in 'fonts', 'hud', 'skins/Arco') {
+        $source = Join-Path $assets $folder
+        foreach ($file in Get-ChildItem -LiteralPath $source -File -Recurse -Force) {
+            $relative = [IO.Path]::GetRelativePath($assets, $file.FullName).Replace('\', '/')
+            if ($relative -eq 'skins/Arco/Playfield/Note/Flick.png') { continue }
+            $destination = Join-Path $data $relative
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $destination
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $assets -File -Filter 'user-agreement*.txt') {
+        Copy-Item -LiteralPath $file.FullName -Destination $data
+    }
 
     $notices = [Text.StringBuilder]::new()
     function Add-Notice($label, $file) {
@@ -97,8 +126,10 @@ try {
             foreach ($name in $skinFiles) {
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app "Skin/$name"), "Arco/Skin/$name")
             }
-            foreach ($name in 'Arco.exe', 'Arco_Data/LICENSE.txt', 'Arco_Data/ThirdPartyNotices.txt') {
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app $name), "Arco/$name")
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $app 'Arco.exe'), 'Arco/Arco.exe')
+            foreach ($file in Get-ChildItem -LiteralPath $data -File -Recurse -Force) {
+                $relative = [IO.Path]::GetRelativePath($app, $file.FullName).Replace('\', '/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, "Arco/$relative")
             }
         } finally { $archive.Dispose() }
         [IO.File]::Move($tempZip, $zipPath, $true)

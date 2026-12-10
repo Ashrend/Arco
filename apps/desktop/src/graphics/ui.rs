@@ -1,13 +1,15 @@
 mod atlas;
+#[cfg(test)]
+pub(super) use atlas::default_sprite_paths;
 mod fit;
 mod hud_fallback;
 mod text;
 
-use std::{io, path::Path, sync::Arc};
+use std::{io, ops::Range, path::Path, sync::Arc};
 
 use arco_presentation::ui::{
-    Align, Color, EditMark, Font, Frame, Layout, Paint, RADIUS_CARD, RADIUS_CONTROL, Rect, Sector,
-    Sprite, TextEffect,
+    Align, Color, Corners, EditMark, Font, Frame, LayerTransform, Layout, Paint, RADIUS_CARD,
+    RADIUS_CONTROL, Rect, Sector, Sprite, SurfaceKind, TextEffect,
 };
 use atlas::{Atlas, Tile, WHITE};
 use wgpu as gpu;
@@ -22,17 +24,22 @@ struct Vertex {
     uv: [f32; 2],
     color: [f32; 4],
     shape: [f32; 4],
+    border: [f32; 4],
 }
 
 pub struct UiPass {
     atlas: Atlas,
     binding: gpu::BindGroup,
+    backdrop: Option<gpu::BindGroup>,
+    atlas_view: gpu::TextureView,
+    sampler: gpu::Sampler,
     pipeline: gpu::RenderPipeline,
     buffers: [gpu::Buffer; RING_SLOTS],
     cached_fingerprint: Option<u64>,
     cached_slot: usize,
-    cached_vertex_count: u32,
+    batches: Vec<(Option<[u32; 4]>, Range<u32>)>,
     vertices: Vec<Vertex>,
+    layer_transform: Option<LayerTransform>,
 }
 
 impl UiPass {
@@ -51,7 +58,7 @@ impl UiPass {
                 buffers: &[gpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: gpu::VertexStepMode::Vertex,
-                    attributes: &gpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
+                    attributes: &gpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
                 }],
             },
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
@@ -69,30 +76,49 @@ impl UiPass {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let binding = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("Editor UI atlas"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&view),
+        let placeholder = device
+            .create_texture(&gpu::TextureDescriptor {
+                label: Some("Transparent backdrop"),
+                size: gpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
                 },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let binding = ui_binding(device, &pipeline, &view, &sampler, &placeholder);
         Ok(Self {
             atlas,
             binding,
+            backdrop: None,
+            atlas_view: view,
+            sampler,
             pipeline,
             buffers: std::array::from_fn(|_| vertex_buffer(device, 65536)),
             cached_fingerprint: None,
             cached_slot: RING_SLOTS - 1,
-            cached_vertex_count: 0,
+            batches: Vec::new(),
             vertices: Vec::new(),
+            layer_transform: None,
         })
+    }
+
+    pub(super) fn set_backdrop(&mut self, device: &gpu::Device, view: Option<&gpu::TextureView>) {
+        self.backdrop = view.map(|view| {
+            ui_binding(
+                device,
+                &self.pipeline,
+                &self.atlas_view,
+                &self.sampler,
+                view,
+            )
+        });
     }
 
     pub fn set_cover(&mut self, queue: &gpu::Queue, cover: Option<&Path>) {
@@ -123,31 +149,6 @@ impl UiPass {
         changed
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn thumbnail_ready(
-        &self,
-        slot: u8,
-        source: &arco_presentation::ui::Thumbnail,
-    ) -> bool {
-        self.atlas.thumbnail(slot, source).is_some()
-    }
-
-    #[cfg(test)]
-    pub fn render(
-        &mut self,
-        device: &gpu::Device,
-        queue: &gpu::Queue,
-        target: &gpu::TextureView,
-        layout: &Layout,
-        frame: &Frame,
-    ) -> gpu::CommandBuffer {
-        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
-            label: Some("Editor UI encoder"),
-        });
-        self.encode_into(&mut encoder, device, queue, target, layout, frame, None);
-        encoder.finish()
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "shares encoder and GPU resources with frame composition"
@@ -161,6 +162,7 @@ impl UiPass {
         layout: &Layout,
         frame: &Frame,
         fingerprint: Option<u64>,
+        acrylic: bool,
     ) {
         if fingerprint.is_none() || fingerprint != self.cached_fingerprint {
             self.upload_vertices(device, queue, layout, frame, fingerprint);
@@ -180,9 +182,21 @@ impl UiPass {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.binding, &[]);
+            let binding = if acrylic {
+                self.backdrop.as_ref().unwrap_or(&self.binding)
+            } else {
+                &self.binding
+            };
+            pass.set_bind_group(0, binding, &[]);
             pass.set_vertex_buffer(0, self.buffers[self.cached_slot].slice(..));
-            pass.draw(0..self.cached_vertex_count, 0..1);
+            let full = scissor(layout, layout.bounds);
+            for (clip, range) in &self.batches {
+                let [x, y, width, height] = clip.unwrap_or(full);
+                if width > 0 && height > 0 {
+                    pass.set_scissor_rect(x, y, width, height);
+                    pass.draw(range.clone(), 0..1);
+                }
+            }
         }
     }
 
@@ -209,7 +223,6 @@ impl UiPass {
         if !bytes.is_empty() {
             queue.write_buffer(buffer, 0, bytes);
         }
-        self.cached_vertex_count = self.vertices.len() as u32;
         // A full shelf can still be retried on a later composition, as before.
         self.cached_fingerprint = fingerprint.filter(|_| !self.atlas.glyph_shelf_full());
     }
@@ -222,6 +235,11 @@ impl UiPass {
         retry_on_full: bool,
     ) {
         self.vertices.clear();
+        self.batches.clear();
+        let mut batch_start = 0;
+        let mut active = None;
+        let mut clips: Vec<Rect> = Vec::new();
+        self.layer_transform = None;
         for (index, paint) in frame.paint.iter().enumerate() {
             match paint {
                 Paint::Surface {
@@ -230,13 +248,61 @@ impl UiPass {
                     fill,
                     stroke,
                 } => {
-                    let rect = pixel_rect(*rect, layout.scale);
-                    let border = layout.hairline();
-                    self.sprite(layout, rect, *sprite, *stroke);
-                    self.sprite(layout, rect.inset(border), *sprite, *fill);
+                    let radius = match sprite {
+                        Sprite::Control => RADIUS_CONTROL,
+                        Sprite::Thumb => rect.height * 0.5,
+                        _ => RADIUS_CARD,
+                    };
+                    let accent = (stroke[0] > stroke[1].saturating_add(18)
+                        && stroke[2] > stroke[1].saturating_add(32))
+                        && (fill[0] > fill[1].saturating_add(18)
+                            && fill[2] > fill[1].saturating_add(32));
+                    self.surface(
+                        layout,
+                        *rect,
+                        radius,
+                        *fill,
+                        *stroke,
+                        if accent { 6. } else { 2. },
+                        Corners::All,
+                    );
+                }
+                Paint::Clip(clip) => {
+                    let end = self.vertices.len() as u32;
+                    if end > batch_start {
+                        self.batches.push((active, batch_start..end));
+                    }
+                    batch_start = end;
+                    if let Some(rect) = clip {
+                        let rect = self
+                            .layer_transform
+                            .map_or(*rect, |transform| transform.rect(*rect));
+                        clips.push(clips.last().map_or(rect, |outer| outer.intersect(rect)));
+                    } else {
+                        clips.pop();
+                    }
+                    active = clips.last().map(|rect| scissor(layout, *rect));
+                }
+                Paint::Transform(transform) => self.layer_transform = *transform,
+                Paint::Material {
+                    rect,
+                    kind,
+                    color,
+                    corners,
+                } => {
+                    let (radius, code) = match kind {
+                        SurfaceKind::Acrylic if frame.acrylic_enabled() => (RADIUS_CARD, 3.),
+                        SurfaceKind::MicaBar => (0., 4.),
+                        SurfaceKind::Scrim if frame.acrylic_enabled() => (0., 5.),
+                        SurfaceKind::Acrylic => (RADIUS_CARD, 2.),
+                        SurfaceKind::Scrim => (0., 7.),
+                        SurfaceKind::Matte => (RADIUS_CARD, 7.),
+                    };
+                    self.surface(layout, *rect, radius, *color, [0; 4], code, *corners);
                 }
                 Paint::Shadow {
                     rect,
+                    corners,
                     radius,
                     blur,
                     color,
@@ -253,6 +319,7 @@ impl UiPass {
                         radius: radius * layout.scale,
                         color: *color,
                         thickness: -blur * layout.scale,
+                        corners: *corners,
                     };
                     let hole = covered_hole(frame.paint.get(index + 1), shape.center, layout.scale);
                     self.rounded_around(layout, shape, hole);
@@ -277,6 +344,7 @@ impl UiPass {
                             radius: radius * layout.scale,
                             color: *color,
                             thickness: (width * layout.scale).round().max(1.),
+                            corners: Corners::All,
                         },
                     );
                 }
@@ -284,8 +352,15 @@ impl UiPass {
                     sector,
                     width,
                     color,
+                    acrylic,
                 } => {
-                    self.sector(layout, *sector, *width, *color);
+                    self.sector(
+                        layout,
+                        *sector,
+                        *width,
+                        *color,
+                        *acrylic && frame.acrylic_enabled(),
+                    );
                 }
                 Paint::SkinFill { rect, color } => {
                     self.quad(layout, *rect, WHITE, *color, layout.bounds)
@@ -324,7 +399,7 @@ impl UiPass {
                     rect,
                     slot,
                     source,
-                    selected,
+                    selected: _,
                     opacity,
                 } => {
                     if let Some(tile) = self.atlas.thumbnail(*slot, source) {
@@ -332,11 +407,7 @@ impl UiPass {
                             layout,
                             *rect,
                             tile,
-                            if *selected {
-                                [181, 181, 181, *opacity]
-                            } else {
-                                [255, 255, 255, *opacity]
-                            },
+                            [255, 255, 255, *opacity],
                             layout.bounds,
                         );
                     }
@@ -406,6 +477,66 @@ impl UiPass {
                 break;
             }
         }
+        let end = self.vertices.len() as u32;
+        if end > batch_start {
+            self.batches.push((active, batch_start..end));
+        }
+    }
+
+    fn layer_clip_point(&self, layout: &Layout, point: [f32; 2]) -> [f32; 2] {
+        clip_point(
+            layout,
+            self.layer_transform
+                .map_or(point, |layer| layer.point(point)),
+        )
+    }
+
+    fn label_clip(&self, layout: &Layout, rect: Rect) -> Rect {
+        if self.layer_transform.is_some() {
+            rect
+        } else {
+            rect.intersect(layout.bounds)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn surface(
+        &mut self,
+        layout: &Layout,
+        rect: Rect,
+        radius: f32,
+        fill: Color,
+        stroke: Color,
+        kind: f32,
+        corners: Corners,
+    ) {
+        let rect = pixel_rect(rect, layout.scale);
+        let [x, y] = [
+            rect.width * layout.scale * 0.5,
+            rect.height * layout.scale * 0.5,
+        ];
+        if x <= 0. || y <= 0. {
+            return;
+        }
+        let center = rect.center();
+        let vertex = |dx, dy| Vertex {
+            position: self.layer_clip_point(
+                layout,
+                [center[0] + dx / layout.scale, center[1] + dy / layout.scale],
+            ),
+            uv: [dx, dy],
+            color: normalized_color(fill),
+            shape: [
+                x,
+                y,
+                (radius * layout.scale).min(x).min(y),
+                1000. + kind + 16. * f32::from(corners as u8),
+            ],
+            border: normalized_color(stroke),
+        };
+        let [x, y] = [x + 1., y + 1.];
+        let [a, b, c, d] = [vertex(-x, -y), vertex(x, -y), vertex(x, y), vertex(-x, y)];
+        self.vertices.extend([a, b, c, a, c, d]);
     }
 
     fn sprite(&mut self, layout: &Layout, rect: Rect, sprite: Sprite, color: Color) {
@@ -429,6 +560,7 @@ impl UiPass {
                     radius,
                     color,
                     thickness: 0.,
+                    corners: Corners::All,
                 },
             );
             return;
@@ -450,7 +582,6 @@ impl UiPass {
             Sprite::Left => ([0, 0, 20, 0], 1.),
             Sprite::Right => ([20, 0, 0, 0], 1.),
             Sprite::Tool => ([8; 4], 1.),
-            Sprite::MicaLight | Sprite::MicaDark => ([17; 4], 1.),
             Sprite::Dialog => ([36, 0, 40, 60], 448. / 801.),
             Sprite::DialogTop => ([36, 0, 40, 0], 448. / 801.),
             _ => {
@@ -481,7 +612,7 @@ impl UiPass {
     }
 
     fn hud_label(&mut self, queue: &gpu::Queue, layout: &Layout, label: HudLabel<'_>) {
-        let clip = label.rect.intersect(layout.bounds);
+        let clip = self.label_clip(layout, label.rect);
         if clip.width <= 0. || clip.height <= 0. || label.value.is_empty() {
             return;
         }
@@ -672,7 +803,7 @@ impl UiPass {
     }
 
     fn label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
-        let clip = label.rect.intersect(layout.bounds);
+        let clip = self.label_clip(layout, label.rect);
         if clip.width <= 0. || clip.height <= 0. {
             return;
         }
@@ -720,6 +851,9 @@ impl UiPass {
                 let cursor = advance(edit.cursor);
                 let right = (clip.right() * layout.scale).floor() - 1.;
                 x = x.min(right - cursor);
+                if matches!(label.align, Align::Right) {
+                    x = x.max((clip.x * layout.scale).ceil().min(right) - cursor);
+                }
                 let [begin, end] = edit.selection.map(advance);
                 let mark_y = if edit.preedit {
                     baseline + line.span.vertical.unwrap_or_default()[1] + 1.
@@ -731,15 +865,16 @@ impl UiPass {
                     [x + begin, mark_y],
                     [end - begin, if edit.preedit { 1. } else { em }],
                 );
+                let mark_color = if edit.preedit {
+                    [64, 49, 85, 255]
+                } else {
+                    [192, 169, 215, 180]
+                };
                 self.quad(
                     layout,
                     marking,
                     WHITE,
-                    if edit.preedit {
-                        [64, 49, 85, 255]
-                    } else {
-                        [192, 169, 215, 180]
-                    },
+                    hud_effect_color(mark_color, label.color[3]),
                     clip,
                 );
                 caret = Some(x + cursor);
@@ -765,7 +900,7 @@ impl UiPass {
     }
 
     fn fitted_label(&mut self, queue: &gpu::Queue, layout: &Layout, label: Label<'_>) {
-        let clip = label.rect.intersect(layout.bounds);
+        let clip = self.label_clip(layout, label.rect);
         if clip.width <= 0. || clip.height <= 0. || label.value.trim().is_empty() {
             return;
         }
@@ -828,6 +963,22 @@ impl UiPass {
         size: u16,
         font: Font,
     ) -> Vec<fit::Glyph> {
+        let font = if font == Font::Tabular {
+            Font::Regular
+        } else {
+            font
+        };
+        let cell = (label.font == Font::Tabular).then(|| {
+            ('0'..='9')
+                .map(|digit| {
+                    self.atlas
+                        .glyph(queue, digit, size, font)
+                        .metrics
+                        .advance_width
+                })
+                .fold(0., f32::max)
+                .ceil()
+        });
         let mut previous = None;
         label
             .value
@@ -839,9 +990,14 @@ impl UiPass {
                     character
                 };
                 let desktop = font.is_desktop();
+                let digit_cell = cell.filter(|_| printable.is_ascii_digit());
                 let kern_before = previous
                     .replace(printable)
-                    .filter(|_| desktop)
+                    .filter(|left: &char| {
+                        desktop
+                            && digit_cell.is_none()
+                            && !(cell.is_some() && left.is_ascii_digit())
+                    })
                     .map_or(0., |left| self.atlas.kern(left, printable, size, font));
                 fit::Glyph {
                     character,
@@ -849,6 +1005,7 @@ impl UiPass {
                     raster: self.atlas.glyph(queue, printable, size, font),
                     kern_before,
                     desktop,
+                    digit_cell,
                 }
             })
             .collect()
@@ -863,8 +1020,13 @@ impl UiPass {
         (font, size): (Font, u16),
         (color, clip): (Color, Rect),
     ) {
+        let font = if font == Font::Tabular {
+            Font::Regular
+        } else {
+            font
+        };
         for (advance, glyph) in line.glyphs() {
-            let position = x + advance * scale;
+            let position = x + (advance + glyph.ink_offset()) * scale;
             let (position, baseline, raster) = if glyph.desktop && scale == 1. {
                 let (pixel, phase) = text::subpixel_x(position);
                 let raster = if phase == 0 || glyph.raster.metrics.width == 0 {
@@ -915,6 +1077,10 @@ impl UiPass {
         clip: Rect,
         desktop_text: bool,
     ) {
+        let clip = match self.layer_transform {
+            Some(transform) if clip == layout.bounds => transform.inverse().rect(clip),
+            _ => clip,
+        };
         let visible = rect.intersect(clip);
         if visible.width <= 0. || visible.height <= 0. {
             return;
@@ -928,9 +1094,10 @@ impl UiPass {
         };
         let color = normalized_color(color);
         let vertex = |x, y| Vertex {
-            position: clip_point(layout, [x, y]),
+            position: self.layer_clip_point(layout, [x, y]),
             uv: uv(x, y),
             shape: [0., 0., 0., u8::from(desktop_text) as f32],
+            border: [0.; 4],
             color,
         };
         let [left, top, right, bottom] = [visible.x, visible.y, visible.right(), visible.bottom()];
@@ -959,12 +1126,13 @@ impl UiPass {
                 radius: thickness * 0.5,
                 color,
                 thickness: 0.,
+                corners: Corners::All,
             },
         );
     }
 
     /// Interpolate in device pixels so both the inner and outer curve retain fractional coverage.
-    fn sector(&mut self, layout: &Layout, sector: Sector, width: f32, color: Color) {
+    fn sector(&mut self, layout: &Layout, sector: Sector, width: f32, color: Color, acrylic: bool) {
         if sector.outer <= 0. {
             return;
         }
@@ -981,10 +1149,11 @@ impl UiPass {
         ];
         let color = normalized_color(color);
         let vertex = |x: f32, y: f32| Vertex {
-            position: clip_point(layout, [cx + x / layout.scale, cy + y / layout.scale]),
+            position: self.layer_clip_point(layout, [cx + x / layout.scale, cy + y / layout.scale]),
             uv: [cos * x + sin * y, cos * y - sin * x],
             color,
             shape: parameters,
+            border: [f32::from(u8::from(acrylic)), 0., 0., 0.],
         };
         let [a, b, c, d] = [
             vertex(-distance, -distance),
@@ -1043,7 +1212,7 @@ impl UiPass {
         }
         let color = normalized_color(shape.color);
         let vertex = |x: f32, y: f32| Vertex {
-            position: clip_point(
+            position: self.layer_clip_point(
                 layout,
                 [
                     shape.center[0] + (shape.axis[0] * x - shape.axis[1] * y) / layout.scale,
@@ -1053,6 +1222,7 @@ impl UiPass {
             uv: [x, y],
             color,
             shape: [shape.half[0], shape.half[1], shape.radius, shape.thickness],
+            border: [f32::from(shape.corners as u8), 0., 0., 0.],
         };
         let [a, b, c, d] = [
             vertex(from[0], from[1]),
@@ -1062,6 +1232,52 @@ impl UiPass {
         ];
         self.vertices.extend([a, b, c, a, c, d]);
     }
+}
+
+fn ui_binding(
+    device: &gpu::Device,
+    pipeline: &gpu::RenderPipeline,
+    atlas: &gpu::TextureView,
+    sampler: &gpu::Sampler,
+    backdrop: &gpu::TextureView,
+) -> gpu::BindGroup {
+    use gpu::BindingResource::{Sampler, TextureView};
+    device.create_bind_group(&gpu::BindGroupDescriptor {
+        label: Some("Editor UI textures"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            gpu::BindGroupEntry {
+                binding: 0,
+                resource: TextureView(atlas),
+            },
+            gpu::BindGroupEntry {
+                binding: 1,
+                resource: Sampler(sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 2,
+                resource: TextureView(backdrop),
+            },
+            gpu::BindGroupEntry {
+                binding: 3,
+                resource: Sampler(sampler),
+            },
+        ],
+    })
+}
+
+fn scissor(layout: &Layout, rect: Rect) -> [u32; 4] {
+    let rect = rect.intersect(layout.bounds);
+    let [width, height] = layout.size;
+    let x = (rect.x * layout.scale).round().clamp(0., width as f32) as u32;
+    let y = (rect.y * layout.scale).round().clamp(0., height as f32) as u32;
+    let right = (rect.right() * layout.scale)
+        .round()
+        .clamp(x as f32, width as f32) as u32;
+    let bottom = (rect.bottom() * layout.scale)
+        .round()
+        .clamp(y as f32, height as f32) as u32;
+    [x, y, right - x, bottom - y]
 }
 
 /// A rounded shape measured in device pixels. A positive thickness draws a ring inside the edge;
@@ -1074,6 +1290,7 @@ struct Shape {
     radius: f32,
     color: Color,
     thickness: f32,
+    corners: Corners,
 }
 
 #[derive(Clone, Copy)]
@@ -1234,17 +1451,23 @@ fn mul_alpha(a: u8, b: u8) -> u8 {
 /// The part of a shadow that an opaque card drawn right after it hides, in the shadow's device-pixel
 /// space. Skipping it changes no pixel: the card covers the whole hole.
 fn covered_hole(next: Option<&Paint>, center: [f32; 2], scale: f32) -> Option<[f32; 4]> {
-    let Some(Paint::Surface {
-        rect,
-        sprite: Sprite::Card,
-        fill,
-        stroke,
-    }) = next
-    else {
-        return None;
+    let (rect, opaque) = match next? {
+        Paint::Surface {
+            rect,
+            sprite: Sprite::Card,
+            fill,
+            stroke,
+        } => (rect, fill[3] == 255 && stroke[3] == 255),
+        Paint::Material {
+            rect,
+            kind: SurfaceKind::Acrylic | SurfaceKind::Matte,
+            color,
+            ..
+        } => (rect, color[3] == 255),
+        _ => return None,
     };
     let radius = RADIUS_CARD * scale;
-    if fill[3] != 255 || stroke[3] != 255 || radius < 2. {
+    if !opaque || radius < 2. {
         return None;
     }
     // Stay inside the rounded corners and clear of the antialiased edge.
@@ -1384,17 +1607,18 @@ mod tests {
                 &layout,
                 &frame,
                 Some(42),
+                false,
             );
             queue.submit([encoder.finish()]);
         };
 
         draw(&mut ui);
         let slot = ui.cached_slot;
-        assert_eq!(ui.cached_vertex_count, 6);
+        assert_eq!(ui.batches, [(None, 0..6)]);
         ui.vertices.clear();
         draw(&mut ui);
         assert_eq!(ui.cached_slot, slot, "cache hit rotated the upload buffer");
-        assert_eq!(ui.cached_vertex_count, 6);
+        assert_eq!(ui.batches, [(None, 0..6)]);
         assert!(ui.vertices.is_empty(), "cache hit rebuilt the vertices");
 
         ui.set_cover(&queue, None);

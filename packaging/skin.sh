@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Package the bundled third-party skin as a standalone, redistributable pack.
 #
-# The skin is already embedded in the executable at compile time, so this archive is
-# for overriding and customizing: extract it into the `Skin` folder next to the
-# executable, or point Settings -> Skin at the extracted folder.
+# The portable build ships the default skin in Arco_Data/skins/Arco. To override or
+# customize it, extract this archive into the folder next to the executable,
+# or point Settings -> Skin at the extracted Skin folder.
 #
 # The pack carries its own licences and attribution. Nothing here is extracted from
 # Arcaea; see assets/skins/Arco/README.md for the upstream provenance.

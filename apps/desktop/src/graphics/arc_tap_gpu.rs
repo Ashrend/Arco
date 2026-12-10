@@ -187,9 +187,4 @@ impl ArcTapGpu {
         }
         usize::from(sfx_count != 0) + usize::from(sfx_count != total)
     }
-
-    #[cfg(test)]
-    pub fn instance_bytes(&self) -> usize {
-        self.staging.len() * size_of::<Instance>()
-    }
 }

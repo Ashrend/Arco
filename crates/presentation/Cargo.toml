@@ -10,7 +10,7 @@ publish = false
 arco-chart = { path = "../chart" }
 arco-editor = { path = "../editor" }
 arco-playback = { path = "../playback" }
-rustc-hash = "2.1"
+rustc-hash.workspace = true
 
 [dev-dependencies]
 arco-aff = { path = "../aff" }

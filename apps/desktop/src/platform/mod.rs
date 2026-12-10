@@ -29,10 +29,10 @@ use arco_editor::{
 use arco_playback::Step;
 use arco_presentation::{
     playfield::{CameraMode, Playfield, Preview, SpectrumLayer, Viewport},
-    ui::{Panel, ToastKind},
+    ui::ToastKind,
 };
 use arco_protocol::{AgentPermissionMode, McpRouter, McpVersion, PreviewRenderer, ProtocolContext};
-use arco_script::{ExecutionMode, ScriptHost};
+use arco_script::{ExecutionMode, ScriptEffect, ScriptHost};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -87,7 +87,7 @@ struct App {
     path: Option<PathBuf>,
     mcp_port: Option<u16>,
     event_proxy: EventLoopProxy<McpUserEvent>,
-    viewport: Option<ViewportWindow>,
+    viewport: Option<Box<ViewportWindow>>,
     error: Option<Box<dyn Error>>,
 }
 
@@ -126,7 +126,6 @@ struct ViewportWindow {
     occluded: bool,
     last_title: String,
     last_title_at: Option<Instant>,
-    #[cfg(windows)]
     monitor_refresh: Option<(Instant, Option<u32>)>,
     preferences: Preferences,
     preferences_path: PathBuf,
@@ -182,22 +181,12 @@ impl ApplicationHandler<McpUserEvent> for App {
                 if viewport.ui_switching_document() || !viewport.messages.is_empty() {
                     return;
                 }
-                if viewport.chart.has_unsaved_file() {
-                    viewport.announce_warning(
-                        Text::SaveTheCurrentChartBeforeOpeningAnother
-                            .get(viewport.preferences.ui_locale)
-                            .into(),
+                if let Err(error) = viewport.open_dropped_path(path) {
+                    viewport.announce_error(
+                        crate::project::Issue::from_error(error.as_ref())
+                            .localized(viewport.preferences.ui_locale),
                     );
-                    return;
                 }
-                match ChartView::open(Some(path), viewport.preferences.arcade_compat_mode) {
-                    Ok(chart) => viewport.queue_ui_chart(chart),
-                    Err(error) => {
-                        viewport.show_load_error(error.as_ref());
-                        return;
-                    }
-                }
-                viewport.announce_success(Text::Opened.get(viewport.preferences.ui_locale).into());
                 viewport.update_status();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -206,7 +195,7 @@ impl ApplicationHandler<McpUserEvent> for App {
                     MouseScrollDelta::PixelDelta(point) => point.y / 40.0,
                 };
                 let notches = steps.round().clamp(-40.0, 40.0) as i32;
-                if viewport.ui_wheel(notches) {
+                if viewport.ui_wheel(delta) {
                     return;
                 }
                 viewport
@@ -272,6 +261,7 @@ impl ApplicationHandler<McpUserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 viewport.pointer = None;
+                viewport.update_control_hover(Instant::now(), None);
                 viewport.refresh_toast_hover(Instant::now());
                 viewport.update_pointer_draft();
                 viewport.window.request_redraw();
@@ -422,7 +412,7 @@ impl ViewportWindow {
         path: Option<PathBuf>,
         event_proxy: EventLoopProxy<McpUserEvent>,
         mcp_port: Option<u16>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Result<Box<Self>, Box<dyn Error>> {
         Self::open_with_mcp(
             event_loop,
             path,
@@ -437,7 +427,7 @@ impl ViewportWindow {
         event_loop: &ActiveEventLoop,
         path: Option<PathBuf>,
         configuration: PathBuf,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Result<Box<Self>, Box<dyn Error>> {
         Self::open_with_mcp(event_loop, path, configuration, None, None)
     }
 
@@ -447,14 +437,15 @@ impl ViewportWindow {
         configuration: PathBuf,
         event_proxy: Option<EventLoopProxy<McpUserEvent>>,
         mcp_port: Option<u16>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Result<Box<Self>, Box<dyn Error>> {
+        let data_root = crate::project::assets::data_root()?;
         let preferences_path = configuration.join("Preferences.json");
         let preferences = Preferences::load(&preferences_path).unwrap_or_else(|error| {
             eprintln!("偏好读取失败 · {error}");
             Preferences::default()
         });
         let [width, height] = preferences.resolution();
-        let mut messages = ui::Message::startup(&preferences);
+        let mut messages = ui::Message::startup(&preferences)?;
         let mut chart = match ChartView::open(path, preferences.arcade_compat_mode) {
             Ok(chart) => chart,
             Err(error) => {
@@ -482,7 +473,7 @@ impl ViewportWindow {
         );
         let graphics = pollster::block_on(Graphics::new(Arc::clone(&window)))?;
 
-        let mut viewport = Self {
+        let mut viewport = Box::new(Self {
             window,
             messages,
             graphics,
@@ -512,14 +503,13 @@ impl ViewportWindow {
             occluded: false,
             last_title,
             last_title_at: None,
-            #[cfg(windows)]
             monitor_refresh: None,
             preferences,
             preferences_path,
             obs: ObsSession::new(configuration.join("OBS.json")),
             next_obs: Instant::now(),
             close_after_obs: false,
-        };
+        });
         viewport.reload_skin()?;
         let _ = viewport.reload_scripts();
         viewport.load_radial_menu();
@@ -554,6 +544,7 @@ impl ViewportWindow {
         viewport.draw()?;
         viewport.window.request_redraw();
         viewport.write_runtime_log(Text::ArcoStarted.get(viewport.preferences.ui_locale));
+        viewport.write_runtime_log(&format!("Arco_Data = {}", data_root.display()));
         Ok(viewport)
     }
 
@@ -657,7 +648,6 @@ impl ViewportWindow {
         self.playfield.reset_judgment_animation();
         self.chart.configure(&self.preferences);
         self.reset_ui_session();
-        self.confirm_close = false;
         if let Err(error) = self.reload_skin() {
             self.announce_error(i18n::could_not_load_skin(locale, error));
         }
@@ -676,14 +666,12 @@ impl ViewportWindow {
             match self.chart.save() {
                 Ok(()) => event_loop.exit(),
                 Err(error) => {
-                    self.confirm_close = true;
                     self.announce_error(i18n::could_not_save_project(locale, error));
-                    self.show_ui_panel(Panel::Exit);
+                    self.show_unsaved_confirmation(ui::PendingUnsavedAction::Quit);
                 }
             }
         } else if self.chart.has_unsaved_file() {
-            self.confirm_close = true;
-            self.show_ui_panel(Panel::Exit);
+            self.show_unsaved_confirmation(ui::PendingUnsavedAction::Quit);
         } else {
             event_loop.exit();
         }
@@ -861,22 +849,26 @@ impl ViewportWindow {
             };
             self.show_toast(kind, toast.text);
         }
-        if outcome.prompt_started {
-            if let Some(step) = self
-                .chart
-                .editor
-                .active_prompt()
-                .and_then(|p| p.current_step())
-            {
-                self.announce_info(i18n::pick_a_point(locale, &step.label));
+        match outcome.effect {
+            ScriptEffect::AwaitingPrompt => {
+                if let Some(step) = self
+                    .chart
+                    .editor
+                    .active_prompt()
+                    .and_then(|p| p.current_step())
+                {
+                    self.announce_info(i18n::pick_a_point(locale, &step.label));
+                }
             }
-        } else if let Some(proposal) = outcome.proposal {
-            self.chart.sync_staging_timeline();
-            self.sync_agent_menu();
-            self.announce_info(i18n::script_preview_ready_right_click_to_accept(
-                locale,
-                proposal.label,
-            ));
+            ScriptEffect::Proposed(proposal) => {
+                self.chart.sync_staging_timeline();
+                self.sync_agent_menu();
+                self.announce_info(i18n::script_preview_ready_right_click_to_accept(
+                    locale,
+                    proposal.label,
+                ));
+            }
+            ScriptEffect::None | ScriptEffect::Committed(_) => {}
         }
     }
 
@@ -1201,7 +1193,7 @@ impl ViewportWindow {
             return Ok(());
         };
         self.refresh_toast_hover(now);
-        let mut ui = self.ui_frame(&layout);
+        let mut ui = self.ui_frame_at(&layout, now);
         let pointer = self.playfield_pointer(&layout, &ui);
         self.playfield.track.phase = self.chart.track_phase();
         // Editor viewport keeps the upstream Arcade-Plus track angle; fullscreen
@@ -1259,16 +1251,14 @@ impl ViewportWindow {
                     || self.playfield.camera_is_settling()
                     || self.ui_needs_frame(now)
                 {
-                    let fps = if !playing && self.desktop_animates(now) {
-                        match self.preferences.target_frame_rate {
-                            1..=60 => self.preferences.target_frame_rate,
-                            _ => 60,
-                        }
-                    } else {
-                        self.preferences.target_frame_rate
-                    };
-                    let mut fps = fps;
-                    if playing && self.preferences.vsync {
+                    let mut fps = self.preferences.target_frame_rate;
+                    let ui_animating = !playing && self.ui_needs_frame(now);
+                    if ui_animating && fps <= 0 {
+                        fps = self
+                            .monitor_refresh(now)
+                            .map_or(120, |hz| (hz.div_ceil(1000)) as i32);
+                    }
+                    if (ui_animating || playing && cfg!(windows)) && self.preferences.vsync {
                         fps = self.vsync_frame_cap(fps, now);
                     }
                     if fps > 0 {
@@ -1299,28 +1289,29 @@ impl ViewportWindow {
         Ok(())
     }
 
-    fn vsync_frame_cap(&mut self, fps: i32, _now: Instant) -> i32 {
-        #[cfg(windows)]
-        if fps > 0 {
-            let now = _now;
-            if self.monitor_refresh.is_none_or(|(sampled, _)| {
-                now.saturating_duration_since(sampled) >= Duration::from_secs(1)
-            }) {
-                let refresh = self
-                    .window
-                    .current_monitor()
-                    .and_then(|monitor| monitor.refresh_rate_millihertz());
-                self.monitor_refresh = Some((now, refresh));
-            }
-            if self
-                .monitor_refresh
-                .and_then(|(_, hz)| hz)
-                .is_some_and(|hz| (fps as u64) * 1000 >= u64::from(hz))
-            {
-                return 0;
-            }
+    fn monitor_refresh(&mut self, now: Instant) -> Option<u32> {
+        if self.monitor_refresh.is_none_or(|(sampled, _)| {
+            now.saturating_duration_since(sampled) >= Duration::from_secs(1)
+        }) {
+            let refresh = self
+                .window
+                .current_monitor()
+                .and_then(|monitor| monitor.refresh_rate_millihertz());
+            self.monitor_refresh = Some((now, refresh));
         }
-        fps
+        self.monitor_refresh.and_then(|(_, refresh)| refresh)
+    }
+
+    fn vsync_frame_cap(&mut self, fps: i32, now: Instant) -> i32 {
+        if fps > 0
+            && self
+                .monitor_refresh(now)
+                .is_some_and(|hz| (fps as u64) * 1000 >= u64::from(hz))
+        {
+            0
+        } else {
+            fps
+        }
     }
 }
 
@@ -1329,6 +1320,14 @@ fn next_frame_deadline(previous: Option<Instant>, now: Instant, interval: Durati
         .map(|at| at + interval)
         .filter(|next| *next > now)
         .unwrap_or(now + interval)
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_startup_state_fits_stack_budgets() {
+    assert!(size_of::<App>() <= 256);
+    assert!(size_of::<ViewportWindow>() <= 24 * 1024);
+    assert!(size_of::<Graphics>() <= 8 * 1024);
 }
 
 #[cfg(test)]

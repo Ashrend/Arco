@@ -58,9 +58,12 @@ pub(super) fn gpu_usage() -> Option<f32> {
         // result is a retained Core Foundation object.
         let value =
             unsafe { IORegistryEntryCreateCFProperty(service.0, &*property, ptr::null(), 0) };
+        // SAFETY: The Create call transfers one retained reference. CFRetained takes it
+        // without retaining again and releases it once on drop.
         let value = unsafe { CFRetained::from_raw(NonNull::new(value)?) };
         let stats = value.downcast_ref::<CFDictionary>()?;
-        // SAFETY: IOKit registry dictionaries use CFString keys and Core Foundation values.
+        // SAFETY: IOKit's PerformanceStatistics registry dictionary uses CFString property
+        // names as keys and CF objects as values. The individual values are downcast below.
         let stats = unsafe { stats.cast_unchecked::<CFString, CFType>() };
         keys.iter().find_map(|key| {
             let percent = stats.get(key)?.downcast_ref::<CFNumber>()?.as_f32()?;

@@ -1,3 +1,6 @@
+use std::time::Instant;
+
+use super::super::motion::scroll_rows;
 use super::{FLYOUT_PADDING, FLYOUT_ROW, RESOLUTIONS, ViewportWindow, below, fit_dropdown};
 use crate::{
     platform::ui::input::volume_text,
@@ -5,24 +8,13 @@ use crate::{
 };
 use arco_presentation::ui::i18n::{self, Text};
 use arco_presentation::ui::{
-    Action, Align, Elevation, Frame, Layout, Rect, SegmentedItem, SettingsPage, Sprite, TextField,
-    dialog_rect, tokens,
+    Action, Align, Elevation, Frame, Layout, Rect, ScrollKind, SegmentedItem, SettingsPage, Sprite,
+    TextField, dialog_rect, tokens,
 };
 use arco_protocol::AgentPermissionMode;
 const SETTINGS_VISIBLE_ROWS: usize = 4;
 
 impl ViewportWindow {
-    pub(in crate::platform::ui) fn settings_option_last_row(&self) -> usize {
-        match self.ui.dropdown {
-            Some(Action::Resolution) => RESOLUTIONS.len() - SETTINGS_VISIBLE_ROWS,
-            Some(Action::Fps) => super::FPS_VALUES.len() - SETTINGS_VISIBLE_ROWS,
-            Some(Action::AudioApi) => {
-                (1 + self.ui.audio_apis.len()).saturating_sub(SETTINGS_VISIBLE_ROWS)
-            }
-            _ => 0,
-        }
-    }
-
     fn draw_settings_options(
         &self,
         frame: &mut Frame,
@@ -32,37 +24,43 @@ impl ViewportWindow {
         selected: &str,
         choose: impl Fn(u8) -> Action,
     ) {
-        let start = self.ui.scroll.min(self.settings_option_last_row());
         let visible = SETTINGS_VISIBLE_ROWS.min(labels.len());
         let rect = fit_dropdown(layout.bounds, anchor, visible);
-        frame.flyout(rect);
-        for (row, &label) in labels
-            .iter()
-            .skip(start)
-            .take(SETTINGS_VISIBLE_ROWS)
-            .enumerate()
-        {
-            let entry = Rect::new(
+        frame.flyout_layer(rect, anchor.y, |frame| {
+            let rows = Rect::new(
                 rect.x + 3.,
-                rect.y + FLYOUT_PADDING * 0.5 + row as f32 * FLYOUT_ROW,
+                rect.y + FLYOUT_PADDING * 0.5,
                 rect.width - 25.,
-                FLYOUT_ROW - 1.,
+                rect.height - FLYOUT_PADDING,
             );
-            frame.menu_item(entry, choose((start + row) as u8), label, label == selected);
-        }
-        if labels.len() > visible {
-            frame.scrollbar(
-                Rect::new(
-                    rect.right() - 19.,
-                    rect.y + FLYOUT_PADDING * 0.5,
-                    19.,
-                    rect.height - FLYOUT_PADDING,
-                ),
-                Action::SettingsOptionsScroll,
-                start as f32 / self.settings_option_last_row().max(1) as f32,
-                visible as f32 / labels.len() as f32,
+            let scroll = self.ui.scroll(ScrollKind::Options);
+            scroll_rows(
+                frame,
+                rows,
+                ScrollKind::Options,
+                scroll,
+                labels.len(),
+                FLYOUT_ROW,
+                |frame, index, y| {
+                    let entry = Rect::new(rows.x, y, rows.width, FLYOUT_ROW - 1.);
+                    frame.menu_item(
+                        entry,
+                        choose(index as u8),
+                        labels[index],
+                        labels[index] == selected,
+                    );
+                },
             );
-        }
+            let max = (labels.len() as f32 * FLYOUT_ROW - rows.height).max(0.);
+            if max > 0. {
+                frame.scrollbar(
+                    Rect::new(rect.right() - 19., rows.y, 19., rows.height),
+                    Action::SettingsOptionsScroll,
+                    scroll.offset(max) / max,
+                    rows.height / (labels.len() as f32 * FLYOUT_ROW),
+                );
+            }
+        });
     }
 }
 const PAGES: [(SettingsPage, Text, Sprite); 10] = [
@@ -87,21 +85,42 @@ const PAGES: [(SettingsPage, Text, Sprite); 10] = [
 ];
 
 impl ViewportWindow {
-    pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout) {
+    pub(in crate::platform::ui) fn settings_page_index(page: SettingsPage) -> f32 {
+        PAGES
+            .iter()
+            .position(|&(item, _, _)| item == page)
+            .unwrap_or(0) as f32
+    }
+
+    pub(in crate::platform::ui) fn settings_pill(&self, now: std::time::Instant) -> f32 {
+        let target = Self::settings_page_index(self.ui.settings_page);
+        let left = if self.preferences.ui_motion {
+            super::super::motion::remaining(
+                self.ui.settings_transition,
+                now,
+                std::time::Duration::from_millis(180),
+            )
+            .powi(3)
+        } else {
+            0.
+        };
+        target + (self.ui.settings_pill_from - target) * left
+    }
+
+    pub(super) fn settings_window(&self, frame: &mut Frame, layout: &Layout, now: Instant) {
         let locale = frame.font_locale;
         let page = self.ui.settings_page;
         let rect = dialog_rect(layout, 1440., 880.);
-        frame.block(layout.bounds);
-        frame.fill(layout.bounds, tokens::SCRIM);
+        frame.block(rect);
         frame.shadow(rect, Elevation::Dialog);
-        frame.surface(rect);
+        frame.acrylic(rect);
         let nav_w = (rect.width * 0.215).clamp(240., 304.);
         let nav = Rect::new(rect.x + 14., rect.y + 14., nav_w, rect.height - 28.);
         frame.tint(nav, Sprite::Card, frame.colors.surface);
         frame.strong_text(
             Rect::new(nav.x + 26., nav.y + 22., nav.width - 52., 54.),
             Text::Settings.get(locale),
-            42.,
+            tokens::FONT_PAGE_TITLE,
             frame.colors.text,
             Align::Left,
         );
@@ -110,6 +129,19 @@ impl ViewportWindow {
         let nav_pitch = ((nav.bottom() - nav_top - 14.) / PAGES.len() as f32).clamp(52., 72.);
         let nav_row_h = (nav_pitch - 8.).max(44.);
         let icon_sz = (nav_row_h * 0.48).clamp(24., 32.);
+        let remaining = |millis| {
+            if self.preferences.ui_motion {
+                super::super::motion::remaining(
+                    self.ui.settings_transition,
+                    now,
+                    std::time::Duration::from_millis(millis),
+                )
+                .powi(3)
+            } else {
+                0.
+            }
+        };
+        let pill = self.settings_pill(now);
         for (i, (item, label, icon)) in PAGES.into_iter().enumerate() {
             let label = label.get(locale);
             let selected = item == page;
@@ -119,7 +151,7 @@ impl ViewportWindow {
                 nav.width - 24.,
                 nav_row_h,
             );
-            frame.tool_button(row, Action::SettingsPage(item), selected, true);
+            frame.nav_item(row, Action::SettingsPage(item), selected, true);
             frame.tint(
                 Rect::new(
                     row.x + 18.,
@@ -144,6 +176,16 @@ impl ViewportWindow {
                 heading = label;
             }
         }
+        frame.tint(
+            Rect::new(
+                nav.x + 15.,
+                nav_top + pill * nav_pitch + (nav_row_h - 24.) * 0.5,
+                4.5,
+                24.,
+            ),
+            Sprite::Thumb,
+            frame.colors.accent,
+        );
         let body_x = nav.right() + 34.;
         let body = Rect::new(
             body_x,
@@ -159,244 +201,243 @@ impl ViewportWindow {
             Align::Left,
         );
         frame.close_button(Rect::new(rect.right() - 66., rect.y + 24., 46., 46.));
-        let legacy = Rect::new(body.x + (body.width - 801.) / 2., body.y - 80., 801., 760.);
-        let first_paint = frame.paint.len();
-        match page {
-            SettingsPage::Skin => self.skin_content(frame, layout, legacy),
-            SettingsPage::Hotkeys => self.hotkey_panel(frame, legacy),
-            SettingsPage::Video => self.video_settings(frame, layout, body),
-            SettingsPage::RadialMenu => self.radial_settings(frame, body),
-            SettingsPage::Appearance => {
-                let card = frame.setting_card_reserved(
-                    body,
-                    0,
-                    Text::AppTheme.get(locale),
-                    Text::ColorsForTheEditorAndItsControls.get(locale),
-                    404.,
-                );
-                frame.segmented_control(
-                    Rect::new(card.right() - 404., card.y + 25., 378., 50.),
-                    &[
-                        SegmentedItem::new(
-                            Action::SystemAppearance,
-                            Text::System.get(locale),
-                            self.preferences.appearance == Appearance::System,
-                        ),
-                        SegmentedItem::new(
-                            Action::LightAppearance,
-                            Text::Light.get(locale),
-                            self.preferences.appearance == Appearance::Light,
-                        ),
-                        SegmentedItem::new(
-                            Action::DarkAppearance,
-                            Text::Dark.get(locale),
-                            self.preferences.appearance == Appearance::Dark,
-                        ),
-                    ],
-                    tokens::FONT_BUTTON,
-                );
-                let material = frame.setting_card_reserved(
-                    body,
-                    1,
-                    Text::MicaTexture.get(locale),
-                    Text::AddASubtleTextureToTheWindow.get(locale),
-                    118.,
-                );
-                toggle(frame, material, Action::ToggleMica, self.preferences.mica);
-                let motion = frame.setting_card_reserved(
-                    body,
-                    2,
-                    Text::Motion.get(locale),
-                    Text::AnimateButtonsAndWindowTransitions.get(locale),
-                    118.,
-                );
-                toggle(
-                    frame,
-                    motion,
-                    Action::ToggleMotion,
-                    self.preferences.ui_motion,
-                );
-                let card = setting_card(
-                    frame,
-                    body,
-                    3,
-                    Text::Language.get(locale),
-                    Text::LanguageHint.get(locale),
-                );
-                let anchor = value_rect(card);
-                frame.dropdown(anchor, Action::Language, locale.native_name(), true);
-                if self.ui.dropdown == Some(Action::Language) {
-                    let choices = arco_presentation::ui::FontLocale::ALL;
-                    self.draw_settings_options(
+        let body_motion = remaining(150);
+        frame.motion_layer(
+            [0., 6. * body_motion],
+            [0.; 2],
+            1.,
+            1. - body_motion,
+            true,
+            |frame| match page {
+                SettingsPage::Skin => self.skin_content(frame, layout, body),
+                SettingsPage::Hotkeys => self.hotkey_panel(frame, body, now),
+                SettingsPage::Video => self.video_settings(frame, layout, body),
+                SettingsPage::RadialMenu => self.radial_settings(frame, body),
+                SettingsPage::Appearance => {
+                    let card = frame.setting_card_reserved(
+                        body,
+                        0,
+                        Text::AppTheme.get(locale),
+                        Text::ColorsForTheEditorAndItsControls.get(locale),
+                        404.,
+                    );
+                    frame.segmented_control(
+                        Rect::new(card.right() - 404., card.y + 25., 378., 50.),
+                        &[
+                            SegmentedItem::new(
+                                Action::SystemAppearance,
+                                Text::System.get(locale),
+                                self.preferences.appearance == Appearance::System,
+                            ),
+                            SegmentedItem::new(
+                                Action::LightAppearance,
+                                Text::Light.get(locale),
+                                self.preferences.appearance == Appearance::Light,
+                            ),
+                            SegmentedItem::new(
+                                Action::DarkAppearance,
+                                Text::Dark.get(locale),
+                                self.preferences.appearance == Appearance::Dark,
+                            ),
+                        ],
+                        tokens::FONT_BUTTON,
+                    );
+                    let material = frame.setting_card_reserved(
+                        body,
+                        1,
+                        Text::MicaTexture.get(locale),
+                        Text::AddASubtleTextureToTheWindow.get(locale),
+                        118.,
+                    );
+                    toggle(frame, material, Action::ToggleMica, self.preferences.mica);
+                    let motion = frame.setting_card_reserved(
+                        body,
+                        2,
+                        Text::Motion.get(locale),
+                        Text::AnimateButtonsAndWindowTransitions.get(locale),
+                        118.,
+                    );
+                    toggle(
                         frame,
-                        layout,
-                        below(anchor),
-                        &choices.map(|l| l.native_name()),
-                        locale.native_name(),
-                        |i| Action::SelectLanguage(choices[usize::from(i)]),
+                        motion,
+                        Action::ToggleMotion,
+                        self.preferences.ui_motion,
+                    );
+                    let card = setting_card(
+                        frame,
+                        body,
+                        3,
+                        Text::Language.get(locale),
+                        Text::LanguageHint.get(locale),
+                    );
+                    let anchor = value_rect(card);
+                    frame.dropdown(anchor, Action::Language, locale.native_name(), true);
+                    if self.ui.dropdown == Some(Action::Language) {
+                        let choices = arco_presentation::ui::FontLocale::ALL;
+                        self.draw_settings_options(
+                            frame,
+                            layout,
+                            below(anchor),
+                            &choices.map(|l| l.native_name()),
+                            locale.native_name(),
+                            |i| Action::SelectLanguage(choices[usize::from(i)]),
+                        );
+                    }
+                }
+                SettingsPage::Editing => self.editing_settings(frame, body),
+                SettingsPage::Volume => self.audio_settings(frame, layout, body),
+                SettingsPage::Spectrum => self.spectrum_settings(frame, body),
+                SettingsPage::Agent => {
+                    let perm = frame.setting_card_reserved(
+                        body,
+                        0,
+                        Text::AiPermissions.get(locale),
+                        Text::ChooseHowAgentsMayEditChartsDefault.get(locale),
+                        404.,
+                    );
+                    frame.segmented_control(
+                        Rect::new(perm.right() - 404., perm.y + 25., 378., 50.),
+                        &[
+                            SegmentedItem::new(
+                                Action::AgentMode(0),
+                                Text::ReadOnly.get(locale),
+                                self.agent_mode == AgentPermissionMode::ReadOnly,
+                            ),
+                            SegmentedItem::new(
+                                Action::AgentMode(1),
+                                Text::Propose.get(locale),
+                                self.agent_mode == AgentPermissionMode::ProposeOnly,
+                            ),
+                            SegmentedItem::new(
+                                Action::AgentMode(2),
+                                Text::Edit.get(locale),
+                                self.agent_mode == AgentPermissionMode::FullEdit,
+                            ),
+                        ],
+                        tokens::FONT_BUTTON,
+                    );
+                    let running = self.mcp_bridge.is_some();
+                    let active_port = self
+                        .mcp_bridge
+                        .as_ref()
+                        .map_or(self.preferences.mcp_port, |b| b.port());
+                    let endpoint = format!("http://127.0.0.1:{active_port}/mcp");
+                    let svc = frame.setting_card_reserved(
+                        body,
+                        1,
+                        Text::LiveMcpServer.get(locale),
+                        if running {
+                            &endpoint
+                        } else {
+                            Text::LocalConnectionsAndGpuPreviewsOn127.get(locale)
+                        },
+                        324.,
+                    );
+                    frame.button(
+                        Rect::new(svc.right() - 318., svc.y + 26., 140., 48.),
+                        Action::McpToggle,
+                        if running {
+                            Text::StopServer.get(locale)
+                        } else {
+                            Text::StartServer.get(locale)
+                        },
+                        tokens::FONT_BUTTON,
+                        true,
+                        running,
+                    );
+                    frame.button(
+                        Rect::new(svc.right() - 166., svc.y + 26., 140., 48.),
+                        Action::McpCopyEndpoint,
+                        Text::CopyAddress.get(locale),
+                        tokens::FONT_BUTTON,
+                        true,
+                        false,
+                    );
+                    let auto = frame.setting_card_reserved(
+                        body,
+                        2,
+                        Text::StartMcpOnLaunch.get(locale),
+                        Text::ListenOnTheLocalMcpPortWhen.get(locale),
+                        118.,
+                    );
+                    toggle(
+                        frame,
+                        auto,
+                        Action::McpAutoStart,
+                        self.preferences.mcp_auto_start,
+                    );
+                    self.number_setting(
+                        frame,
+                        body,
+                        3,
+                        (
+                            Text::McpPort.get(locale),
+                            Text::LocalPortOn127001.get(locale),
+                        ),
+                        TextField::McpPort,
+                        self.preferences.mcp_port.to_string(),
                     );
                 }
-            }
-            SettingsPage::Editing => self.editing_settings(frame, body),
-            SettingsPage::Volume => self.audio_settings(frame, layout, body),
-            SettingsPage::Spectrum => self.spectrum_settings(frame, body),
-            SettingsPage::Agent => {
-                let perm = frame.setting_card_reserved(
-                    body,
-                    0,
-                    Text::AiPermissions.get(locale),
-                    Text::ChooseHowAgentsMayEditChartsDefault.get(locale),
-                    404.,
-                );
-                frame.segmented_control(
-                    Rect::new(perm.right() - 404., perm.y + 25., 378., 50.),
-                    &[
-                        SegmentedItem::new(
-                            Action::AgentMode(0),
-                            Text::ReadOnly.get(locale),
-                            self.agent_mode == AgentPermissionMode::ReadOnly,
-                        ),
-                        SegmentedItem::new(
-                            Action::AgentMode(1),
-                            Text::Propose.get(locale),
-                            self.agent_mode == AgentPermissionMode::ProposeOnly,
-                        ),
-                        SegmentedItem::new(
-                            Action::AgentMode(2),
-                            Text::Edit.get(locale),
-                            self.agent_mode == AgentPermissionMode::FullEdit,
-                        ),
-                    ],
-                    tokens::FONT_BUTTON,
-                );
-                let running = self.mcp_bridge.is_some();
-                let active_port = self
-                    .mcp_bridge
-                    .as_ref()
-                    .map_or(self.preferences.mcp_port, |b| b.port());
-                let endpoint = format!("http://127.0.0.1:{active_port}/mcp");
-                let svc = frame.setting_card_reserved(
-                    body,
-                    1,
-                    Text::LiveMcpServer.get(locale),
-                    if running {
-                        &endpoint
-                    } else {
-                        Text::LocalConnectionsAndGpuPreviewsOn127.get(locale)
-                    },
-                    324.,
-                );
-                frame.button(
-                    Rect::new(svc.right() - 318., svc.y + 26., 140., 48.),
-                    Action::McpToggle,
-                    if running {
-                        Text::StopServer.get(locale)
-                    } else {
-                        Text::StartServer.get(locale)
-                    },
-                    tokens::FONT_BUTTON,
-                    true,
-                    running,
-                );
-                frame.button(
-                    Rect::new(svc.right() - 166., svc.y + 26., 140., 48.),
-                    Action::McpCopyEndpoint,
-                    Text::CopyAddress.get(locale),
-                    tokens::FONT_BUTTON,
-                    true,
-                    false,
-                );
-                let auto = frame.setting_card_reserved(
-                    body,
-                    2,
-                    Text::StartMcpOnLaunch.get(locale),
-                    Text::ListenOnTheLocalMcpPortWhen.get(locale),
-                    118.,
-                );
-                toggle(
-                    frame,
-                    auto,
-                    Action::McpAutoStart,
-                    self.preferences.mcp_auto_start,
-                );
-                self.number_setting(
-                    frame,
-                    body,
-                    3,
-                    (
-                        Text::McpPort.get(locale),
-                        Text::LocalPortOn127001.get(locale),
-                    ),
-                    TextField::McpPort,
-                    self.preferences.mcp_port.to_string(),
-                );
-            }
-            SettingsPage::About => {
-                let fonts = setting_card(
-                    frame,
-                    body,
-                    2,
-                    Text::InterfaceFonts.get(locale),
-                    "Inter · IBM Plex Sans SC / TC / JP",
-                );
-                frame.button(
-                    value_rect(fonts),
-                    Action::FontLicense,
-                    Text::FontLicenses.get(locale),
-                    22.,
-                    true,
-                    false,
-                );
+                SettingsPage::About => {
+                    let fonts = setting_card(
+                        frame,
+                        body,
+                        2,
+                        Text::InterfaceFonts.get(locale),
+                        "Inter · IBM Plex Sans SC / TC / JP",
+                    );
+                    frame.button(
+                        value_rect(fonts),
+                        Action::FontLicense,
+                        Text::FontLicenses.get(locale),
+                        22.,
+                        true,
+                        false,
+                    );
 
-                setting_card(
-                    frame,
-                    body,
-                    0,
-                    "Arco",
-                    &format!(
-                        "{}{}   ·   {}",
-                        Text::VersionPrefix.get(locale),
-                        env!("CARGO_PKG_VERSION"),
-                        env!("CARGO_PKG_LICENSE")
-                    ),
-                );
-                let card = setting_card(
-                    frame,
-                    body,
-                    1,
-                    Text::RuntimeLog.get(locale),
-                    Text::WindowGraphicsAndProjectEvents.get(locale),
-                );
-                frame.button(
-                    value_rect(card),
-                    Action::OpenLog,
-                    Text::OpenLog.get(locale),
-                    22.,
-                    true,
-                    false,
-                );
-                let monitor = setting_card(
-                    frame,
-                    body,
-                    3,
-                    Text::PerformanceMonitor.get(locale),
-                    Text::ShowDeviceLoadAndRenderingStatsIn.get(locale),
-                );
-                toggle(
-                    frame,
-                    monitor,
-                    Action::TogglePerformanceMonitor,
-                    self.preferences.performance_monitor,
-                );
-            }
-        }
-        let now = std::time::Instant::now();
-        if self.settings_animates(now)
-            && let Some(start) = self.ui.settings_transition
-        {
-            let t = (now - start).as_secs_f32() / 0.14;
-            frame.fade_from(first_paint, 1. - 0.42 * (1. - t).powi(2));
-        }
+                    setting_card(
+                        frame,
+                        body,
+                        0,
+                        "Arco",
+                        &format!(
+                            "{}{}   ·   {}",
+                            Text::VersionPrefix.get(locale),
+                            env!("CARGO_PKG_VERSION"),
+                            env!("CARGO_PKG_LICENSE")
+                        ),
+                    );
+                    let card = setting_card(
+                        frame,
+                        body,
+                        1,
+                        Text::RuntimeLog.get(locale),
+                        Text::WindowGraphicsAndProjectEvents.get(locale),
+                    );
+                    frame.button(
+                        value_rect(card),
+                        Action::OpenLog,
+                        Text::OpenLog.get(locale),
+                        22.,
+                        true,
+                        false,
+                    );
+                    let monitor = setting_card(
+                        frame,
+                        body,
+                        3,
+                        Text::PerformanceMonitor.get(locale),
+                        Text::ShowDeviceLoadAndRenderingStatsIn.get(locale),
+                    );
+                    toggle(
+                        frame,
+                        monitor,
+                        Action::TogglePerformanceMonitor,
+                        self.preferences.performance_monitor,
+                    );
+                }
+            },
+        );
     }
     fn number_setting(
         &self,

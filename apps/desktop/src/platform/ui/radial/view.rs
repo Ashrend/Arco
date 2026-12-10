@@ -77,22 +77,23 @@ impl ViewportWindow {
         if self.ui.dropdown == Some(Action::Radial(R::More)) {
             let anchor = below(right(top, 260.));
             let menu = fit_dropdown(body, anchor, 3);
-            frame.flyout(menu);
-            for (index, (action, title)) in [
-                (R::Import, Text::ImportJson),
-                (R::Export, Text::ExportJson),
-                (R::Reset, Text::ResetToDefault),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                frame.menu_item(
-                    dropdown_row(menu, index),
-                    Action::Radial(action),
-                    title.get(locale),
-                    false,
-                );
-            }
+            frame.flyout_layer(menu, anchor.y, |frame| {
+                for (index, (action, title)) in [
+                    (R::Import, Text::ImportJson),
+                    (R::Export, Text::ExportJson),
+                    (R::Reset, Text::ResetToDefault),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    frame.menu_item(
+                        dropdown_row(menu, index),
+                        Action::Radial(action),
+                        title.get(locale),
+                        false,
+                    );
+                }
+            });
         }
     }
 
@@ -384,18 +385,40 @@ impl ViewportWindow {
         self.radial_input(frame, column.next(42.), RadialField::Label);
 
         if let Some((index, anchor, choices)) = popup {
-            let menu = fit_dropdown(area, below(anchor), choices.len());
+            let menu = fit_dropdown(area, below(anchor), choices.len().min(7));
             let selected = self.radial_field(RadialField::Param(index));
             let command = descriptor.as_ref().expect("parameter descriptor");
-            frame.flyout(menu);
-            for (choice, &value) in choices.iter().enumerate() {
-                frame.menu_item(
-                    dropdown_row(menu, choice),
-                    Action::Radial(R::ParamChoice(index, choice as u8)),
-                    parameter_label(command.key(), value, locale),
-                    value == selected,
+            frame.flyout_layer(menu, anchor.y, |frame| {
+                let kind = arco_presentation::ui::ScrollKind::Options;
+                let scroll = self.ui.scroll(kind);
+                let area = Rect::new(menu.x + 3., menu.y + 4., menu.width - 24., menu.height - 8.);
+                super::super::motion::scroll_rows(
+                    frame,
+                    area,
+                    kind,
+                    scroll,
+                    choices.len(),
+                    super::super::panels::FLYOUT_ROW,
+                    |frame, choice, y| {
+                        let value = choices[choice];
+                        let row =
+                            Rect::new(area.x, y, area.width, super::super::panels::FLYOUT_ROW - 1.);
+                        frame.menu_item(
+                            row,
+                            Action::Radial(R::ParamChoice(index, choice as u8)),
+                            parameter_label(command.key(), value, locale),
+                            value == selected,
+                        );
+                    },
                 );
-            }
+                super::super::motion::scroll_bar(
+                    frame,
+                    area,
+                    Action::SettingsOptionsScroll,
+                    scroll,
+                    choices.len() as f32 * super::super::panels::FLYOUT_ROW,
+                );
+            });
         }
     }
 
@@ -556,26 +579,27 @@ impl ViewportWindow {
 
         if let Some((anchor, labels, selected, can_use_command)) = popup {
             let menu = fit_dropdown(area, below(anchor), labels.len());
-            frame.flyout(menu);
-            for (index, label) in labels.into_iter().enumerate() {
-                let row = dropdown_row(menu, index);
-                if index == 0 && !can_use_command {
-                    frame.text(
-                        Rect::new(row.x + 32., row.y, row.width - 40., row.height),
-                        label.get(locale),
-                        tokens::FONT_BODY,
-                        frame.colors.disabled,
-                        Align::Left,
-                    );
-                } else {
-                    frame.menu_item(
-                        row,
-                        Action::Radial(R::Condition(index as u8)),
-                        label.get(locale),
-                        selected == Some(index),
-                    );
+            frame.flyout_layer(menu, anchor.y, |frame| {
+                for (index, label) in labels.into_iter().enumerate() {
+                    let row = dropdown_row(menu, index);
+                    if index == 0 && !can_use_command {
+                        frame.text(
+                            Rect::new(row.x + 32., row.y, row.width - 40., row.height),
+                            label.get(locale),
+                            tokens::FONT_BODY,
+                            frame.colors.disabled,
+                            Align::Left,
+                        );
+                    } else {
+                        frame.menu_item(
+                            row,
+                            Action::Radial(R::Condition(index as u8)),
+                            label.get(locale),
+                            selected == Some(index),
+                        );
+                    }
                 }
-            }
+            });
         }
     }
 
@@ -711,53 +735,69 @@ impl ViewportWindow {
             footer.y - 12. - column.remaining().y,
         );
         frame.card_section(list);
-        let inner = list.inset(12.);
-        let row_pitch = inner.height / PICKER_ROWS as f32;
+        let content = list.inset(12.);
+        let inner = Rect::new(content.x, content.y, content.width - 20., content.height);
+        let row_pitch = (inner.height / PICKER_ROWS as f32).max(1.);
         let options = self.radial_choices(draft, picker);
-        let offset = draft.picker_page * PICKER_ROWS;
-        for (index, option) in options.iter().enumerate().skip(offset).take(PICKER_ROWS) {
-            let (title, detail) = option.text(draft, locale);
-            let row = Rect::new(
-                inner.x,
-                inner.y + (index - offset) as f32 * row_pitch,
-                inner.width,
-                row_pitch - 5.,
-            );
-            frame.tool_button(row, Action::Radial(R::Pick(index as u16)), false, true);
-            let label = row.inset(10.);
-            let title_width = if detail.is_empty() {
-                label.width
-            } else {
-                label.width * 0.39
-            };
-            frame.strong_text(
-                Rect::new(label.x, label.y, title_width, label.height),
-                title.trim_end_matches([' ', '·']),
-                tokens::FONT_BODY,
-                frame.colors.text,
-                Align::Left,
-            );
-            if !detail.is_empty() {
-                fitted_caption(
-                    frame,
-                    Rect::new(
-                        label.x + title_width + 14.,
-                        label.y,
-                        label.width - title_width - 14.,
-                        label.height,
-                    ),
-                    detail,
+        let kind = arco_presentation::ui::ScrollKind::Picker;
+        let scroll = self.ui.scroll(kind);
+        super::super::motion::scroll_rows(
+            frame,
+            inner,
+            kind,
+            scroll,
+            options.len(),
+            row_pitch,
+            |frame, index, y| {
+                let option = &options[index];
+                let (title, detail) = option.text(draft, locale);
+                let row = Rect::new(inner.x, y, inner.width, row_pitch - 5.);
+                frame.tool_button(row, Action::Radial(R::Pick(index as u16)), false, true);
+                let label = row.inset(10.);
+                let title_width = if detail.is_empty() {
+                    label.width
+                } else {
+                    label.width * 0.39
+                };
+                frame.strong_text(
+                    Rect::new(label.x, label.y, title_width, label.height),
+                    title.trim_end_matches([' ', '·']),
+                    tokens::FONT_BODY,
+                    frame.colors.text,
+                    Align::Left,
                 );
-            }
-        }
+                if !detail.is_empty() {
+                    fitted_caption(
+                        frame,
+                        Rect::new(
+                            label.x + title_width + 14.,
+                            label.y,
+                            label.width - title_width - 14.,
+                            label.height,
+                        ),
+                        detail,
+                    );
+                }
+            },
+        );
         if options.is_empty() {
             caption(frame, inner, Text::NoMatches.get(locale));
         }
+        super::super::motion::scroll_bar(
+            frame,
+            inner,
+            Action::PickerScroll,
+            scroll,
+            options.len() as f32 * row_pitch,
+        );
+        let max = (options.len() as f32 * row_pitch - inner.height).max(0.);
+        let offset = scroll.offset(max);
         frame.text(
             footer,
             i18n::page_of(
                 locale,
-                draft.picker_page + 1,
+                ((offset / inner.height.max(1.)).floor() as usize + 1)
+                    .min(options.len().div_ceil(PICKER_ROWS).max(1)),
                 options.len().div_ceil(PICKER_ROWS).max(1),
             ),
             tokens::FONT_CAPTION,
@@ -769,7 +809,7 @@ impl ViewportWindow {
             Rect::new(footer.x, footer.y, 160., footer.height),
             R::PickerPage(-1),
             Text::Previous.get(locale),
-            offset > 0,
+            offset > 0.,
             false,
         );
         subtle(
@@ -777,7 +817,7 @@ impl ViewportWindow {
             right(footer, 160.),
             R::PickerPage(1),
             Text::Next.get(locale),
-            offset + PICKER_ROWS < options.len(),
+            offset < max,
             false,
         );
     }

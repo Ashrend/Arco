@@ -232,7 +232,7 @@ impl Wheel {
         } else {
             [205, 202, 214, 215]
         };
-        frame.sector(self.ring, 0., with_opacity(ring_fill, opacity));
+        frame.acrylic_sector(self.ring, with_opacity(ring_fill, opacity));
         frame.sector(self.ring, 1.5, with_opacity(ring_stroke, opacity));
 
         // Floating translucent center hub separated by the open annular gap.
@@ -264,7 +264,7 @@ impl Wheel {
         } else {
             [206, 204, 214, 220]
         };
-        frame.sector(self.hub, 0., with_opacity(hub_fill, opacity));
+        frame.acrylic_sector(self.hub, with_opacity(hub_fill, opacity));
         frame.sector(
             self.hub,
             if has_active_highlight { 1.8 } else { 1.2 },

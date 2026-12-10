@@ -1,5 +1,6 @@
 use arco_presentation::ui::i18n::{self, Text};
-use std::{collections::VecDeque, error::Error, time::Instant};
+use arco_presentation::ui::{FontLocale, ScrollKind, tokens};
+use std::{collections::VecDeque, error::Error, io, time::Instant};
 
 use arco_aff::{DecodeError, Diagnostic, DiagnosticKind};
 use arco_presentation::ui::{Action, Align, Font, Frame, Layout, Rect};
@@ -8,10 +9,9 @@ use super::{
     ViewportWindow,
     panels::dialogs::{dialog_header, footer_button},
 };
-use crate::project::{Preferences, ProjectResult};
+use crate::project::{Preferences, ProjectResult, assets};
 
 pub(super) const AGREEMENT_VERSION: u32 = 2;
-const AGREEMENT: &str = include_str!("../../../../../assets/user-agreement.txt");
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -24,7 +24,6 @@ pub(in crate::platform) struct Message {
     kind: Kind,
     title: &'static str,
     rows: Vec<String>,
-    top: usize,
 }
 
 impl Message {
@@ -62,50 +61,43 @@ impl Message {
             kind,
             title,
             rows,
-            top: 0,
         }
     }
 
-    pub(in crate::platform) fn startup(prefs: &Preferences) -> VecDeque<Self> {
+    pub(in crate::platform) fn startup(prefs: &Preferences) -> io::Result<VecDeque<Self>> {
         let locale = prefs.ui_locale;
         let mut messages = VecDeque::new();
         if prefs.agreed_user_agreement_version < AGREEMENT_VERSION {
+            let relative = match locale {
+                FontLocale::ZhCn => "user-agreement.txt",
+                FontLocale::ZhHk => "user-agreement.zh_hk.txt",
+                FontLocale::JaJp => "user-agreement.ja_jp.txt",
+                FontLocale::EnUs => "user-agreement.en_us.txt",
+            };
+            let body = assets::read_to_string(relative)?;
             messages.push_back(Self::new(
                 Kind::Agreement,
                 Text::UserAgreement.get(locale),
-                match locale {
-                    arco_presentation::ui::FontLocale::ZhCn => AGREEMENT,
-                    arco_presentation::ui::FontLocale::ZhHk => {
-                        include_str!("../../../../../assets/user-agreement.zh_hk.txt")
-                    }
-                    arco_presentation::ui::FontLocale::JaJp => {
-                        include_str!("../../../../../assets/user-agreement.ja_jp.txt")
-                    }
-                    arco_presentation::ui::FontLocale::EnUs => {
-                        include_str!("../../../../../assets/user-agreement.en_us.txt")
-                    }
-                },
+                &body,
             ));
         }
-        messages
+        Ok(messages)
     }
 
     pub(super) fn font_license(locale: arco_presentation::ui::FontLocale) -> Self {
-        Self::new(
-            Kind::Diagnostics,
-            Text::FontLicenses.get(locale),
-            concat!(
-                include_str!("../../../../../assets/fonts/README.md"),
-                "\n",
-                include_str!("../../../../../assets/fonts/OFL-Inter.txt"),
-                "\n",
-                include_str!("../../../../../assets/fonts/OFL-IBMPlex.txt"),
-                "\n",
-                include_str!("../../../../../assets/hud/NOTICE.txt"),
-                "\n",
-                include_str!("../../../../../assets/skins/Arco/Fonts/OFL-NotoSans.txt")
-            ),
-        )
+        let files = [
+            "fonts/README.md",
+            "fonts/OFL-Inter.txt",
+            "fonts/OFL-IBMPlex.txt",
+            "hud/NOTICE.txt",
+            "skins/Arco/Fonts/OFL-NotoSans.txt",
+        ];
+        let body = files
+            .map(|relative| {
+                assets::read_to_string(relative).unwrap_or_else(|error| error.to_string())
+            })
+            .join("\n");
+        Self::new(Kind::Diagnostics, Text::FontLicenses.get(locale), &body)
     }
     fn diagnostics(
         locale: arco_presentation::ui::FontLocale,
@@ -166,7 +158,7 @@ impl Message {
         }
     }
 
-    fn rect(&self, layout: &Layout) -> Rect {
+    pub(super) fn rect(&self, layout: &Layout) -> Rect {
         // A 74-unit title, up to 619 units of content and a 72-unit footer with right-aligned buttons.
         let content = (self.rows.len() as f32 * 36.).clamp(64., 619.);
         let height = (152. + content).min(layout.bounds.height - 12.).max(200.);
@@ -176,15 +168,6 @@ impl Message {
             795.,
             height,
         )
-    }
-    fn visible(&self, layout: &Layout) -> usize {
-        ((self.rect(layout).height - 152.) / 36.).max(1.) as usize
-    }
-    fn max_top(&self, layout: &Layout) -> usize {
-        self.rows.len().saturating_sub(self.visible(layout))
-    }
-    pub(super) fn set_fraction(&mut self, value: f32, layout: &Layout) {
-        self.top = (value * self.max_top(layout) as f32).round() as usize;
     }
 }
 
@@ -218,21 +201,40 @@ impl ViewportWindow {
             prefs.save(&self.preferences_path)?;
             self.preferences = prefs;
         }
+        let now = Instant::now();
+        if self.preferences.ui_motion
+            && let Some((layout, message)) = self.ui_layout(now).zip(self.messages.front())
+        {
+            let mut frame = Frame::new(None, None);
+            self.configure_ui_frame(&mut frame, &layout);
+            self.draw_message(&mut frame, &layout);
+            self.ui.closing_message = Some(super::motion::ClosingOverlay {
+                start: now,
+                motion: super::motion::OverlayMotion::Modal,
+                center: message.rect(&layout).center(),
+                paint: frame.paint,
+            });
+        }
         self.messages.pop_front();
+        self.ui.reset_scroll(ScrollKind::Message);
         if let Some(next) = self.messages.front_mut() {
-            next.appeared = Instant::now();
+            next.appeared = now;
         }
         self.window.request_redraw();
         Ok(())
     }
     pub(in crate::platform) fn scroll_message(&mut self, delta: isize) {
-        if let Some(layout) = self.ui_layout(Instant::now())
-            && let Some(msg) = self.messages.front_mut()
-        {
-            msg.top = msg
-                .top
-                .saturating_add_signed(delta)
-                .min(msg.max_top(&layout));
+        let now = Instant::now();
+        if let Some((layout, msg)) = self.ui_layout(now).zip(self.messages.front()) {
+            let max = (msg.rows.len() as f32 * MESSAGE_ROW
+                - message_list(msg.rect(&layout)).height)
+                .max(0.);
+            self.ui.scroll_mut(ScrollKind::Message).move_by(
+                delta as f32 * MESSAGE_ROW,
+                max,
+                now,
+                self.preferences.ui_motion,
+            );
             self.window.request_redraw();
         }
     }
@@ -242,32 +244,47 @@ impl ViewportWindow {
             return;
         };
         let rect = msg.rect(layout);
-        dialog_header(frame, layout, rect, msg.title);
-        let visible = msg.visible(layout);
-        let last = msg.max_top(layout);
-        let top = msg.top.min(last);
+        dialog_header(frame, rect, msg.title);
+        frame.dialog_footer(rect, 72.);
+        let list = message_list(rect);
+        let max = (msg.rows.len() as f32 * MESSAGE_ROW - list.height).max(0.);
+        let scroll = self.ui.scroll(ScrollKind::Message);
         let centered = msg.kind == Kind::Agreement;
-        let right_pad = if last > 0 { 33. } else { 8. };
-        let left_pad = if centered { right_pad } else { 8. };
-        for (i, line) in msg.rows.iter().skip(top).take(visible).enumerate() {
-            let row = Rect::new(
-                rect.x + left_pad,
-                rect.y + 74. + 36. * i as f32,
-                rect.width - left_pad - right_pad,
-                36.,
-            );
-            if centered {
-                frame.fitted_text(row, line, 30., frame.colors.text, Font::Regular);
-            } else {
-                frame.text(row, line, 30., frame.colors.text, Align::Left);
-            }
-        }
-        if last > 0 {
+        super::motion::scroll_rows(
+            frame,
+            list,
+            ScrollKind::Message,
+            scroll,
+            msg.rows.len(),
+            MESSAGE_ROW,
+            |frame, index, y| {
+                let row = Rect::new(list.x, y, list.width, MESSAGE_ROW);
+                let line = &msg.rows[index];
+                if centered {
+                    frame.fitted_text(
+                        row,
+                        line,
+                        tokens::FONT_CARD_TITLE,
+                        frame.colors.text,
+                        Font::Regular,
+                    );
+                } else {
+                    frame.text(
+                        row,
+                        line,
+                        tokens::FONT_CARD_TITLE,
+                        frame.colors.text,
+                        Align::Left,
+                    );
+                }
+            },
+        );
+        if max > 0. {
             frame.scrollbar(
-                Rect::new(rect.right() - 26., rect.y + 82., 19., rect.height - 164.),
+                Rect::new(rect.right() - 24., list.y, 19., list.height),
                 Action::MessageScroll,
-                top as f32 / last as f32,
-                visible as f32 / msg.rows.len() as f32,
+                scroll.offset(max) / max,
+                list.height / (msg.rows.len() as f32 * MESSAGE_ROW),
             );
         }
         if msg.kind == Kind::Agreement {
@@ -295,4 +312,15 @@ impl ViewportWindow {
             );
         }
     }
+}
+
+const MESSAGE_ROW: f32 = 36.;
+
+fn message_list(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x + 20.,
+        rect.y + 79.,
+        rect.width - 48.,
+        (rect.height - 153.).max(0.),
+    )
 }

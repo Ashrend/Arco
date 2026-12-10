@@ -100,8 +100,9 @@ impl GpuCounters {
             .buffer
             .as_mut_ptr()
             .cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-        // SAFETY: The aligned allocation has at least `bytes` bytes. PDH initializes the returned
-        // item records and their NUL-terminated names on success. The allocation outlives both.
+        // SAFETY: The buffer has item alignment and at least the requested byte size.
+        // A successful call writes `count` initialized records and their NUL-terminated names
+        // within that buffer. Keep the allocation live while reading either.
         if unsafe {
             PdhGetFormattedCounterArrayW(
                 self.counter,
@@ -114,7 +115,8 @@ impl GpuCounters {
         {
             return None;
         }
-        // SAFETY: The successful call returned `count` initialized items at the start of the buffer.
+        // SAFETY: On success, the returned byte size fits the allocation and includes all
+        // `count` initialized records at the aligned start of the buffer.
         let items = unsafe { slice::from_raw_parts(items, count as usize) };
         let mut engines = FxHashMap::<&[u16], f64>::default();
         for item in items {

@@ -376,7 +376,7 @@ impl Editor {
             };
         }
         if let Some(staging) = self.engine.staging() {
-            return match staging.source {
+            return match staging.source() {
                 StagingSource::ScriptPreview { .. } => "脚本预览",
                 StagingSource::AgentProposal { .. } => "AI 提议预览",
             };

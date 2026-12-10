@@ -1039,7 +1039,8 @@ mod tests {
         let native = dir.write("img/default_jacket_256.jpg", b"native");
         let legacy_bg = dir.write("Playfield/Background/BaseLight.png", b"legacy");
         let native_bg = dir.write("img/bg/base_light.png", b"native");
-        let wav = include_bytes!("../../../../assets/skins/Arco/Sound/Tap.wav");
+        let wav = crate::project::assets::read_bytes(crate::project::assets::DEFAULT_TAP).unwrap();
+        let wav = wav.as_slice();
         let legacy_sound = dir.write("Sound/Tap.wav", wav);
         let native_sound = dir.write("audio/tap.wav", wav);
         let assets = SkinAssets::load(&dir.preferences());

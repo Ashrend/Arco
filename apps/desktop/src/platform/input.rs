@@ -6,6 +6,10 @@ use super::ViewportWindow;
 
 impl ViewportWindow {
     pub(super) fn key(&mut self, key: KeyCode, repeat: bool, text: Option<&str>) {
+        if key == KeyCode::Escape && self.messages.is_empty() && self.cancel_unsaved_confirmation()
+        {
+            return;
+        }
         if key == KeyCode::Escape && self.chart.editor.cancel_note_drag() {
             self.update_status();
             return;

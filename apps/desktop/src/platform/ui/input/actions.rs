@@ -1,5 +1,6 @@
+use arco_presentation::ui::ScrollKind;
 use arco_presentation::ui::i18n::{self, Text};
-use std::time::Instant;
+use std::{path::PathBuf, time::Instant};
 
 use arco_chart::{SceneControl, Timing};
 use arco_editor::{
@@ -16,7 +17,7 @@ use crate::{
         edit_panel::parse_property,
         project_commands::invalid,
         system::open_path,
-        ui::{ExternalToolDraft, panels},
+        ui::{ExternalToolDraft, PendingUnsavedAction, panels},
     },
     project::{Difficulty, ProjectResult, SkinAssets, background_folder},
 };
@@ -36,7 +37,7 @@ impl ViewportWindow {
         };
         self.close_marking_menu();
         if self.ui.dropdown.is_some() && action != Action::Play && !is_dropdown(action) {
-            self.ui.dropdown = None;
+            self.set_ui_dropdown(None);
         }
         let result = if let Some(item) = menu_item {
             match item.availability {
@@ -85,16 +86,45 @@ impl ViewportWindow {
         let locale = self.preferences.ui_locale;
         match action {
             Action::SettingsPage(page) => {
-                if page == arco_presentation::ui::SettingsPage::RadialMenu
-                    && self.ui.panel == Some(Panel::Settings)
-                    && self.ui.settings_page == page
-                    && self.ui.radial.is_some()
-                {
+                let previous = self.ui.settings_page;
+                let now = std::time::Instant::now();
+                let pill = self.settings_pill(now);
+                let in_settings = matches!(
+                    self.ui.panel,
+                    Some(
+                        Panel::Settings
+                            | Panel::Skin
+                            | Panel::Volume
+                            | Panel::Hotkeys
+                            | Panel::Grid
+                    )
+                );
+                if in_settings && previous == page {
                     return Ok(());
                 }
-                self.show_ui_panel(page.panel());
-                self.ui.panel_opened = None;
+                if in_settings {
+                    self.ui.panel = Some(Panel::Settings);
+                    self.ui.focus = None;
+                    self.window.set_ime_allowed(false);
+                    self.ui.keyboard_focus = None;
+                    self.ui.rebind = None;
+                    self.ui.dropdown = None;
+                    self.ui.reset_scroll(ScrollKind::Panel);
+                    self.ui.reset_scroll(ScrollKind::Options);
+                    self.ui.reset_scroll(ScrollKind::Picker);
+                } else {
+                    self.show_ui_panel(Panel::Settings);
+                }
+                self.ui.settings_pill_from = if in_settings {
+                    pill
+                } else {
+                    Self::settings_page_index(page)
+                };
+                self.ui.settings_transition = self.preferences.ui_motion.then_some(now);
                 self.ui.settings_page = page;
+                if page == arco_presentation::ui::SettingsPage::Skin {
+                    self.reload_background_catalog();
+                }
                 if page == arco_presentation::ui::SettingsPage::RadialMenu {
                     self.open_radial_settings();
                 }
@@ -187,22 +217,20 @@ impl ViewportWindow {
             }
             Action::Camera => self.playfield.camera_mode = self.playfield.camera_mode.next(),
             Action::Exit => self.ui.exit = true,
-            Action::UndoClose => {
-                self.chart.save()?;
-                self.ui.exit = true;
-            }
-            Action::DiscardClose => {
-                self.confirm_close = true;
-                self.ui.exit = true;
-            }
+            Action::UndoClose => self.resolve_pending_unsaved(true)?,
+            Action::DiscardClose => self.resolve_pending_unsaved(false)?,
             Action::ToggleTime => self.ui.chart_clock = !self.ui.chart_clock,
             Action::Rate => self.chart.cycle_rate(),
-            Action::Difficulty(number) => self.switch_difficulty(number)?,
+            Action::Difficulty(number) => {
+                self.set_ui_dropdown(None);
+                self.switch_difficulty(number)?;
+            }
             Action::Show(Panel::Songlist) => self.open_songlist()?,
             Action::SonglistPage(page) => {
                 if let Some(draft) = &mut self.ui.songlist {
                     draft.page = page;
                 }
+                self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::SonglistDifficulty(index) => {
                 if let (Some(draft), Some(difficulty)) =
@@ -227,18 +255,15 @@ impl ViewportWindow {
             }
             Action::RefreshTiming => {
                 self.chart.refresh_timeline();
-                self.ui.scroll = 0;
+                self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::TimingTab(tab) => {
                 self.commit_field();
                 self.ui.dropdown = None;
-                self.ui.scroll = 0;
+                self.ui.reset_scroll(ScrollKind::Panel);
                 self.ui.timing_tab = tab;
             }
-            Action::Close => {
-                self.confirm_close = false;
-                self.close_ui_panel();
-            }
+            Action::Close => self.close_ui_panel(),
             Action::Create(tool) => self.chart.editor.select_creation_tool(tool),
             Action::IdleCreation => {
                 self.chart
@@ -269,11 +294,11 @@ impl ViewportWindow {
             Action::Group(group) => {
                 self.chart.editor.set_active_group(group)?;
                 self.ui.dropdown = None;
-                self.ui.scroll = 0;
+                self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::AddGroup => {
                 self.chart.editor.add_timing_group()?;
-                self.ui.scroll = 0;
+                self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::RemoveGroup(id) => {
                 self.show_ui_panel(Panel::DeleteGroup);
@@ -389,7 +414,8 @@ impl ViewportWindow {
                     "auto-audio-latency on"
                 })?
             }
-            Action::TimingGroupOptions
+            Action::DifficultyOptions
+            | Action::TimingGroupOptions
             | Action::SceneControlOptions
             | Action::PropertyOptions(_)
             | Action::Language
@@ -397,10 +423,23 @@ impl ViewportWindow {
             | Action::Fps
             | Action::AudioApi
             | Action::SkinSelect(_) => {
-                self.ui.dropdown = (self.ui.dropdown != Some(action)).then_some(action);
-                self.ui.scroll = 0;
+                self.set_ui_dropdown((self.ui.dropdown != Some(action)).then_some(action));
+                self.ui.dropdown_opened = self.ui.dropdown.map(|_| std::time::Instant::now());
+                self.ui.reset_scroll(ScrollKind::Options);
                 if let Action::SkinSelect(kind @ 1..=2) = action {
                     self.ui.skin_choices = SkinAssets::choices(&self.preferences, skin_kind(kind));
+                }
+                if self.ui.dropdown == Some(Action::DifficultyOptions) {
+                    self.ui.difficulty_files = self
+                        .chart
+                        .document
+                        .as_ref()
+                        .and_then(|document| document.project.as_ref())
+                        .map_or([false; 5], |project| {
+                            std::array::from_fn(|index| {
+                                project.root().join(format!("{index}.aff")).is_file()
+                            })
+                        });
                 }
                 if action == Action::AudioApi && self.ui.dropdown.is_some() {
                     self.ui.audio_apis = crate::project::audio_api_choices();
@@ -543,7 +582,10 @@ impl ViewportWindow {
                 self.ui.fault_count = Some(count);
                 open_path(&path)?;
             }
-            Action::Hotkey(index) => self.ui.rebind = Some(index),
+            Action::Hotkey(index) => {
+                self.ui.rebind = Some(index);
+                self.ui.rebind_started = Some(std::time::Instant::now());
+            }
             Action::ResetHotkeys => self.reset_hotkeys()?,
             Action::Recovery(index) => self.run_ui_command(if index == 0 {
                 "recover autosave"
@@ -554,6 +596,7 @@ impl ViewportWindow {
             Action::CreateMenu => {
                 if !self.chart.editor.creation_enabled() {
                     self.chart.editor.toggle_creation();
+                    self.ui.rebind_started = Some(std::time::Instant::now());
                 }
             }
             Action::MoreArcCurves | Action::DynamicMenuItem(_) | Action::CloseMarkingMenu => {}
@@ -632,7 +675,6 @@ impl ViewportWindow {
                     && let ScriptToolKind::Parameterized(specs) = &tool.kind
                 {
                     self.ui.external_tool = Some(ExternalToolDraft::new(index, specs));
-                    self.ui.scroll = index;
                 }
             }
             Action::RunExternalTool(index) => self.run_external_tool(index)?,
@@ -642,6 +684,8 @@ impl ViewportWindow {
             | Action::SpectrumGain
             | Action::SpectrumFloor
             | Action::SpectrumOpacity
+            | Action::PanelScroll
+            | Action::PickerScroll
             | Action::HotkeyScroll
             | Action::SkinScroll
             | Action::SettingsOptionsScroll
@@ -693,8 +737,14 @@ impl ViewportWindow {
     }
 
     fn pick_project(&mut self) -> ProjectResult<()> {
+        if !self.guard_document_replace(PendingUnsavedAction::PickProject)? {
+            return Ok(());
+        }
+        self.perform_pick_project()
+    }
+
+    fn perform_pick_project(&mut self) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        self.can_replace_document()?;
         if let Some(path) = self
             .file_dialog(Text::ChooseProjectFolder.get(locale))
             .pick_folder()
@@ -708,32 +758,71 @@ impl ViewportWindow {
 
     fn switch_difficulty(&mut self, number: u8) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        self.can_replace_document()?;
         let difficulty = Difficulty::new(number as usize)
             .ok_or_else(|| invalid(Text::DifficultyNotFound.get(locale)))?;
-        if self
-            .chart
-            .document
-            .as_ref()
-            .and_then(|document| document.project.as_ref())
-            .is_some_and(|project| project.difficulty == difficulty)
-        {
+        if is_current_difficulty(&self.chart, difficulty) {
             return Ok(());
         }
+        if !self.guard_document_replace(PendingUnsavedAction::SwitchDifficulty(difficulty))? {
+            return Ok(());
+        }
+        self.perform_difficulty_switch(difficulty)
+    }
+
+    fn perform_difficulty_switch(&mut self, difficulty: Difficulty) -> ProjectResult<()> {
         let chart = self.chart.switch(difficulty)?;
         self.queue_ui_chart(chart);
         Ok(())
     }
 
-    fn can_replace_document(&self) -> ProjectResult<()> {
-        let locale = self.preferences.ui_locale;
-        if self.chart.has_unsaved_file() {
-            return Err(invalid(
-                Text::SaveTheCurrentChartBeforeContinuing.get(locale),
-            ));
+    pub(in crate::platform) fn guard_document_replace(
+        &mut self,
+        pending: PendingUnsavedAction,
+    ) -> ProjectResult<bool> {
+        if let Some(pending) = replacement_confirmation(
+            &self.chart,
+            self.obs.is_recording(),
+            self.preferences.ui_locale,
+            pending,
+        )? {
+            self.show_unsaved_confirmation(pending);
+            return Ok(false);
         }
-        if self.obs.is_recording() {
-            return Err(invalid(Text::StopObsFirst.get(locale)));
+        Ok(true)
+    }
+
+    pub(in crate::platform) fn open_dropped_path(&mut self, path: PathBuf) -> ProjectResult<()> {
+        if self.guard_document_replace(PendingUnsavedAction::OpenPath(path.clone()))? {
+            self.perform_open_path(path);
+        }
+        Ok(())
+    }
+
+    fn perform_open_path(&mut self, path: PathBuf) {
+        match ChartView::open(Some(path), self.preferences.arcade_compat_mode) {
+            Ok(chart) => {
+                self.queue_ui_chart(chart);
+                self.announce_success(Text::Opened.get(self.preferences.ui_locale).into());
+            }
+            Err(error) => self.show_load_error(error.as_ref()),
+        }
+    }
+
+    fn resolve_pending_unsaved(&mut self, save_first: bool) -> ProjectResult<()> {
+        let pending = self
+            .ui
+            .prepare_unsaved_resolution(&mut self.chart, save_first)?;
+        self.close_ui_panel();
+        match pending {
+            PendingUnsavedAction::Quit => {
+                self.confirm_close = true;
+                self.ui.exit = true;
+            }
+            PendingUnsavedAction::SwitchDifficulty(difficulty) => {
+                self.perform_difficulty_switch(difficulty)?;
+            }
+            PendingUnsavedAction::PickProject => self.perform_pick_project()?,
+            PendingUnsavedAction::OpenPath(path) => self.perform_open_path(path),
         }
         Ok(())
     }
@@ -803,6 +892,9 @@ impl ViewportWindow {
             return Ok(());
         }
         let notice = self.execute_project_command(command)?;
+        if notice.is_empty() {
+            return Ok(());
+        }
         let name = trimmed.split_whitespace().next().unwrap_or("");
         if matches!(
             name,
@@ -816,6 +908,92 @@ impl ViewportWindow {
     }
 }
 
+fn is_current_difficulty(chart: &ChartView, difficulty: Difficulty) -> bool {
+    chart
+        .document
+        .as_ref()
+        .and_then(|document| document.project.as_ref())
+        .is_some_and(|project| project.difficulty == difficulty)
+}
+
+fn replacement_confirmation(
+    chart: &ChartView,
+    recording: bool,
+    locale: arco_presentation::ui::FontLocale,
+    pending: PendingUnsavedAction,
+) -> ProjectResult<Option<PendingUnsavedAction>> {
+    if recording {
+        return Err(invalid(Text::StopObsFirst.get(locale)));
+    }
+    Ok(chart.has_unsaved_file().then_some(pending))
+}
+
 fn skin_kind(index: u8) -> &'static str {
     ["", "theme", "note"][index as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::ui::UiState;
+    use arco_presentation::ui::FontLocale;
+    use std::fs;
+
+    #[test]
+    fn dirty_project_replacements_share_confirmation_and_save_choice() {
+        let root = std::env::temp_dir().join(format!("arco-ui-036-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        // PCM16 mono WAV with one silent sample.
+        fs::write(root.join("base.wav"), b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0").unwrap();
+        let mut chart = ChartView::open(Some(root.clone()), false).unwrap();
+        let source = chart.document.as_ref().unwrap().path().to_owned();
+        let current = chart
+            .document
+            .as_ref()
+            .unwrap()
+            .project
+            .as_ref()
+            .unwrap()
+            .difficulty;
+        let target = Difficulty::new((current.index() + 1) % Difficulty::COUNT).unwrap();
+        let switch = PendingUnsavedAction::SwitchDifficulty(target);
+        let mut ui = UiState::default();
+        chart.editor.set_audio_offset(12).unwrap();
+        assert!(is_current_difficulty(&chart, current));
+        assert!(!is_current_difficulty(&chart, target));
+        for request in [
+            switch.clone(),
+            PendingUnsavedAction::PickProject,
+            PendingUnsavedAction::OpenPath(source.clone()),
+        ] {
+            let pending =
+                replacement_confirmation(&chart, false, FontLocale::EnUs, request.clone()).unwrap();
+            ui.open_panel(Panel::Exit, pending);
+            assert_eq!(ui.panel, Some(Panel::Exit));
+            assert_eq!(ui.pending_unsaved, Some(request));
+            // Close and Escape both use the panel's cancellation path.
+            assert_eq!(ui.close_panel(), Some(Panel::Exit));
+            assert!(ui.pending_unsaved.is_none());
+            assert!(chart.has_unsaved_file());
+            assert!(is_current_difficulty(&chart, current));
+        }
+        assert!(replacement_confirmation(&chart, true, FontLocale::EnUs, switch.clone()).is_err());
+
+        for (save, expected_offset) in [(false, 0), (true, 12)] {
+            ui.open_panel(Panel::Exit, Some(switch.clone()));
+            let PendingUnsavedAction::SwitchDifficulty(target) =
+                ui.prepare_unsaved_resolution(&mut chart, save).unwrap()
+            else {
+                panic!("expected a difficulty switch");
+            };
+            ui.close_panel();
+            assert!(is_current_difficulty(
+                &chart.switch(target).unwrap(),
+                target
+            ));
+            let on_disk = arco_aff::decode(&fs::read(&source).unwrap()).unwrap();
+            assert_eq!(on_disk.chart.audio_offset.0, expected_offset);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

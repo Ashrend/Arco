@@ -6,11 +6,15 @@ mod theme;
 mod widgets;
 pub use theme::{FontLocale, Palette};
 
-pub use editor::{EditorHud, editor_hud, editor_toasts, welcome_card};
-pub use fluent::{FluentColumn, SegmentedItem, dialog_rect, split_horizontal, tokens};
+pub use editor::{
+    CUTOFF_SLOPE, CUTOFF_SPRITES, DIFFICULTY_OUTLINES, EditorHud, editor_hud, editor_toasts,
+    song_difficulty_cutoff, song_info_left, welcome_card,
+};
+pub use fluent::{FluentColumn, SegmentedItem, dialog_rect, drawer_rect, split_horizontal, tokens};
 pub use layout::{Layout, Rect, Sector};
 pub use widgets::{
-    Action, Align, Color, EditMark, Elevation, Font, Frame, Hit, Paint, Panel, RADIUS_CARD,
-    RADIUS_CONTROL, RadialAction, RadialField, SettingsPage, SonglistField, SonglistPage, Sprite,
-    TextEffect, TextField, Thumbnail, TimingPanelTab, ToastKind, ToastView,
+    Action, Align, Color, Corners, EditMark, Elevation, Font, Frame, Hit, LayerTransform, Paint,
+    Panel, RADIUS_CARD, RADIUS_CONTROL, RadialAction, RadialField, ScrollKind, ScrollRegion,
+    SettingsPage, SonglistField, SonglistPage, Sprite, SurfaceKind, TextEffect, TextField,
+    Thumbnail, TimingPanelTab, ToastKind, ToastView,
 };

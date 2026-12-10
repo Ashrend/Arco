@@ -21,6 +21,16 @@ use arco_presentation::playfield::Preview;
 
 const SCRUB_AUDIO_INTERVAL: Duration = Duration::from_millis(40);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourceTimeMs(pub i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrubAudio {
+    Idle,
+    Submitted { at: Instant },
+    Pending { last_submit: Instant },
+}
+
 pub(super) struct ChartView {
     pub editor: Editor,
     pub(super) import_warnings: Vec<arco_aff::Diagnostic>,
@@ -39,8 +49,7 @@ pub(super) struct ChartView {
     analysis_job: Option<AnalysisJob>,
     pub(super) analyzed_audio: Option<std::sync::Arc<AnalyzedAudio>>,
     pending_latency_alignment: bool,
-    last_scrub_audio: Option<Instant>,
-    pending_scrub_audio: bool,
+    scrub_audio: ScrubAudio,
     #[cfg(test)]
     seek_commits: usize,
     pub sort_mode: SortMode,
@@ -113,8 +122,7 @@ impl ChartView {
             analysis_job,
             analyzed_audio: None,
             pending_latency_alignment: false,
-            last_scrub_audio: None,
-            pending_scrub_audio: false,
+            scrub_audio: ScrubAudio::Idle,
             #[cfg(test)]
             seek_commits: 0,
             sort_mode: SortMode::Timing,
@@ -247,7 +255,7 @@ impl ChartView {
             self.staging_timeline = None;
             return;
         };
-        let version = overlay.version;
+        let version = overlay.version();
         let velocity = self.preferences.velocity;
         if self
             .staging_timeline
@@ -256,7 +264,7 @@ impl ChartView {
         {
             return;
         }
-        let timeline = timeline_for(self.document.as_ref(), &overlay.preview_chart, velocity)
+        let timeline = timeline_for(self.document.as_ref(), overlay.preview_chart(), velocity)
             .with_render_chart(self.editor.chart());
         self.staging_timeline = Some((version, velocity, timeline));
     }
@@ -340,15 +348,16 @@ impl ChartView {
     }
 
     pub fn shutter_sound(&mut self, opens: bool) {
-        let (sound, fallback): (_, &'static [u8]) = if opens {
+        use crate::project::assets;
+        let (sound, fallback) = if opens {
             (
                 self.sounds.shutter_open.as_ref(),
-                include_bytes!("../../../../assets/skins/Arco/Sound/ShutterOpen.wav"),
+                assets::DEFAULT_SHUTTER_OPEN,
             )
         } else {
             (
                 self.sounds.shutter_close.as_ref(),
-                include_bytes!("../../../../assets/skins/Arco/Sound/ShutterClose.wav"),
+                assets::DEFAULT_SHUTTER_CLOSE,
             )
         };
         if let Err(error) = self.audio.interface_sound(sound, fallback) {
@@ -375,12 +384,14 @@ impl ChartView {
         self.transport.time()
     }
 
-    pub fn source_time(&self) -> i64 {
-        self.time().0 + self.editor.chart().audio_offset.0
+    /// Returns milliseconds relative to source audio zero, with negative values before it.
+    pub fn source_time(&self) -> SourceTimeMs {
+        SourceTimeMs(self.time().0 + self.editor.chart().audio_offset.0)
     }
 
-    pub fn seek_source(&mut self, time: i64) {
-        self.seek(time.saturating_sub(self.editor.chart().audio_offset.0));
+    /// Seeks in milliseconds relative to source audio zero. Negative values target the lead-in before clamping to the chart's seek range.
+    pub fn seek_source(&mut self, time: SourceTimeMs) {
+        self.seek(time.0.saturating_sub(self.editor.chart().audio_offset.0));
     }
 
     pub fn end_time(&self) -> i64 {
@@ -517,9 +528,9 @@ impl ChartView {
         if !self.is_playing() {
             return;
         }
-        if self.pending_scrub_audio {
+        if let ScrubAudio::Pending { last_submit } = self.scrub_audio {
             // Keep the new visual position while the device still has the previous seek.
-            if retry_audio && self.scrub_audio_due(now) {
+            if retry_audio && now.saturating_duration_since(last_submit) >= SCRUB_AUDIO_INTERVAL {
                 self.submit_scrub_audio(now);
             }
             return;
@@ -568,8 +579,7 @@ impl ChartView {
     fn stop_playback_audio(&mut self) {
         self.audio.stop();
         self.pending_latency_alignment = false;
-        self.last_scrub_audio = None;
-        self.pending_scrub_audio = false;
+        self.scrub_audio = ScrubAudio::Idle;
         self.track_phase_sample = None;
     }
 
@@ -773,8 +783,7 @@ impl ChartView {
     }
 
     pub fn seek(&mut self, time: i64) {
-        self.last_scrub_audio = None;
-        self.pending_scrub_audio = false;
+        self.scrub_audio = ScrubAudio::Idle;
         self.seek_transport(time, Instant::now());
         if self.is_playing() {
             self.start_audio(true);
@@ -784,29 +793,30 @@ impl ChartView {
     pub fn seek_scrub(&mut self, time: i64) {
         let now = Instant::now();
         self.seek_transport(time, now);
-        if self.is_playing() {
-            self.pending_scrub_audio = true;
-            if self.scrub_audio_due(now) {
+        if !self.is_playing() {
+            return;
+        }
+        match self.scrub_audio {
+            ScrubAudio::Submitted { at: last_submit } | ScrubAudio::Pending { last_submit }
+                if now.saturating_duration_since(last_submit) < SCRUB_AUDIO_INTERVAL =>
+            {
+                self.scrub_audio = ScrubAudio::Pending { last_submit };
+            }
+            ScrubAudio::Idle | ScrubAudio::Submitted { .. } | ScrubAudio::Pending { .. } => {
                 self.submit_scrub_audio(now);
             }
         }
     }
 
     pub fn finish_scrub(&mut self) {
-        if self.pending_scrub_audio && self.is_playing() {
+        if matches!(self.scrub_audio, ScrubAudio::Pending { .. }) && self.is_playing() {
             self.submit_scrub_audio(Instant::now());
         }
-        self.last_scrub_audio = None;
-        self.pending_scrub_audio = false;
-    }
-
-    fn scrub_audio_due(&self, now: Instant) -> bool {
-        self.last_scrub_audio
-            .is_none_or(|last| now.saturating_duration_since(last) >= SCRUB_AUDIO_INTERVAL)
+        self.scrub_audio = ScrubAudio::Idle;
     }
 
     fn submit_scrub_audio(&mut self, now: Instant) {
-        self.last_scrub_audio = Some(now);
+        self.scrub_audio = ScrubAudio::Submitted { at: now };
         self.transport.seek(self.time(), now);
         self.start_audio(true);
     }
@@ -823,7 +833,9 @@ impl ChartView {
     }
 
     fn start_audio(&mut self, include_start: bool) {
-        self.pending_scrub_audio = false;
+        if let ScrubAudio::Pending { last_submit } = self.scrub_audio {
+            self.scrub_audio = ScrubAudio::Submitted { at: last_submit };
+        }
         self.pending_latency_alignment = false;
         self.transport
             .set_source_zero(ChartTimeMs(-self.source_offset()));
@@ -1020,25 +1032,35 @@ mod tests {
         let mut view = ChartView::from_open(None, decoded);
         view.play(Instant::now());
         view.seek_scrub(1000);
-        assert!(!view.pending_scrub_audio);
-        let submitted = view.last_scrub_audio.unwrap();
+        let ScrubAudio::Submitted { at: submitted } = view.scrub_audio else {
+            panic!("first scrub must submit audio immediately");
+        };
         // Use a future marker so OS scheduling cannot expire the coalescing window.
         let marker = submitted + Duration::from_secs(10);
-        view.last_scrub_audio = Some(marker);
+        view.scrub_audio = ScrubAudio::Submitted { at: marker };
         view.seek_scrub(400);
         view.seek_scrub(800);
         view.advance(marker + Duration::from_millis(39));
         assert_eq!(view.time(), ChartTimeMs(800));
-        assert!(view.pending_scrub_audio);
+        assert_eq!(
+            view.scrub_audio,
+            ScrubAudio::Pending {
+                last_submit: marker
+            }
+        );
         view.advance(marker + Duration::from_millis(40));
-        assert!(!view.pending_scrub_audio);
+        assert_eq!(
+            view.scrub_audio,
+            ScrubAudio::Submitted {
+                at: marker + Duration::from_millis(40)
+            },
+        );
         assert_eq!(view.transport.start(), Some(ChartTimeMs(800)));
         view.seek_scrub(900);
-        assert!(view.pending_scrub_audio);
+        assert!(matches!(view.scrub_audio, ScrubAudio::Pending { .. }));
         view.finish_scrub();
         assert_eq!(view.time(), ChartTimeMs(900));
-        assert!(!view.pending_scrub_audio);
-        assert!(view.last_scrub_audio.is_none());
+        assert_eq!(view.scrub_audio, ScrubAudio::Idle);
     }
 
     #[test]

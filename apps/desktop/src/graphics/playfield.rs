@@ -332,22 +332,6 @@ impl PlayfieldPass {
         self.skin.background_aspect
     }
 
-    /// Draw the staged geometry into the target.
-    #[cfg(test)]
-    pub fn encode(
-        &mut self,
-        device: &gpu::Device,
-        target: &gpu::TextureView,
-        depth: &gpu::TextureView,
-        frame: &PlayfieldFrame<'_>,
-    ) -> gpu::CommandBuffer {
-        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
-            label: Some("Playfield encoder"),
-        });
-        self.encode_into(&mut encoder, device, target, depth, frame);
-        encoder.finish()
-    }
-
     pub(super) fn encode_into(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
@@ -586,22 +570,6 @@ impl PlayfieldPass {
             draw_calls += 1;
         }
         draw_calls
-    }
-
-    #[cfg(test)]
-    pub(super) fn last_draw_calls(&self) -> usize {
-        self.last_draw_calls
-    }
-
-    #[cfg(test)]
-    pub(super) fn staged_mesh_size(&self) -> (usize, usize) {
-        (
-            self.staging.len(),
-            self.staging.len() * size_of::<GpuVertex>()
-                + self.indices.len() * size_of::<u32>()
-                + self.arc_taps.instance_bytes()
-                + self.note_quads.instance_bytes(),
-        )
     }
 
     /// Upload the geometry and camera when they changed; returns whether the GPU inputs moved.

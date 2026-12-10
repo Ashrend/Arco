@@ -9,42 +9,49 @@ use arco_editor::{CommandArgs, Editor, ParamSpec, ParamType, Tool};
 use arco_presentation::{
     playfield::PlayfieldFrame,
     ui::{
-        Action, Align, EditMark, EditorHud, Elevation, Font, Frame, Layout, Panel, Rect, Sprite,
-        TextEffect, TextField, TimingPanelTab, editor_hud,
+        Action, Align, EditMark, EditorHud, Elevation, Font, Frame, Layout, Panel, Rect,
+        ScrollKind, Sprite, TextEffect, TextField, TimingPanelTab, editor_hud,
     },
 };
 use winit::keyboard::KeyCode;
 
 use super::{ChartView, ViewportWindow};
 
-#[cfg(all(test, windows))]
-mod background_probe;
 mod hotkeys;
 mod input;
 mod message;
 mod motion;
 mod panels;
-#[cfg(all(test, windows))]
-mod performance_probe;
-#[cfg(all(test, windows))]
-mod play_toggle_test;
 pub(super) mod radial;
 mod scene_control;
 mod songlist;
-#[cfg(all(test, windows))]
-mod spectrum_probe;
-#[cfg(all(test, windows))]
-mod text_probe;
 pub(super) use message::Message;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingUnsavedAction {
+    Quit,
+    SwitchDifficulty(crate::project::Difficulty),
+    PickProject,
+    OpenPath(std::path::PathBuf),
+}
 
 #[derive(Default)]
 pub(super) struct UiState {
     panel: Option<Panel>,
+    pub(super) pending_unsaved: Option<PendingUnsavedAction>,
     keyboard_focus: Option<Action>,
     settings_transition: Option<Instant>,
+    settings_pill_from: f32,
+    closing_panel: Option<motion::ClosingOverlay>,
+    closing_message: Option<motion::ClosingOverlay>,
+    closing_menu: Option<motion::ClosingOverlay>,
+    dropdown_opened: Option<Instant>,
+    scrolls: [motion::SmoothScroll; 4],
     panel_opened: Option<Instant>,
     startup: Option<Instant>,
     button_motion: Option<motion::ButtonMotion>,
+    hover_motion: motion::HoverMotion,
+    segment_motion: Option<(Action, usize, Instant)>,
     settings_page: arco_presentation::ui::SettingsPage,
     audio_apis: Vec<crate::project::AudioApiChoice>,
     focus: Option<input::TextInput>,
@@ -58,14 +65,14 @@ pub(super) struct UiState {
     ignore_held_playback: bool,
     scroll_repeat: Option<hotkeys::ScrollRepeat>,
     dropdown: Option<Action>,
-    scroll: usize,
+    difficulty_files: [bool; 5],
+    difficulty_menu_closing: Option<(Instant, f32)>,
     external_tool: Option<ExternalToolDraft>,
     timing_tab: TimingPanelTab,
     scene_control_kind: u8,
     skin_choices: Vec<String>,
     skin_backgrounds: Vec<crate::project::BackgroundChoice>,
     skin_search: String,
-    skin_page: usize,
     menu: Option<MarkingMenu>,
     menu_items: Vec<super::radial_menu::MenuItem>,
     menu_joints: Vec<[f32; 2]>,
@@ -78,6 +85,7 @@ pub(super) struct UiState {
     fault_count: Option<usize>,
     songlist: Option<songlist::SonglistDraft>,
     rebind: Option<u8>,
+    rebind_started: Option<Instant>,
     held_keys: HashSet<KeyCode>,
     last_combo: u64,
     /// The last combo above 0, kept for EditorHud compatibility.
@@ -365,44 +373,42 @@ impl ViewportWindow {
         )
     }
 
-    pub(super) fn ui_frame(&self, layout: &Layout) -> Frame {
-        self.build_ui_frame(layout, false)
+    pub(super) fn ui_frame_at(&self, layout: &Layout, now: Instant) -> Frame {
+        self.build_ui_frame(layout, now, false)
     }
 
     /// Pointer paths only need the hit regions, so they skip the paint list and every text it formats.
     pub(super) fn ui_hit_frame(&self, layout: &Layout) -> Frame {
-        self.build_ui_frame(layout, true)
+        self.build_ui_frame(layout, Instant::now(), true)
     }
 
-    fn build_ui_frame(&self, layout: &Layout, hits_only: bool) -> Frame {
+    fn build_ui_frame(&self, layout: &Layout, now: Instant, hits_only: bool) -> Frame {
         let pointer = self.pointer.map(|point| layout.logical_point(point));
         let mut frame = if hits_only {
             Frame::hits_only(pointer, self.ui.pressed)
         } else {
             Frame::new(pointer, self.ui.pressed)
         };
-        frame.font_locale = self.preferences.ui_locale;
-        if !hits_only {
-            if self.preferences.ui_motion {
-                frame.feedback = self
+        self.configure_ui_frame(&mut frame, layout);
+        if self.preferences.ui_motion {
+            frame.dropdown_motion = if self.ui.dropdown.is_some() {
+                motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150)).powi(3)
+            } else {
+                0.
+            };
+            if !hits_only {
+                frame.feedback = self.ui.button_motion.map(|motion| motion.sample(now));
+                frame.toggle_motion = self
                     .ui
                     .button_motion
-                    .map(|motion| motion.sample(Instant::now()));
-            }
-            let dark = self
-                .preferences
-                .appearance
-                .dark(self.window.theme() == Some(winit::window::Theme::Dark));
-            frame.colors = if dark {
-                arco_presentation::ui::Palette::DARK
-            } else {
-                arco_presentation::ui::Palette::LIGHT
-            };
-            if self.preferences.mica {
-                frame.material = Some(if dark {
-                    Sprite::MicaDark
-                } else {
-                    Sprite::MicaLight
+                    .and_then(|motion| motion.toggle_sample(now));
+                frame.hover = Some(self.ui.hover_motion.sample(now));
+                frame.segment_motion = self.ui.segment_motion.map(|(action, from, start)| {
+                    (
+                        action,
+                        from,
+                        motion::remaining(Some(start), now, Duration::from_millis(170)).powi(3),
+                    )
                 });
             }
         }
@@ -412,6 +418,11 @@ impl ViewportWindow {
             .as_ref()
             .and_then(|doc| doc.project.as_ref());
         let meta = project.map(|project| &project.metadata);
+        let rating = project.map_or_else(Default::default, |project| {
+            project
+                .metadata
+                .difficulty_rating_display(project.difficulty)
+        });
         let offset = self.chart.editor.chart().audio_offset.0;
         let (start, end) = self.chart.seek_bar_range();
         let progress = if end > start {
@@ -435,14 +446,12 @@ impl ViewportWindow {
         };
         let score = self.chart.score();
         let combo_pulse = self.ui.combo_pulsed.map_or(0.0, |started| {
-            let t = (Instant::now()
-                .saturating_duration_since(started)
-                .as_secs_f32()
+            let t = (now.saturating_duration_since(started).as_secs_f32()
                 / COMBO_PULSE_TIME.as_secs_f32())
             .clamp(0.0, 1.0);
             (1.0 - t).powi(2)
         });
-        let startup = self.entrance(self.ui.startup);
+        let startup = self.entrance(self.ui.startup, now);
         let state = EditorHud {
             spectrum: self.preferences.spectrum.enabled,
             chrome_opacity: 1. - 0.38 * startup * startup,
@@ -455,7 +464,7 @@ impl ViewportWindow {
             clock: if self.ui.chart_clock {
                 self.chart.time().0
             } else {
-                self.chart.source_time()
+                self.chart.source_time().0
             },
             chart_clock: self.ui.chart_clock,
             progress,
@@ -471,25 +480,16 @@ impl ViewportWindow {
             group,
             title: meta.and_then(|meta| meta.title.as_deref()).unwrap_or(""),
             artist: meta.and_then(|meta| meta.artist.as_deref()).unwrap_or(""),
-            rating: project
-                .and_then(|project| {
-                    project
-                        .metadata
-                        .difficulties
-                        .get(project.difficulty.index())?
-                        .as_ref()?
-                        .rating
-                        .as_deref()
-                })
-                .unwrap_or(""),
+            rating: &rating,
             difficulty: project.map(|project| project.difficulty.index()),
+            difficulty_menu_open: self.ui.dropdown == Some(Action::DifficultyOptions),
             can_undo: self.chart.editor.can_undo(),
             can_redo: self.chart.editor.can_redo(),
             watch: self.chart.is_watching(),
             auto: self.preferences.auto,
             sort_by_type: self.preferences.chart_sort_mode != 0,
             mcp_active: self.mcp_bridge.is_some(),
-            external_tools_open: self.ui.panel == Some(Panel::ExternalTools),
+            active_panel: self.ui.panel,
             has_proposal: self.chart.editor.staging().is_some(),
             focused: focused
                 .as_ref()
@@ -497,27 +497,26 @@ impl ViewportWindow {
         };
         editor_hud(&mut frame, layout, &state);
         if !state.chart_loaded && layout.player < 1. {
-            frame.slide_layer(
-                [0., 24. * layout.player],
-                1. - layout.player,
+            let ease = startup * startup;
+            frame.motion_layer(
+                [0., 24. * layout.player + 12. * ease],
+                [0.; 2],
+                1.,
+                (1. - layout.player) * (1. - 0.36 * ease),
                 !self.ui.playback.player && layout.player < 0.01,
-                |frame| {
-                    frame.entrance_layer(layout.bounds, startup, |frame| {
-                        arco_presentation::ui::welcome_card(frame, layout)
-                    });
-                },
+                |frame| arco_presentation::ui::welcome_card(frame, layout),
             );
         }
-        if layout.player < 1. {
-            self.draw_ui_panels(&mut frame, layout);
+        if layout.player < 1. || self.ui.panel == Some(Panel::Exit) {
+            self.draw_ui_panels(&mut frame, layout, now);
         }
         arco_presentation::ui::editor_toasts(
             &mut frame,
             layout,
-            self.toasts.views(self.preferences.ui_motion),
+            self.toasts.views(now, self.preferences.ui_motion),
         );
         if let Some(shutter) = &self.ui.shutter {
-            let amount = shutter.amount(Instant::now());
+            let amount = shutter.amount(now);
             // Size the shutter against the 1280 px design width.
             let scale = layout.bounds.width / 1280.0;
             let [left, right] = [1216. * scale, 425. * scale];
@@ -532,11 +531,23 @@ impl ViewportWindow {
             );
             frame.block(layout.bounds);
         }
+        if let Some(closing) = &self.ui.closing_message {
+            closing.draw(&mut frame, layout, now);
+        }
         if let Some(message) = self.messages.front() {
-            let opening = self.entrance(Some(message.appeared)).max(startup);
-            frame.entrance_layer(layout.bounds, opening, |frame| {
-                self.draw_message(frame, layout)
+            let motion = motion::OverlayMotion::Modal;
+            let opening = self.overlay_amount(motion, Some(message.appeared), now);
+            frame.motion_layer([0.; 2], [0.; 2], 1., 1. - opening, true, |frame| {
+                frame.scrim(layout.bounds)
             });
+            motion.draw(
+                &mut frame,
+                layout,
+                message.rect(layout).center(),
+                opening,
+                false,
+                |frame| self.draw_message(frame, layout),
+            );
         }
         if layout.player == 0.
             && let Some(action) = self.ui.keyboard_focus
@@ -544,6 +555,42 @@ impl ViewportWindow {
             frame.focus_ring(action);
         }
         frame
+    }
+
+    fn configure_ui_frame(&self, frame: &mut Frame, layout: &Layout) {
+        frame.font_locale = self.preferences.ui_locale;
+        frame.materials = self.preferences.mica;
+        frame.allow_acrylic = layout.player < 1.;
+        frame.desktop_scale = layout.scale;
+        frame.colors = if self
+            .preferences
+            .appearance
+            .dark(self.window.theme() == Some(winit::window::Theme::Dark))
+        {
+            arco_presentation::ui::Palette::DARK
+        } else {
+            arco_presentation::ui::Palette::LIGHT
+        };
+    }
+
+    fn overlay_amount(
+        &self,
+        motion: motion::OverlayMotion,
+        opened: Option<Instant>,
+        now: Instant,
+    ) -> f32 {
+        if self.preferences.ui_motion {
+            motion::remaining(opened, now, motion.duration(false)).powi(4)
+        } else {
+            0.
+        }
+    }
+
+    pub(super) fn update_control_hover(&mut self, now: Instant, action: Option<Action>) {
+        if self.preferences.ui_motion && !self.ui.scrolls.iter().any(|scroll| scroll.is_animating())
+        {
+            self.ui.hover_motion.set(action, now);
+        }
     }
 
     pub(super) fn refresh_toast_hover(&mut self, now: Instant) {
@@ -557,7 +604,7 @@ impl ViewportWindow {
             arco_presentation::ui::editor_toasts(
                 &mut frame,
                 &layout,
-                self.toasts.views(self.preferences.ui_motion),
+                self.toasts.views(now, self.preferences.ui_motion),
             );
             match frame.hit(point)?.action? {
                 Action::DismissToast(id) => Some(id),
@@ -570,7 +617,9 @@ impl ViewportWindow {
     pub(super) fn ui_blocks_input(&self) -> bool {
         !self.messages.is_empty()
             || self.ui.focus.is_some()
-            || self.ui.panel.is_some()
+            || self.ui.panel.is_some_and(|panel| {
+                motion::OverlayMotion::panel(panel) == motion::OverlayMotion::Modal
+            })
             || self.ui.menu.is_some()
             || self.ui.shutter.is_some()
     }
@@ -584,15 +633,11 @@ impl ViewportWindow {
                 .ui
                 .combo_pulsed
                 .is_some_and(|started| now.saturating_duration_since(started) < COMBO_PULSE_TIME)
-            || self
-                .ui
-                .menu
-                .is_some_and(|menu| now.saturating_duration_since(menu.entered) < MENU_FADE)
     }
 
-    fn entrance(&self, start: Option<Instant>) -> f32 {
+    fn entrance(&self, start: Option<Instant>, now: Instant) -> f32 {
         if self.preferences.ui_motion {
-            motion::remaining(start, Instant::now(), motion::ENTRANCE)
+            motion::remaining(start, now, motion::ENTRANCE)
         } else {
             0.
         }
@@ -602,24 +647,85 @@ impl ViewportWindow {
     }
     pub(super) fn desktop_animates(&self, now: Instant) -> bool {
         self.preferences.ui_motion
-            && (self.ui.button_motion.is_some_and(|m| m.active(now))
+            && (self.toasts.animates(now)
+                || self.ui.button_motion.is_some_and(|m| m.active(now))
+                || self.ui.hover_motion.active(now)
+                || self
+                    .ui
+                    .menu
+                    .is_some_and(|menu| now.saturating_duration_since(menu.entered) < MENU_FADE)
+                || self.ui.segment_motion.is_some_and(|(_, _, start)| {
+                    now.saturating_duration_since(start) < Duration::from_millis(170)
+                })
+                || self.ui.scrolls.iter().any(|scroll| scroll.is_animating())
                 || [
-                    self.ui.panel_opened,
-                    self.ui.startup,
-                    self.messages.front().map(|m| m.appeared),
+                    &self.ui.closing_panel,
+                    &self.ui.closing_menu,
+                    &self.ui.closing_message,
                 ]
                 .into_iter()
-                .any(|start| motion::remaining(start, now, motion::ENTRANCE) > 0.)
+                .flatten()
+                .any(|overlay| overlay.active(now))
+                || self.difficulty_menu_close_amount(now).is_some()
+                || self.ui.dropdown.is_some()
+                    && motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150))
+                        > 0.
+                || self.ui.panel.is_some_and(|panel| {
+                    self.overlay_amount(
+                        motion::OverlayMotion::panel(panel),
+                        self.ui.panel_opened,
+                        now,
+                    ) > 0.
+                })
+                || self.entrance(self.ui.startup, now) > 0.
+                || self.messages.front().is_some_and(|message| {
+                    self.overlay_amount(motion::OverlayMotion::Modal, Some(message.appeared), now)
+                        > 0.
+                })
+                || self.ui.rebind.is_some()
+                    && self.ui.rebind_started.is_some_and(|start| {
+                        now.saturating_duration_since(start) < Duration::from_millis(900)
+                    })
                 || self.settings_animates(now))
     }
     pub(super) fn settings_animates(&self, now: Instant) -> bool {
         self.preferences.ui_motion
             && self.ui.settings_transition.is_some_and(|start| {
-                now.saturating_duration_since(start) < Duration::from_millis(140)
+                now.saturating_duration_since(start) < Duration::from_millis(180)
             })
     }
     pub(super) fn update_ui_mode(&mut self, now: Instant) {
         self.update_shutter(now);
+        let animate = self.preferences.ui_motion;
+        self.ui.hover_motion.expire(now);
+        if !animate
+            || self.ui.segment_motion.is_some_and(|(_, _, start)| {
+                now.saturating_duration_since(start) >= Duration::from_millis(170)
+            })
+        {
+            self.ui.segment_motion = None;
+        }
+        let scrolling = self.ui.scrolls.iter().any(|scroll| scroll.is_animating());
+        for scroll in &mut self.ui.scrolls {
+            scroll.tick(now, animate);
+        }
+        if animate && scrolling && !self.ui.scrolls.iter().any(|scroll| scroll.is_animating()) {
+            let action = self.pointer.and_then(|pointer| {
+                let layout = self.ui_layout(now)?;
+                let frame = self.build_ui_frame(&layout, now, true);
+                frame.hit(layout.logical_point(pointer))?.action
+            });
+            self.update_control_hover(now, action);
+        }
+        for closing in [
+            &mut self.ui.closing_panel,
+            &mut self.ui.closing_menu,
+            &mut self.ui.closing_message,
+        ] {
+            if !animate || closing.as_ref().is_some_and(|overlay| !overlay.active(now)) {
+                *closing = None;
+            }
+        }
         let score = self.chart.score();
         self.ui
             .score_roll
@@ -666,6 +772,8 @@ impl ViewportWindow {
     }
 
     pub(super) fn queue_ui_chart(&mut self, chart: ChartView) {
+        self.ui.dropdown = None;
+        self.ui.difficulty_menu_closing = None;
         self.close_ui_panel();
         self.chart.pause(Instant::now());
         self.chart.editor.cancel();
@@ -675,6 +783,24 @@ impl ViewportWindow {
             chart: Box::new(chart),
         });
         self.window.request_redraw();
+    }
+
+    fn set_ui_dropdown(&mut self, next: Option<Action>) {
+        let now = Instant::now();
+        self.ui.difficulty_menu_closing = (self.preferences.ui_motion
+            && self.ui.dropdown == Some(Action::DifficultyOptions)
+            && next.is_none())
+        .then(|| {
+            let start = motion::remaining(self.ui.dropdown_opened, now, Duration::from_millis(150));
+            (now, start.powi(3))
+        });
+        self.ui.dropdown = next;
+    }
+
+    fn difficulty_menu_close_amount(&self, now: Instant) -> Option<f32> {
+        let (started, initial) = self.ui.difficulty_menu_closing?;
+        let remaining = motion::remaining(Some(started), now, Duration::from_millis(150));
+        (remaining > 0.).then_some(1. - (1. - initial) * remaining.powi(3))
     }
 
     pub(in crate::platform) fn is_player_mode(&self) -> bool {
@@ -690,6 +816,20 @@ impl ViewportWindow {
     }
 
     pub(super) fn close_marking_menu(&mut self) {
+        let now = Instant::now();
+        if self.preferences.ui_motion
+            && let (Some(menu), Some(layout)) = (self.ui.menu, self.ui_layout(now))
+        {
+            let mut frame = Frame::new(None, None);
+            self.configure_ui_frame(&mut frame, &layout);
+            self.draw_marking_menu(&mut frame, &layout, menu);
+            self.ui.closing_menu = Some(motion::ClosingOverlay {
+                start: now,
+                motion: motion::OverlayMotion::Wheel,
+                center: menu.origin,
+                paint: frame.paint,
+            });
+        }
         self.ui.menu = None;
         self.ui.menu_hover = None;
         self.ui.menu_items.clear();
@@ -750,6 +890,7 @@ impl ViewportWindow {
             chart_clock: self.ui.chart_clock,
             ..UiState::default()
         };
+        self.confirm_close = false;
         self.window.set_ime_allowed(false);
     }
 
@@ -780,6 +921,8 @@ impl ViewportWindow {
             return;
         }
         if full_window {
+            self.ui.dropdown = None;
+            self.ui.difficulty_menu_closing = None;
             self.close_ui_panel();
             self.close_marking_menu();
             self.ui.held = None;
@@ -835,10 +978,27 @@ impl ViewportWindow {
             )
     }
 
-    pub(super) fn show_ui_panel(&mut self, panel: Panel) {
+    pub(super) fn show_unsaved_confirmation(&mut self, pending: PendingUnsavedAction) {
+        self.close_marking_menu();
+        self.open_ui_panel(Panel::Exit, Some(pending));
+    }
+
+    pub(super) fn cancel_unsaved_confirmation(&mut self) -> bool {
+        if self.ui.panel != Some(Panel::Exit) {
+            return false;
+        }
         self.close_ui_panel();
-        self.ui.panel = Some(panel);
-        self.ui.panel_opened = Some(Instant::now());
+        self.update_status();
+        true
+    }
+
+    pub(super) fn show_ui_panel(&mut self, panel: Panel) {
+        self.open_ui_panel(panel, None);
+    }
+
+    fn open_ui_panel(&mut self, panel: Panel, pending: Option<PendingUnsavedAction>) {
+        self.close_ui_panel();
+        self.ui.open_panel(panel, pending);
         if matches!(
             panel,
             Panel::Settings | Panel::Grid | Panel::Hotkeys | Panel::Volume | Panel::Skin
@@ -854,6 +1014,7 @@ impl ViewportWindow {
             Panel::Grid => SettingsPage::Editing,
             _ => SettingsPage::Appearance,
         };
+        self.ui.settings_pill_from = Self::settings_page_index(self.ui.settings_page);
         if panel == Panel::Skin {
             self.reload_background_catalog();
         }
@@ -883,27 +1044,46 @@ impl ViewportWindow {
     }
 
     fn close_ui_panel(&mut self) {
+        let now = Instant::now();
+        if self.preferences.ui_motion
+            && let (Some(panel), Some(layout)) = (self.ui.panel, self.ui_layout(now))
+            && (panel != Panel::Properties
+                || !self.preferences.pin_properties && self.chart.editor.selection().is_empty())
+        {
+            let mut frame = Frame::new(None, None);
+            self.configure_ui_frame(&mut frame, &layout);
+            self.draw_one_panel(&mut frame, &layout, panel, now);
+            self.ui.closing_panel = Some(motion::ClosingOverlay {
+                start: now,
+                motion: motion::OverlayMotion::panel(panel),
+                center: self.panel_pivot(&layout, panel),
+                paint: frame.paint,
+            });
+        }
         self.ui.keyboard_focus = None;
         self.ui.settings_transition = None;
-        self.ui.panel = None;
+        if self.ui.close_panel() == Some(Panel::Exit) {
+            self.confirm_close = false;
+        }
         self.ui.panel_opened = None;
         self.ui.focus = None;
         self.ui.dropdown = None;
-        self.ui.scroll = 0;
+        self.ui.reset_scroll(ScrollKind::Panel);
+        self.ui.reset_scroll(ScrollKind::Options);
+        self.ui.reset_scroll(ScrollKind::Picker);
         self.ui.external_tool = None;
         self.ui.rebind = None;
         self.ui.fault_count = None;
         self.ui.songlist = None;
         self.ui.radial = None;
         self.ui.skin_search.clear();
-        self.ui.skin_page = 0;
         self.window.set_ime_allowed(false);
     }
 
     pub(super) fn reset_external_tool_draft(&mut self) {
         if self.ui.panel == Some(Panel::ExternalTools) {
             self.ui.external_tool = None;
-            self.ui.scroll = 0;
+            self.ui.reset_scroll(ScrollKind::Panel);
             self.ui.focus = None;
             self.ui.keyboard_focus = None;
             self.window.set_ime_allowed(false);
@@ -930,6 +1110,44 @@ impl ViewportWindow {
 }
 
 impl UiState {
+    fn open_panel(&mut self, panel: Panel, pending: Option<PendingUnsavedAction>) {
+        self.panel = Some(panel);
+        self.panel_opened = Some(Instant::now());
+        self.pending_unsaved = pending;
+    }
+
+    fn close_panel(&mut self) -> Option<Panel> {
+        self.pending_unsaved = None;
+        self.panel.take()
+    }
+
+    fn prepare_unsaved_resolution(
+        &self,
+        chart: &mut ChartView,
+        save_first: bool,
+    ) -> crate::project::ProjectResult<PendingUnsavedAction> {
+        if save_first {
+            chart.save()?;
+        }
+        // Keep the action available while capturing the closing animation.
+        Ok(self
+            .pending_unsaved
+            .clone()
+            .unwrap_or(PendingUnsavedAction::Quit))
+    }
+
+    fn reset_scroll(&mut self, kind: ScrollKind) {
+        *self.scroll_mut(kind) = motion::SmoothScroll::default();
+    }
+
+    fn scroll(&self, kind: ScrollKind) -> motion::SmoothScroll {
+        self.scrolls[kind as usize]
+    }
+
+    fn scroll_mut(&mut self, kind: ScrollKind) -> &mut motion::SmoothScroll {
+        &mut self.scrolls[kind as usize]
+    }
+
     pub(super) fn draw_cursor_information(
         &self,
         ui: &mut Frame,
@@ -938,9 +1156,14 @@ impl UiState {
         layout: &Layout,
     ) {
         let right_panel_width = match self.panel {
-            Some(Panel::Timing | Panel::Groups | Panel::AgentMcp | Panel::ExternalTools) => {
-                Layout::TIMING
-            }
+            Some(
+                Panel::Timing
+                | Panel::Groups
+                | Panel::AgentMcp
+                | Panel::ExternalTools
+                | Panel::Faults,
+            ) => 470.,
+            Some(Panel::Songlist) => panels::songlist_drawer(layout).width + 10.,
             _ => 0.,
         };
         cursor_information(ui, viewport, editor, layout, right_panel_width);
@@ -1122,7 +1345,7 @@ fn cursor_information(
 
 fn cursor_information_rect(layout: &Layout, height: f32, right_panel_width: f32) -> Option<Rect> {
     let left = layout.left_rail + 14.;
-    let song_left = layout.bounds.width * (1509.3334 / 1920.);
+    let song_left = arco_presentation::ui::song_info_left(layout);
     let right = song_left.min(layout.bounds.width - layout.right_rail - right_panel_width) - 18.;
     let width = (right - left).min(292.);
     let y = layout.bar_height + 14.;
@@ -1240,7 +1463,7 @@ mod tests {
             assert!(rect.x >= layout.left_rail + 14.);
             assert!(
                 rect.right()
-                    <= (layout.bounds.width * (1509.3334 / 1920.))
+                    <= arco_presentation::ui::song_info_left(&layout)
                         .min(layout.bounds.width - layout.right_rail - right_panel)
                         - 18.
             );

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +33,8 @@ impl Difficulty {
 #[serde(default, rename_all = "PascalCase")]
 pub struct DifficultyMetadata {
     pub rating: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_explicit: Option<bool>,
     pub base_bpm: f32,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
@@ -104,5 +106,64 @@ impl ProjectMetadata {
 
     pub fn last_difficulty(&self) -> Difficulty {
         Difficulty::new(self.last_working_difficulty).unwrap_or(Difficulty::FUTURE)
+    }
+
+    pub fn difficulty_rating_display(&self, difficulty: Difficulty) -> Cow<'_, str> {
+        let Some(entry) = self
+            .difficulties
+            .get(difficulty.index())
+            .and_then(Option::as_ref)
+        else {
+            return difficulty.label().into();
+        };
+        let Some(text) = entry.rating.as_deref() else {
+            return difficulty.label().into();
+        };
+        let trimmed = text.trim();
+        let digits = trimmed.strip_suffix('+').unwrap_or(trimmed);
+        if entry.rating_explicit != Some(true)
+            && !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            format!("{} {trimmed}", difficulty.label()).into()
+        } else {
+            text.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn difficulty_rating_display_defaults_and_preserves_explicit_values() {
+        let beyond = Difficulty::new(3).unwrap();
+        for (entry, expected) in [
+            (Value::Null, "Beyond"),
+            (json!({}), "Beyond"),
+            (json!({"Rating": " 11+ "}), "Beyond 11+"),
+            (
+                json!({"Rating": "11", "RatingExplicit": false}),
+                "Beyond 11",
+            ),
+            (json!({"Rating": "", "RatingExplicit": true}), ""),
+            (json!({"Rating": "11", "RatingExplicit": true}), "11"),
+            (
+                json!({"Rating": " Inscribed 11 ", "RatingExplicit": true}),
+                " Inscribed 11 ",
+            ),
+        ] {
+            let metadata: ProjectMetadata =
+                serde_json::from_value(json!({"Difficulties": [null, null, null, entry]})).unwrap();
+            let saved = serde_json::to_value(&metadata).unwrap();
+            assert_eq!(
+                saved["Difficulties"][3].get("RatingExplicit"),
+                entry.get("RatingExplicit")
+            );
+            let reopened: ProjectMetadata = serde_json::from_value(saved).unwrap();
+            assert_eq!(reopened.difficulty_rating_display(beyond), expected);
+        }
     }
 }

@@ -1,6 +1,4 @@
 use arco_presentation::ui::i18n::{self, Text};
-#[cfg(all(test, windows))]
-mod probe;
 mod view;
 
 use std::{
@@ -137,7 +135,7 @@ pub(super) struct RadialDraft {
     selected: usize,
     param_page: usize,
     picker: Option<Picker>,
-    picker_page: usize,
+
     picker_category: PickerCategory,
     add_direction: Option<u8>,
     link_from_commands: bool,
@@ -179,7 +177,7 @@ impl RadialDraft {
             selected: 0,
             param_page: 0,
             picker: None,
-            picker_page: 0,
+
             picker_category: PickerCategory::All,
             add_direction: None,
             link_from_commands: false,
@@ -394,7 +392,7 @@ impl RadialDraft {
     fn start_picker(&mut self, picker: Picker) {
         self.cancel_sector_press();
         self.picker = Some(picker);
-        self.picker_page = 0;
+
         self.picker_category = PickerCategory::All;
         self.add_direction = None;
         self.link_from_commands = false;
@@ -528,7 +526,7 @@ impl RadialDraft {
                 enter: false,
             });
             self.picker_category = PickerCategory::Submenus;
-            self.picker_page = 0;
+
             self.search.clear();
             self.link_from_commands = false;
         } else {
@@ -650,7 +648,8 @@ impl ViewportWindow {
     pub(super) fn search_radial(&mut self, value: &str) {
         if let Some(draft) = &mut self.ui.radial {
             draft.search = value.into();
-            draft.picker_page = 0;
+            self.ui
+                .reset_scroll(arco_presentation::ui::ScrollKind::Picker);
         }
     }
 
@@ -780,22 +779,6 @@ impl ViewportWindow {
         })
     }
 
-    pub(super) fn scroll_radial_picker(&mut self, steps: i32) -> bool {
-        let Some(draft) = self.ui.radial.as_ref() else {
-            return false;
-        };
-        let Some(picker) = draft.picker else {
-            return false;
-        };
-        let last = self.radial_choices(draft, picker).len().saturating_sub(1) / PICKER_ROWS;
-        let draft = self.ui.radial.as_mut().expect("active radial draft");
-        draft.picker_page = draft
-            .picker_page
-            .saturating_add_signed(-(steps as isize))
-            .min(last);
-        true
-    }
-
     pub(super) fn radial_field(&self, field: RadialField) -> String {
         let Some(draft) = &self.ui.radial else {
             return String::new();
@@ -900,6 +883,9 @@ impl ViewportWindow {
             RadialAction::More | RadialAction::ConditionOptions | RadialAction::ParamOptions(_) => {
                 let control = Action::Radial(action);
                 self.ui.dropdown = (self.ui.dropdown != Some(control)).then_some(control);
+                self.ui.dropdown_opened = self.ui.dropdown.map(|_| Instant::now());
+                self.ui
+                    .reset_scroll(arco_presentation::ui::ScrollKind::Options);
                 return Ok(());
             }
             RadialAction::Discard => {
@@ -969,13 +955,22 @@ impl ViewportWindow {
         } else {
             None
         };
-        let picker_pages = if matches!(action, RadialAction::PickerPage(_)) {
-            draft.picker.map_or(0, |picker| {
-                self.radial_choices(draft, picker).len().saturating_sub(1) / PICKER_ROWS
-            })
-        } else {
-            0
-        };
+        use arco_presentation::ui::ScrollKind;
+        if let RadialAction::PickerPage(delta) = action {
+            let now = std::time::Instant::now();
+            if let Some(region) = self
+                .ui_layout(now)
+                .and_then(|layout| self.ui_hit_frame(&layout).scroll_limits(ScrollKind::Picker))
+            {
+                self.ui.scroll_mut(ScrollKind::Picker).move_by(
+                    f32::from(delta) * region.step * PICKER_ROWS as f32,
+                    region.max,
+                    now,
+                    self.preferences.ui_motion,
+                );
+            }
+            return Ok(());
+        }
         let param_pages = if matches!(action, RadialAction::ParamPage(_)) {
             draft
                 .item()
@@ -986,6 +981,20 @@ impl ViewportWindow {
         } else {
             0
         };
+        if matches!(
+            action,
+            RadialAction::OpenPages
+                | RadialAction::Link
+                | RadialAction::MoveToPage
+                | RadialAction::AddCommand
+                | RadialAction::ChangeCommand
+                | RadialAction::EnterCommand
+                | RadialAction::AddSlot
+                | RadialAction::PickerCategory(_)
+                | RadialAction::ClosePicker
+        ) {
+            self.ui.reset_scroll(ScrollKind::Picker);
+        }
         let draft = self.ui.radial.as_mut().expect("active radial draft");
         match action {
             RadialAction::Entry(index) => {
@@ -1116,7 +1125,7 @@ impl ViewportWindow {
                         Choice::Link => {
                             draft.picker = Some(Picker::Pages { link: true });
                             draft.link_from_commands = true;
-                            draft.picker_page = 0;
+
                             draft.search.clear();
                             return Ok(());
                         }
@@ -1128,15 +1137,9 @@ impl ViewportWindow {
             RadialAction::PickerCategory(index) => {
                 if let Some((category, _)) = PickerCategory::ALL.get(usize::from(index)) {
                     draft.picker_category = *category;
-                    draft.picker_page = 0;
                 }
             }
-            RadialAction::PickerPage(delta) => {
-                draft.picker_page = draft
-                    .picker_page
-                    .saturating_add_signed(isize::from(delta))
-                    .min(picker_pages)
-            }
+            RadialAction::PickerPage(_) => unreachable!("picker scrolling handled before editing"),
             RadialAction::ParamPage(delta) => {
                 draft.param_page = draft
                     .param_page

@@ -8,6 +8,7 @@ pub(super) struct Glyph {
     pub raster: atlas::Glyph,
     pub kern_before: f32,
     pub desktop: bool,
+    pub digit_cell: Option<f32>,
 }
 
 pub(super) struct FittedText<'a> {
@@ -124,9 +125,14 @@ impl<'a> Line<'a> {
 }
 
 impl Glyph {
+    pub(super) fn ink_offset(self) -> f32 {
+        self.digit_cell
+            .map_or(0., |cell| (cell - self.raster.metrics.advance_width) * 0.5)
+    }
+
     fn place(self, advance: f32, first: bool) -> (f32, f32) {
         let x = advance + if first { 0. } else { self.kern_before };
-        let end = x + self.raster.metrics.advance_width;
+        let end = x + self.digit_cell.unwrap_or(self.raster.metrics.advance_width);
         (if self.desktop { x } else { x.round() }, end)
     }
 }
@@ -144,8 +150,13 @@ impl Span {
         let (origin, end) = glyph.place(self.advance, first);
         self.advance = end;
         if metrics.width > 0 && metrics.height > 0 {
-            let left = origin + metrics.xmin as f32;
-            self.horizontal = Some(union(self.horizontal, [left, left + metrics.width as f32]));
+            let left = origin + metrics.xmin as f32 + glyph.ink_offset();
+            let horizontal = if glyph.digit_cell.is_some() {
+                [origin, end]
+            } else {
+                [left, left + metrics.width as f32]
+            };
+            self.horizontal = Some(union(self.horizontal, horizontal));
             let bottom = -(metrics.ymin as f32);
             self.vertical = Some(union(
                 self.vertical,
@@ -272,6 +283,7 @@ mod tests {
             },
             kern_before: 0.,
             desktop: true,
+            digit_cell: None,
         }
     }
 
