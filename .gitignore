@@ -5,6 +5,9 @@
 !/Cargo.lock
 !/LICENSE
 !/README.md
+!/README.zh_CN.md
+!/README.en_US.md
+!/README.ja_JP.md
 !/packaging/
 !/packaging/windows.ps1
 !/packaging/linux.sh
