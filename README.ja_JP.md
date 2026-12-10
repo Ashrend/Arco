@@ -8,7 +8,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust) ![License](https://img.shields.io/badge/license-GPL--3.0-blue) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
-[繁體中文](README.md) · [English](README.en_US.md) · [简体中文](README.zh_CN.md) · [日本語](README.ja_JP.md)
+[繁體中文](README.md) · [简体中文](README.zh_CN.md) · [English](README.en_US.md) · [日本語](README.ja_JP.md)
 
 </div>
 
