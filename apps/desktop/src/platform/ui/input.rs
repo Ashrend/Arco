@@ -546,7 +546,7 @@ impl ViewportWindow {
                 );
             }
             Some(Action::Flow) => {
-                let velocity = 30 + (fraction * 165.).round() as u32;
+                let velocity = 30 + (fraction * 55.).round() as u32 * 3;
                 if self.preferences.velocity != velocity {
                     self.preferences.velocity = velocity;
                     self.chart.configure(&self.preferences);

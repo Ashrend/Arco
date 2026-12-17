@@ -97,15 +97,16 @@ impl ScrollMap {
             .map_or(0.0, |point| point.rate * 1000.0)
     }
 
-    /// Track texture phase at the current BPM. The reference's UpdateTrackSpeed
-    /// advances with frame elapsed time even when chart playback is slowed.
+    /// Track texture phase at the current BPM. The reference's TrackBase::update
+    /// advances texel offset by `2.0 * dt * trackSpeed` (with `trackSpeed = 6 * units_per_second`)
+    /// modulo the 256 px track texture height, even when chart playback is slowed.
     pub fn advance_track_phase(&self, phase: f32, now: ChartTimeMs, elapsed_seconds: f64) -> f32 {
         let index = self.index_at(now).unwrap_or_default();
         let units_per_second = self
             .points
             .get(index)
             .map_or(0.0, |point| point.rate * 1000.0);
-        (f64::from(phase) + units_per_second * elapsed_seconds / 172.25 * 10.5).rem_euclid(1.0)
+        (f64::from(phase) + units_per_second * elapsed_seconds * (12.0 / 256.0)).rem_euclid(1.0)
             as f32
     }
 

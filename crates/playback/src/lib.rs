@@ -54,7 +54,7 @@ pub struct GroundTap {
 }
 
 impl Timeline {
-    /// Arcade-Plus uses a base BPM of 100 and a speed setting of 30 without project metadata.
+    /// Official Arcaea defaults to base BPM 100 and flow speed 1.0 (setting 30) without metadata.
     pub fn for_aff(chart: &Chart) -> Self {
         Self::new(chart, 100.0, 30)
     }
@@ -322,7 +322,11 @@ fn compute_chart_end(chart: &Chart) -> ChartTimeMs {
 }
 
 fn velocity_per_base(base_bpm: f32, speed_setting: u32) -> f64 {
-    let velocity = f64::from(speed_setting / 3) * 2.65 / 1000.0;
+    // Official Arcaea 7.3.1c: speedFactor = highspeed * 180 / BaseBpm, offset_cocos step =
+    // dt_ms * bpm * speedFactor / 60 = dt_ms * 3.0 * highspeed * (bpm / BaseBpm).
+    // At 100 Cocos units per world unit and speed_setting = highspeed * 30, this is
+    // 0.03 * (speed_setting / 30) = speed_setting / 1000 world units per ms.
+    let velocity = f64::from(speed_setting) / 1000.0;
     let base = if base_bpm.is_finite() && base_bpm != 0.0 {
         f64::from(base_bpm)
     } else {
