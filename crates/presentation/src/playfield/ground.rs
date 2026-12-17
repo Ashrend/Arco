@@ -122,6 +122,8 @@ pub(super) fn draw_notes(
         hold_opacity: style.hold_opacity,
     };
     let timeline = preview.timeline;
+    layers.flicks.clear();
+    layers.flick_quads.clear();
     for (slot, index) in timeline.render_index().groups.iter().enumerate() {
         if !index.has_ground_notes() || index.id.is_some_and(|id| scene.is_group_hidden(id)) {
             continue;
@@ -185,26 +187,45 @@ pub(super) fn draw_notes(
             flashes,
         );
     }
+    // Official Arcaea drawNotes draws Holds (-1_000_003), then Taps (-1_000_002 Pass 3), then Flicks (-1_000_002 Pass 4).
+    layers.foreground.append(layers.flicks);
+    if let Some(quads) = layers.quads.as_deref_mut() {
+        quads[1].append(layers.flick_quads);
+    }
     layers.holds.append(layers.foreground);
 }
 
 pub(super) struct Layers<'a> {
     pub holds: &'a mut Vec<Vertex>,
     pub foreground: &'a mut Vec<Vertex>,
+    pub flicks: &'a mut Vec<Vertex>,
     pub quads: Option<&'a mut [Vec<NoteQuad>; 2]>,
+    pub flick_quads: &'a mut Vec<NoteQuad>,
+}
+
+#[derive(Clone, Copy)]
+enum GroundBucket {
+    Hold,
+    Tap,
+    Flick,
 }
 
 impl Layers<'_> {
-    fn quad(&mut self, material: Material, corners: [[f32; 3]; 4], foreground: bool) {
+    fn quad(&mut self, material: Material, corners: [[f32; 3]; 4], bucket: GroundBucket) {
         if let Some(quads) = &mut self.quads {
             if corners.iter().flatten().all(|value| value.is_finite()) {
-                quads[usize::from(foreground)].push(material.note_quad(corners));
+                let target = match bucket {
+                    GroundBucket::Hold => &mut quads[0],
+                    GroundBucket::Tap => &mut quads[1],
+                    GroundBucket::Flick => &mut self.flick_quads,
+                };
+                target.push(material.note_quad(corners));
             }
         } else {
-            let vertices = if foreground {
-                &mut self.foreground
-            } else {
-                &mut self.holds
+            let vertices = match bucket {
+                GroundBucket::Hold => &mut *self.holds,
+                GroundBucket::Tap => &mut *self.foreground,
+                GroundBucket::Flick => &mut *self.flicks,
             };
             material.quad(vertices, corners);
         }
@@ -286,7 +307,7 @@ fn draw_group<'a>(
                         [-distance - length, -distance],
                         0.04,
                     ),
-                    true,
+                    GroundBucket::Tap,
                 );
             }
             EventKind::Hold(note)
@@ -330,19 +351,12 @@ fn draw_group<'a>(
                     } else {
                         1.0
                     };
-                    let (hold_half_width, mut color) = match rig {
-                        CameraRig::Native => {
-                            // The flash/miss multiplier modulates hold alpha.
-                            (
-                                NATIVE_HOLD_HALF_WIDTH,
-                                [1.0, 1.0, 1.0, hold_opacity * brightness],
-                            )
-                        }
-                        CameraRig::ArcadePlus => (
-                            NOTE_HALF_WIDTH,
-                            [brightness, brightness, brightness, hold_opacity],
-                        ),
+                    let hold_half_width = match rig {
+                        CameraRig::Native => NATIVE_HOLD_HALF_WIDTH,
+                        CameraRig::ArcadePlus => NOTE_HALF_WIDTH,
                     };
+                    // Official RenderHoldNote::slot_163 modulates opacity with flash (0.85/1.0), not RGB.
+                    let mut color = [1.0, 1.0, 1.0, hold_opacity * brightness];
                     if is_draft {
                         color = draft_tint(0.72);
                     }
@@ -357,7 +371,7 @@ fn draw_group<'a>(
                     layers.quad(
                         material,
                         floor_corners(strip(lane_center(note.lane), hold_half_width), bounds, 0.03),
-                        false,
+                        GroundBucket::Hold,
                     );
                 }
             }
@@ -375,7 +389,7 @@ fn draw_group<'a>(
                     layers.quad(
                         material,
                         flick_quad(note.position, note.velocity, -distance),
-                        true,
+                        GroundBucket::Flick,
                     );
                 }
             }

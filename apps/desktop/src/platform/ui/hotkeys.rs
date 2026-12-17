@@ -585,7 +585,7 @@ impl ViewportWindow {
                         | Panel::ExternalTools
                         | Panel::Faults
                         | Panel::Obs
-                        | Panel::Songlist
+                        | Panel::ProjectSettings
                         | Panel::Command
                 )
             });

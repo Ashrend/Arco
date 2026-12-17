@@ -93,6 +93,8 @@ pub struct Graphics {
     force: bool,
     /// Bumped whenever textures change behind the passes.
     generation: u64,
+    /// Bumped whenever the video background frame updates.
+    video_generation: u64,
 }
 
 pub enum DrawStatus {
@@ -113,6 +115,7 @@ struct SceneState {
     size: [u32; 2],
     filter: (bool, bool),
     generation: u64,
+    video_generation: u64,
     spectrum: Option<(u64, arco_presentation::playfield::SpectrumStyle)>,
 }
 
@@ -245,6 +248,12 @@ impl Graphics {
         (skin.assets, aspect)
     }
 
+    pub(crate) fn set_video_frame(&mut self, frame: Option<(u32, u32, &[u8])>) {
+        self.playfield
+            .set_video_frame(&self.device, &self.queue, frame);
+        self.video_generation = self.video_generation.wrapping_add(1);
+    }
+
     pub(crate) fn reload_thumbnails(&mut self) {
         self.ui.reload_thumbnails();
         self.ui_state = None;
@@ -309,6 +318,7 @@ impl Graphics {
             overlay_state: 0,
             force: true,
             generation: 0,
+            video_generation: 0,
         };
         graphics.resize(size);
         Ok(graphics)
@@ -376,6 +386,7 @@ impl Graphics {
             size: [self.config.width, self.config.height],
             filter: self.filter_settings,
             generation: self.generation,
+            video_generation: self.video_generation,
             spectrum: frame
                 .spectrum
                 .as_ref()

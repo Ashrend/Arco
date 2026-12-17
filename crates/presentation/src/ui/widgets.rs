@@ -400,7 +400,7 @@ pub enum Panel {
     Volume,
     Hotkeys,
     Faults,
-    Songlist,
+    ProjectSettings,
     Obs,
     Command,
     Exit,
@@ -474,8 +474,25 @@ pub enum TextField {
     AudioDeviceBuffer,
     AudioInputBuffer,
     Radial(RadialField),
+    Project(ProjectField),
     Songlist(SonglistField),
     ExternalToolParam(u16),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProjectSettingsTab {
+    #[default]
+    Project,
+    VideoBackground,
+    Songlist,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProjectField {
+    BaseBpm,
+    DifficultyRating(u8),
+    DifficultyBaseBpm(u8),
+    VideoOffset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -668,6 +685,19 @@ pub enum Action {
     ObsDisconnect,
     ObsStop,
     FaultCheck,
+    ProjectSettingsTab(ProjectSettingsTab),
+    ProjectDifficulty(u8),
+    ProjectRatingExplicit(u8),
+    SaveProjectSettings,
+    VideoScope(bool),
+    VideoEnabled,
+    VideoPickFile,
+    VideoClearFile,
+    VideoClearDifficultyOverride,
+    VideoLoop,
+    VideoFollowRate,
+    VideoOpacity,
+    VideoDarken,
     SonglistPage(SonglistPage),
     SonglistDifficulty(u8),
     SonglistInscribed,

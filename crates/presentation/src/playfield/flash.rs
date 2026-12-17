@@ -54,9 +54,9 @@ impl LongFlashes {
             started: now,
             brightness: 1.0,
         });
-        // Keep the reference 60 Hz cadence at any render rate or chart speed.
+        // Keep the official 60 Hz frame cadence at any render rate or chart speed.
         let ticks =
-            (now.saturating_duration_since(flash.started).as_secs_f64() * 60.0).floor() as u64;
+            (now.saturating_duration_since(flash.started).as_nanos() * 60 / 1_000_000_000) as u64;
         let phase = (ticks + 1) % u64::from(period);
         flash.brightness = if phase == 0 { 0.85 } else { 1.0 };
         flash.brightness

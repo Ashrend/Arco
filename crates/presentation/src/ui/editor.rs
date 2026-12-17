@@ -765,9 +765,9 @@ fn editor_bars(frame: &mut Frame, layout: &Layout, state: &EditorHud<'_>) {
                     true,
                 ),
                 (
-                    Action::Show(Panel::Songlist),
+                    Action::Show(Panel::ProjectSettings),
                     Sprite::Songlist,
-                    state.panel_active(Panel::Songlist),
+                    state.panel_active(Panel::ProjectSettings),
                     state.project && !state.full_window,
                 ),
                 (
@@ -1272,7 +1272,7 @@ mod tests {
         for (active_panel, has_proposal, rail) in [
             (Some(Panel::Timing), false, Panel::Timing),
             (Some(Panel::Faults), false, Panel::Faults),
-            (Some(Panel::Songlist), false, Panel::Songlist),
+            (Some(Panel::ProjectSettings), false, Panel::ProjectSettings),
             (Some(Panel::AgentMcp), false, Panel::AgentMcp),
             (Some(Panel::ExternalTools), false, Panel::ExternalTools),
             (Some(Panel::Obs), false, Panel::Obs),
@@ -1307,7 +1307,7 @@ mod tests {
         let buttons = [
             Action::Show(Panel::Timing),
             Action::Show(Panel::Faults),
-            Action::Show(Panel::Songlist),
+            Action::Show(Panel::ProjectSettings),
             Action::Show(Panel::AgentMcp),
             Action::Show(Panel::ExternalTools),
             Action::ToggleSpectrum,

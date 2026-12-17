@@ -60,13 +60,14 @@ impl ViewportWindow {
             Err(error)
                 if matches!(
                     action,
-                    Action::Show(Panel::Songlist)
+                    Action::Show(Panel::ProjectSettings)
+                        | Action::SaveProjectSettings
                         | Action::SaveSonglistSettings
                         | Action::ExportSonglist
                 ) =>
             {
                 self.messages.push_back(super::super::Message::error(
-                    Text::Songlist.get(locale),
+                    Text::ProjectSettings.get(locale),
                     &crate::project::Issue::from_error(error.as_ref()).localized(locale),
                 ))
             }
@@ -225,23 +226,95 @@ impl ViewportWindow {
                 self.set_ui_dropdown(None);
                 self.switch_difficulty(number)?;
             }
-            Action::Show(Panel::Songlist) => self.open_songlist()?,
+            Action::Show(Panel::ProjectSettings) => {
+                if self.ui.panel == Some(Panel::ProjectSettings) {
+                    self.close_ui_panel();
+                } else {
+                    self.open_project_settings()?;
+                }
+            }
+            Action::ProjectSettingsTab(tab) => {
+                self.commit_field();
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.tab = tab;
+                    draft.set_status(None);
+                }
+                self.ui.reset_scroll(ScrollKind::Panel);
+            }
+            Action::ProjectDifficulty(index) => {
+                self.commit_field();
+                if let (Some(draft), Some(difficulty)) = (
+                    &mut self.ui.project_settings,
+                    Difficulty::new(usize::from(index)),
+                ) {
+                    draft.difficulty = difficulty;
+                }
+            }
+            Action::ProjectRatingExplicit(index) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.toggle_rating_explicit(index);
+                }
+            }
+            Action::SaveProjectSettings => self.save_project_settings()?,
+            Action::VideoScope(difficulty) => {
+                self.commit_field();
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.switch_video_scope(difficulty);
+                }
+                self.ui.reset_scroll(ScrollKind::Panel);
+            }
+            Action::VideoEnabled => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    let video = draft.active_video_mut();
+                    video.enabled = !video.enabled;
+                    draft.set_status(None);
+                }
+            }
+            Action::VideoPickFile => self.pick_video_background_file()?,
+            Action::VideoClearFile => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    let video = draft.active_video_mut();
+                    video.path = None;
+                    video.enabled = false;
+                    draft.set_status(None);
+                }
+            }
+            Action::VideoClearDifficultyOverride => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.clear_difficulty_video_override();
+                }
+            }
+            Action::VideoLoop => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    let video = draft.active_video_mut();
+                    video.r#loop = !video.r#loop;
+                    draft.set_status(None);
+                }
+            }
+            Action::VideoFollowRate => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    let video = draft.active_video_mut();
+                    video.follow_rate = !video.follow_rate;
+                    draft.set_status(None);
+                }
+            }
             Action::SonglistPage(page) => {
-                if let Some(draft) = &mut self.ui.songlist {
-                    draft.page = page;
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.songlist.page = page;
                 }
                 self.ui.reset_scroll(ScrollKind::Panel);
             }
             Action::SonglistDifficulty(index) => {
-                if let (Some(draft), Some(difficulty)) =
-                    (&mut self.ui.songlist, Difficulty::new(usize::from(index)))
-                {
-                    draft.difficulty = difficulty;
+                if let (Some(draft), Some(difficulty)) = (
+                    &mut self.ui.project_settings,
+                    Difficulty::new(usize::from(index)),
+                ) {
+                    draft.songlist.difficulty = difficulty;
                 }
             }
             Action::SonglistInscribed => {
-                if let Some(draft) = &mut self.ui.songlist {
-                    draft.toggle_inscribed();
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.songlist.toggle_inscribed();
                 }
             }
             Action::SaveSonglistSettings => self.save_songlist_settings()?,
@@ -674,6 +747,8 @@ impl ViewportWindow {
             | Action::SpectrumGain
             | Action::SpectrumFloor
             | Action::SpectrumOpacity
+            | Action::VideoOpacity
+            | Action::VideoDarken
             | Action::PanelScroll
             | Action::PickerScroll
             | Action::HotkeyScroll

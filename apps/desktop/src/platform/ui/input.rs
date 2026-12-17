@@ -574,6 +574,18 @@ impl ViewportWindow {
                 self.preferences.spectrum.opacity =
                     ((min + (max - min) * fraction) * 100.).round() / 100.;
             }
+            Some(Action::VideoOpacity) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.active_video_mut().opacity = (fraction * 100.).round() / 100.;
+                    draft.set_status(None);
+                }
+            }
+            Some(Action::VideoDarken) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.active_video_mut().darken = (fraction * 100.).round() / 100.;
+                    draft.set_status(None);
+                }
+            }
             _ => {}
         }
     }
@@ -636,7 +648,7 @@ impl ViewportWindow {
                         | Panel::ExternalTools
                         | Panel::Faults
                         | Panel::Obs
-                        | Panel::Songlist
+                        | Panel::ProjectSettings
                         | Panel::Command
                 )
             })
@@ -892,7 +904,7 @@ impl ViewportWindow {
                         | Panel::ExternalTools
                         | Panel::Faults
                         | Panel::Obs
-                        | Panel::Songlist
+                        | Panel::ProjectSettings
                         | Panel::Command
                 )
             })
@@ -1097,11 +1109,16 @@ impl ViewportWindow {
             TextField::EffectVolume => volume_text(preferences.effect_volume),
             TextField::AudioDeviceBuffer => preferences.audio_output.device_frames.to_string(),
             TextField::AudioInputBuffer => preferences.audio_output.input_frames.to_string(),
-            TextField::Songlist(field) => self
+            TextField::Project(field) => self
                 .ui
-                .songlist
+                .project_settings
                 .as_ref()
                 .map_or_else(String::new, |draft| draft.value(field)),
+            TextField::Songlist(field) => self
+                .ui
+                .project_settings
+                .as_ref()
+                .map_or_else(String::new, |draft| draft.songlist.value(field)),
             TextField::Command => String::new(),
         }
     }
@@ -1145,9 +1162,14 @@ impl ViewportWindow {
             input.trim()
         };
         match field {
-            TextField::Songlist(field) => {
-                if let Some(draft) = &mut self.ui.songlist {
+            TextField::Project(field) => {
+                if let Some(draft) = &mut self.ui.project_settings {
                     draft.edit(field, input);
+                }
+            }
+            TextField::Songlist(field) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.songlist.edit(field, input);
                 }
             }
             TextField::Command => return self.run_ui_command(input),
@@ -1364,6 +1386,8 @@ fn is_slider(action: Action) -> bool {
             | Action::SpectrumGain
             | Action::SpectrumFloor
             | Action::SpectrumOpacity
+            | Action::VideoOpacity
+            | Action::VideoDarken
             | Action::HotkeyScroll
             | Action::PanelScroll
             | Action::PickerScroll

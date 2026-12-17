@@ -11,6 +11,7 @@ mod recovery;
 mod settings;
 mod skin;
 mod songlist;
+pub(crate) mod video;
 
 use std::{
     error::Error,
@@ -26,7 +27,9 @@ pub use audio::{
 };
 pub use media::load_image;
 pub use media::{AudioFile, ProjectMedia};
-pub use metadata::{Difficulty, ProjectMetadata};
+pub use metadata::{
+    Difficulty, ProjectMetadata, VideoBackgroundMetadata, encode_project_media_path,
+};
 pub use obs::{ObsCommand, ObsEvent, ObsSettings, ObsWorker};
 pub(crate) use recovery::AutosaveJob;
 pub use recovery::{ExternalWatch, SnapshotKind, WatchUpdate};

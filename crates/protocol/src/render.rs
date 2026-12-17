@@ -746,7 +746,10 @@ pub fn render_software_3d_png(
         let tex = tri[0].texture;
         if matches!(
             tex,
-            Texture::Background(_) | Texture::BackgroundDarken | Texture::Cover
+            Texture::Background(_)
+                | Texture::VideoBackground
+                | Texture::BackgroundDarken
+                | Texture::Cover
         ) {
             continue;
         }

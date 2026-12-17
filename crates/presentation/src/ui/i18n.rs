@@ -687,6 +687,30 @@ catalog! {
     Yes => "是", "是", "はい", "Yes";
     No => "否", "否", "いいえ", "No";
     Songlist => "曲目表", "曲目表", "曲目表", "Songlist";
+    ProjectSettings => "谱面工程设置", "譜面工程設定", "譜面プロジェクト設定", "Project settings";
+    ProjectMetadataTab => "工程属性", "工程屬性", "プロジェクト", "Project";
+    VideoBackgroundTab => "视频背景", "視訊背景", "映像背景", "Video BG";
+    ExplicitRatingText => "显式定级文本", "顯式定級文字", "定数テキストをそのまま表示", "Explicit rating text";
+    DifficultyBaseBpm => "难度基准 BPM", "難度基準 BPM", "難易度基準 BPM", "Difficulty base BPM";
+    CurrentDifficultyRatingHint => "当前难度定级请在右上角乐曲信息面板中编辑。", "目前難度定級請在右上角樂曲資訊面板中編輯。", "現在の難易度の定数は右上の楽曲情報パネルで編集できます。", "Edit the current difficulty rating in the top-right song info panel.";
+    ProjectDefaultScope => "工程默认", "工程預設", "プロジェクト既定", "Project default";
+    CurrentDifficultyScope => "当前难度覆盖", "目前難度覆寫", "現在の難易度で上書き", "Difficulty override";
+    EnableVideoBackground => "启用视频背景", "啟用視訊背景", "映像背景を有効にする", "Enable video background";
+    VideoFile => "视频文件", "視訊檔案", "映像ファイル", "Video file";
+    NoVideoSelected => "未选择视频文件", "未選擇視訊檔案", "映像ファイル未選択", "No video selected";
+    ChooseVideoFile => "选择视频…", "選擇視訊…", "映像を選択…", "Choose video…";
+    Clear => "清除", "清除", "クリア", "Clear";
+    VideoOffsetMs => "视频偏移（ms）", "視訊偏移（ms）", "映像オフセット（ms）", "Video offset (ms)";
+    VideoOpacity => "视频不透明度", "視訊不透明度", "映像の不透明度", "Video opacity";
+    VideoDarken => "视频暗化", "視訊暗化", "映像の暗さ", "Video darken";
+    LoopVideoPlayback => "循环播放", "循環播放", "ループ再生", "Loop video";
+    FollowPlaybackRate => "跟随播放倍速", "跟隨播放倍速", "再生速度に合わせる", "Follow playback rate";
+    ClearDifficultyOverride => "清除难度覆盖（继承工程）", "清除難度覆寫（繼承工程）", "難易度の上書きを解除", "Clear difficulty override";
+    InheritingProjectVideo => "当前难度正在继承工程默认视频背景设置。", "目前難度正在繼承工程預設視訊背景設定。", "現在の難易度はプロジェクト既定の映像背景を継承しています。", "This difficulty inherits the project default video background.";
+    VideoLoading => "正在加载视频…", "正在載入視訊…", "映像を読み込み中…", "Loading video…";
+    VideoOffsetLabel => "视频偏移", "視訊偏移", "映像オフセット", "Video offset";
+    SaveProjectArcade => "保存工程设置", "儲存工程設定", "プロジェクト設定を保存", "Save project settings";
+    VideoLoadFailed => "无法加载视频背景", "無法載入視訊背景", "映像背景を読み込めません", "Could not load video background";
     ChartSaved => "已保存谱面", "已儲存譜面", "譜面を保存しました", "Chart saved";
     FileWatchingEnabled => "已开启文件监听", "已開啟文件監聽", "ファイル監視を開始しました", "File watching enabled";
     FileWatchingDisabled => "已关闭文件监听", "已關閉文件監聽", "ファイル監視を停止しました", "File watching disabled";
@@ -912,6 +936,22 @@ pub fn must_be_a_non_negative_integer(locale: FontLocale, name: impl std::fmt::D
         FontLocale::ZhHk => format!("{name}須為有效的非負整數"),
         FontLocale::JaJp => format!("{name}には 0 以上の整数を入力してください"),
         FontLocale::EnUs => format!("{name} must be a non-negative integer"),
+    }
+}
+pub fn must_be_an_integer(locale: FontLocale, name: impl std::fmt::Display) -> String {
+    match locale {
+        FontLocale::ZhCn => format!("{name}须为有效整数"),
+        FontLocale::ZhHk => format!("{name}須為有效整數"),
+        FontLocale::JaJp => format!("{name}には整数を入力してください"),
+        FontLocale::EnUs => format!("{name} must be an integer"),
+    }
+}
+pub fn must_be_a_finite_number(locale: FontLocale, name: impl std::fmt::Display) -> String {
+    match locale {
+        FontLocale::ZhCn => format!("{name}须为有效数值"),
+        FontLocale::ZhHk => format!("{name}須為有效數值"),
+        FontLocale::JaJp => format!("{name}には有効な数値を入力してください"),
+        FontLocale::EnUs => format!("{name} must be a valid number"),
     }
 }
 pub fn submenu(locale: FontLocale, arg0: impl std::fmt::Display) -> String {

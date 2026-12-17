@@ -78,6 +78,7 @@ impl ArcQuadLayer {
 
 struct Object {
     center: [f32; 3],
+    normal: bool,
     order: i32,
     distance: f64,
     key: Option<ArcSortKey>,
@@ -312,10 +313,10 @@ impl ArcGeometry {
         corners: [[f32; 3]; 4],
     ) {
         let layer = match (self.instance_quads, material.texture) {
-            (true, Texture::ArcTapShadow) => &mut self.tap_shadows,
+            (true, Texture::ArcTapShadow | Texture::SfxArcTapShadow) => &mut self.tap_shadows,
             (true, Texture::ArcBackCap) => &mut self.back_caps,
             (true, Texture::HeightIndicator) => &mut self.heights,
-            (true, Texture::ArcCap | Texture::SfxArcTapShadow) => &mut self.front_caps,
+            (true, Texture::ArcCap) => &mut self.front_caps,
             (true, Texture::ArcConnection) => &mut self.connections,
             _ => {
                 self.object(center, |vertices| material.quad(vertices, corners));
@@ -336,17 +337,22 @@ impl ArcGeometry {
         self.add_object(center, Some(SortingOrder::Head), None, draw);
     }
 
-    /// Submit each slope of an arc segment with its height/color
-    /// sort key (`3 * color + 4 * int(world_y * 100) + slope_offset`), keeping left and right
-    /// slopes cleanly ordered without self-overlapping double-blend seams.
+    /// Submit a trace (`normal = false`) or normal arc (`normal = true`) slope
+    /// matching official `RenderArcMesh` `globalZOrder` grouping.
     pub(super) fn arc_slope(
         &mut self,
         center: [f32; 3],
+        normal: bool,
         order: i32,
         key: Option<i32>,
         draw: impl FnOnce(&mut Vec<Vertex>),
     ) {
-        self.add_object(center, Some(SortingOrder::ArcBody(order)), key, draw);
+        let sorting = if normal {
+            SortingOrder::ArcBody(order)
+        } else {
+            SortingOrder::TraceBody(order)
+        };
+        self.add_object(center, Some(sorting), key, draw);
     }
 
     fn add_object(
@@ -362,12 +368,14 @@ impl ArcGeometry {
         draw(&mut self.vertices);
         if let Some(first) = self.vertices.get(start) {
             let sorting = order.unwrap_or_else(|| SortingOrder::of(first.texture));
-            let (bucket, order) = sorting.bucket();
+            let (bucket, normal, order) = sorting.bucket();
             self.objects[bucket].push(Object {
                 center,
+                normal,
                 order,
                 distance: 0.0,
                 key: arc_key.map(|key| ArcSortKey {
+                    normal,
                     order,
                     key,
                     event: self.event_order,
@@ -379,7 +387,7 @@ impl ArcGeometry {
     }
 
     pub fn trace_splits(&mut self, data: &StaticTraceData, splits: &mut Vec<ArcBodySplit>) -> bool {
-        let body = &mut self.objects[3];
+        let body = &mut self.objects[1];
         splits.clear();
         if body.iter().any(|object| object.key.is_none()) {
             return false;
@@ -435,56 +443,48 @@ impl ArcGeometry {
     ) -> StaticTraceLayers {
         vertices.reserve(self.vertices.len());
         let mut layers = StaticTraceLayers::default();
-        let (shadows, foreground) = self.objects.split_at_mut(2);
+        let (shadows, foreground) = self.objects.split_at_mut(1);
         layers.shadow_start = vertices.len();
-        for (index, bucket) in shadows.iter_mut().enumerate() {
-            sort_bucket(bucket, Some(camera));
-            if index == 0 {
-                compose_ordered(
-                    bucket,
-                    &mut self.shadows,
-                    &self.vertices,
-                    vertices,
-                    &mut self.ordered,
-                    &mut self.shadow_runs,
-                    presorted_body,
-                );
-                layers.shadow = vertices.len();
-            } else {
-                self.tap_shadows.compose(vertices.len());
-                compose_bucket(bucket, &self.vertices, vertices);
-            }
-        }
+        sort_bucket(&mut shadows[0], Some(camera));
+        compose_ordered(
+            &shadows[0],
+            &mut self.shadows,
+            &self.vertices,
+            vertices,
+            &mut self.ordered,
+            &mut self.shadow_runs,
+            presorted_body,
+        );
+        layers.shadow = vertices.len();
         draw_track_ui(vertices);
         for (index, bucket) in foreground.iter_mut().enumerate() {
             match index {
-                0 => self.back_caps.compose(vertices.len()),
-                2 => self.heights.compose(vertices.len()),
-                3 => self.front_caps.compose(vertices.len()),
-                4 => self.connections.compose(vertices.len()),
+                0 => layers.body_start = vertices.len(),
+                1 => self.tap_shadows.compose(vertices.len()),
+                2 => {
+                    self.tap_vertex = vertices.len();
+                    compose_taps(
+                        camera,
+                        &mut self.taps,
+                        sfx_model,
+                        vertices,
+                        &mut self.tap_instances,
+                    );
+                    if !self.tap_instances.is_empty() {
+                        self.sfx_count = self.taps[0].len();
+                    }
+                }
+                4 => self.back_caps.compose(vertices.len()),
+                5 => self.heights.compose(vertices.len()),
+                6 => self.front_caps.compose(vertices.len()),
+                7 => self.connections.compose(vertices.len()),
+                8 => layers.head_start = vertices.len(),
                 _ => {}
             }
-            if index == 7 {
-                self.tap_vertex = vertices.len();
-                compose_taps(
-                    camera,
-                    &mut self.taps,
-                    sfx_model,
-                    vertices,
-                    &mut self.tap_instances,
-                );
-                if !self.tap_instances.is_empty() {
-                    self.sfx_count = self.taps[0].len();
-                }
-                layers.head_start = vertices.len();
-            }
-            if index == 1 {
-                layers.body_start = vertices.len();
-            }
-            if index != 1 || !presorted_body {
+            if index != 0 || !presorted_body {
                 sort_bucket(bucket, Some(camera));
             }
-            if index == 7 {
+            if index == 8 {
                 compose_ordered(
                     bucket,
                     &mut self.heads,
@@ -497,7 +497,7 @@ impl ArcGeometry {
             } else {
                 compose_bucket(bucket, &self.vertices, vertices);
             }
-            if index == 1 {
+            if index == 0 {
                 layers.body_end = vertices.len();
             }
         }
@@ -604,12 +604,11 @@ fn sort_bucket(bucket: &mut [Object], camera: Option<&Camera>) {
             object.distance = camera.transparent_distance(object.center);
         }
         bucket.sort_unstable_by(|a, b| {
-            a.order
-                .cmp(&b.order)
+            a.normal
+                .cmp(&b.normal)
+                .then_with(|| a.order.cmp(&b.order))
                 .then_with(|| match (a.key, b.key) {
-                    (Some(left), Some(right)) => {
-                        left.order.cmp(&right.order).then(left.key.cmp(&right.key))
-                    }
+                    (Some(left), Some(right)) => left.cmp(&right),
                     _ => b.distance.total_cmp(&a.distance),
                 })
                 .then_with(|| a.event.cmp(&b.event))
@@ -625,43 +624,46 @@ fn compose_bucket(bucket: &[Object], source: &[Vertex], out: &mut Vec<Vertex>) {
 }
 
 enum SortingOrder {
-    // Segment.prefab places the segment and its shadow in root SortingGroups.
+    // Official Arcaea globalZOrder order:
+    // ArcShadow/Trace (-999_999) < ArcBody (-999_499+) < ArcTap/TapShadow (-11)
+    // < ArcCap/HeightIndicator/Connection/ArcHead (0).
     ArcShadow,
-    TapShadow,
-    BackCap,
+    TraceBody(i32),
     ArcBody(i32),
+    TapShadow,
+    SfxTap,
+    Tap,
+    BackCap,
     HeightIndicator,
     FrontCap,
     Connection,
-    SfxTap,
-    Tap,
-    // Arc.prefab places the head on ArcTap at order 1, above its models at order 0.
     Head,
 }
 
 impl SortingOrder {
-    fn bucket(self) -> (usize, i32) {
+    fn bucket(self) -> (usize, bool, i32) {
         match self {
-            Self::ArcShadow => (0, 0),
-            Self::TapShadow => (1, 0),
-            Self::BackCap => (2, 0),
-            Self::ArcBody(order) => (3, order),
-            Self::HeightIndicator => (4, 0),
-            Self::FrontCap => (5, 0),
-            Self::Connection => (6, 0),
-            Self::SfxTap => (7, 0),
-            Self::Tap => (8, 0),
-            Self::Head => (9, 0),
+            Self::ArcShadow => (0, false, 0),
+            Self::TraceBody(order) => (1, false, order),
+            Self::ArcBody(order) => (1, true, order),
+            Self::TapShadow => (2, false, 0),
+            Self::SfxTap => (3, false, 0),
+            Self::Tap => (4, false, 0),
+            Self::BackCap => (5, false, 0),
+            Self::HeightIndicator => (6, false, 0),
+            Self::FrontCap => (7, false, 0),
+            Self::Connection => (8, false, 0),
+            Self::Head => (9, false, 0),
         }
     }
 
     fn of(texture: Texture) -> Self {
         match texture {
-            Texture::ArcTapShadow => Self::TapShadow,
+            Texture::ArcTapShadow | Texture::SfxArcTapShadow => Self::TapShadow,
             Texture::ArcBackCap => Self::BackCap,
             Texture::ArcShadow => Self::ArcShadow,
             Texture::HeightIndicator => Self::HeightIndicator,
-            Texture::ArcCap | Texture::ApproachArrow | Texture::SfxArcTapShadow => Self::FrontCap,
+            Texture::ArcCap | Texture::ApproachArrow => Self::FrontCap,
             Texture::ArcConnection => Self::Connection,
             Texture::SfxArcTap(..) => Self::SfxTap,
             Texture::ArcTap(_) => Self::Tap,

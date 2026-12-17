@@ -158,7 +158,7 @@ impl SmoothScroll {
 
     pub(super) fn paint_offset(self, max: f32, scale: f32) -> f32 {
         let offset = self.offset(max);
-        if self.is_animating() {
+        if self.is_animating() || scale <= 0. {
             offset
         } else {
             (offset * scale).round() / scale
@@ -283,7 +283,7 @@ impl OverlayMotion {
             | Panel::AgentMcp
             | Panel::ExternalTools
             | Panel::Faults
-            | Panel::Songlist => Self::Right,
+            | Panel::ProjectSettings => Self::Right,
             Panel::Obs => Self::Left,
             Panel::Command => Self::Command,
             Panel::Properties => Self::Utility,

@@ -52,8 +52,8 @@ impl ViewportWindow {
             self.faults_dialog(frame, layout);
             return;
         }
-        if panel == Panel::Songlist {
-            self.draw_songlist_dialog(frame, layout);
+        if panel == Panel::ProjectSettings {
+            self.draw_project_settings_drawer(frame, layout);
             return;
         }
         if panel == Panel::Obs {

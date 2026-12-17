@@ -332,6 +332,16 @@ impl PlayfieldPass {
         self.skin.background_aspect
     }
 
+    pub(super) fn set_video_frame(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        frame: Option<(u32, u32, &[u8])>,
+    ) {
+        self.skin
+            .update_video_frame(device, queue, &self.skin_layout, frame);
+    }
+
     pub(super) fn encode_into(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
@@ -384,10 +394,14 @@ impl PlayfieldPass {
                 .vertices
                 .iter()
                 .take_while(|v| {
-                    matches!(
-                        v.texture,
-                        Texture::Background(_) | Texture::BackgroundDarken
-                    )
+                    v.screen_space
+                        && matches!(
+                            v.texture,
+                            Texture::Background(_)
+                                | Texture::VideoBackground
+                                | Texture::BackgroundDarken
+                                | Texture::Solid
+                        )
                 })
                 .count();
             let backdrop = &frame.vertices[..backdrop_count];
@@ -458,6 +472,12 @@ impl PlayfieldPass {
         }
         let Some(traces) = frame.static_traces else {
             calls += draw_quads(pass, &mut start, QuadLayer::TapShadows);
+            if let Some(taps) = &frame.arc_taps {
+                calls += draw_cpu(pass, start, taps.before_vertex);
+                calls += self.arc_taps.draw(pass, taps);
+                self.bind_geometry(pass);
+                start = taps.before_vertex;
+            }
             for layer in [
                 QuadLayer::BackCaps,
                 QuadLayer::Heights,
@@ -465,12 +485,6 @@ impl PlayfieldPass {
                 QuadLayer::Connections,
             ] {
                 calls += draw_quads(pass, &mut start, layer);
-            }
-            if let Some(taps) = &frame.arc_taps {
-                calls += draw_cpu(pass, start, taps.before_vertex);
-                calls += self.arc_taps.draw(pass, taps);
-                self.bind_geometry(pass);
-                start = taps.before_vertex;
             }
             return calls + draw_cpu(pass, start, frame.vertices.len());
         };
@@ -490,9 +504,7 @@ impl PlayfieldPass {
         calls += usize::from(!traces.shadow_runs.is_empty());
 
         start = layers.shadow;
-        let cpu_calls = draw_quads(pass, &mut start, QuadLayer::TapShadows)
-            + draw_quads(pass, &mut start, QuadLayer::BackCaps)
-            + draw_cpu(pass, start, layers.body_start);
+        let cpu_calls = draw_cpu(pass, start, layers.body_start);
         bind_traces(pass, cpu_calls);
         #[cfg(test)]
         if let Some(q) = &self.profile_queries {
@@ -506,15 +518,22 @@ impl PlayfieldPass {
         calls += cpu_calls + 1;
 
         start = layers.body_end;
-        let mut cpu_calls = draw_quads(pass, &mut start, QuadLayer::Heights)
-            + draw_quads(pass, &mut start, QuadLayer::FrontCaps)
-            + draw_quads(pass, &mut start, QuadLayer::Connections)
-            + draw_cpu(pass, start, layers.head_start);
+        let mut cpu_calls = draw_quads(pass, &mut start, QuadLayer::TapShadows);
         if let Some(taps) = &frame.arc_taps {
-            debug_assert_eq!(taps.before_vertex, layers.head_start);
+            cpu_calls += draw_cpu(pass, start, taps.before_vertex);
             cpu_calls += self.arc_taps.draw(pass, taps);
             self.bind_geometry(pass);
+            start = taps.before_vertex;
         }
+        for layer in [
+            QuadLayer::BackCaps,
+            QuadLayer::Heights,
+            QuadLayer::FrontCaps,
+            QuadLayer::Connections,
+        ] {
+            cpu_calls += draw_quads(pass, &mut start, layer);
+        }
+        cpu_calls += draw_cpu(pass, start, layers.head_start);
         bind_traces(pass, cpu_calls);
         #[cfg(test)]
         if let Some(q) = &self.profile_queries {

@@ -2,7 +2,7 @@ struct Camera { transform: mat4x4<f32>, viewport: vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
 @group(1) @binding(0)
-var skin_textures: binding_array<texture_2d<f32>, 45>;
+var skin_textures: binding_array<texture_2d<f32>, 46>;
 @group(1) @binding(1)
 var skin_sampler_clamp: sampler;
 @group(1) @binding(2)

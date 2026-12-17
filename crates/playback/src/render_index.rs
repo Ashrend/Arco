@@ -143,11 +143,12 @@ impl StaticTraceData {
                 normal_height: pair[1][1],
             });
             let key = arc_sort_key(group_key, spec, segment as i32);
-            let order = arc_base_order(spec.color, points[1][1]);
             for slope in 0..2 {
+                let (normal, order) = arc_slope_order(spec, points[1][1], slope);
                 self.slopes.push(StaticSlope {
                     sort: ArcSortKey {
-                        order: order.wrapping_add(slope * 500),
+                        normal,
+                        order,
                         key,
                         event,
                     },
@@ -181,9 +182,23 @@ pub enum ArcCandidatePath {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ArcSortKey {
+    pub normal: bool,
     pub order: i32,
     pub key: i32,
     pub event: u32,
+}
+
+pub fn arc_slope_order(spec: &ArcSpec, end_y: f32, slope: i32) -> (bool, i32) {
+    if spec.line_type == ArcLineType::Normal {
+        (
+            true,
+            500_i32
+                .wrapping_add(arc_base_order(spec.color, end_y))
+                .wrapping_add(slope.wrapping_mul(500)),
+        )
+    } else {
+        (false, spec.color)
+    }
 }
 
 pub fn arc_sort_key(group: i32, spec: &ArcSpec, segment: i32) -> i32 {
@@ -885,11 +900,12 @@ impl RenderIndex {
                                 normal_height: 0.0,
                             });
                             let key = arc_sort_key(id.map_or(0, |id| id.raw() as i32), spec, 0);
-                            let base = arc_base_order(spec.color, y1);
                             for slope in 0..2 {
+                                let (normal, order) = arc_slope_order(spec, y1, slope);
                                 result.static_traces.slopes.push(StaticSlope {
                                     sort: ArcSortKey {
-                                        order: base.wrapping_add(slope * 500),
+                                        normal,
+                                        order,
                                         key,
                                         event: event_order,
                                     },
@@ -1054,7 +1070,8 @@ impl RenderIndex {
             connections.sort_unstable_by(|a, b| a.offset.total_cmp(&b.offset));
         }
         let data = &mut result.static_traces;
-        data.slopes.sort_unstable_by_key(|slope| slope.sort);
+        data.slopes
+            .sort_unstable_by_key(|slope| (slope.sort, slope.instance));
         // One lane per 32 slopes pays off when most visibility was already decided by
         // the CPU segment walk. Keep the parallel per-slope culler on trace-heavy charts.
         if !data.traces.is_empty()

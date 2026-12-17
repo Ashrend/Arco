@@ -1269,7 +1269,7 @@ pub(super) fn timing_panel(layout: &Layout) -> Rect {
     drawer_rect(layout, 460., timing_top(layout), false)
 }
 
-pub(super) fn songlist_drawer(layout: &Layout) -> Rect {
+pub(super) fn project_settings_drawer(layout: &Layout) -> Rect {
     let width =
         (layout.bounds.width - layout.left_rail - layout.right_rail - 40.).clamp(460., 660.);
     drawer_rect(layout, width, timing_top(layout), false)
@@ -1293,7 +1293,7 @@ fn timing_capacity(list: Rect) -> usize {
     ((list.height - 12.) / 50.).max(0.) as usize
 }
 
-fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
+pub(super) fn labeled_rect(frame: &mut Frame, row: Rect, label: &str) -> Rect {
     let width = (row.width * 0.34).clamp(150., 310.);
     frame.text(
         Rect::new(row.x, row.y, (width - 14.).max(0.), row.height),

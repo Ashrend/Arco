@@ -18,6 +18,13 @@ const TRACK_REPEAT: f32 = 4.571_429;
 const TRACK_TEXELS: f32 = 1024.0;
 const CURSOR: [f32; 4] = [0.055, 0.62, 0.95, 1.0];
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideoBackgroundStyle {
+    pub aspect: f32,
+    pub opacity: f32,
+    pub darken: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TrackStyle {
     pub opacity: f32,
@@ -29,6 +36,7 @@ pub struct TrackStyle {
     pub arcahv_debris: f32,
     pub arcahv_debris_time: f32,
     pub background_aspect: Option<f32>,
+    pub video_background: Option<VideoBackgroundStyle>,
     pub phase: f32,
 }
 
@@ -44,6 +52,7 @@ impl Default for TrackStyle {
             arcahv_debris: 0.0,
             arcahv_debris_time: 0.0,
             background_aspect: None,
+            video_background: None,
             phase: 0.0,
         }
     }
@@ -108,11 +117,13 @@ pub(super) fn draw(
     beat_distances: &[f32],
 ) {
     draw_surface(vertices, viewport, side, rig, style, redlines);
-    draw_guides(vertices, rig, style, beat_distances);
-    draw_judgment_line(vertices, false, style);
     if style.lane_widen > 0.0 {
-        draw_extra_lanes(vertices, side, style);
+        draw_expanded_surface(vertices, side, style);
     }
+    draw_dividers(vertices, style);
+    draw_expanded_dividers(vertices, style);
+    draw_judgment_line(vertices, true, style);
+    draw_guides(vertices, rig, style, beat_distances);
 }
 
 pub(super) fn draw_surface(
@@ -165,16 +176,19 @@ pub(super) fn draw_guides(
             MEASURE_HALF_PIXELS,
         );
     }
+}
+
+pub(super) fn draw_dividers(vertices: &mut Vec<Vertex>, style: TrackStyle) {
     for boundary in [-LANE_WIDTH, 0.0, LANE_WIDTH] {
         draw_divider(vertices, boundary, style.opacity);
     }
 }
 
 pub(super) fn draw_expanded_surface(vertices: &mut Vec<Vertex>, side: SkinSide, style: TrackStyle) {
-    let alpha = style.lane_widen * style.opacity;
-    if alpha <= 0. {
+    if style.lane_widen <= 0. {
         return;
     }
+    let alpha = style.lane_widen * style.opacity;
     // Extra lanes 0 and 5 stay at full lane width
     // `[-12.75, -8.5]` / `[8.5, 12.75]` and extend forward in Z (`53.5 + 100 * ratio`).
     let outer = TRACK_EDGE + LANE_WIDTH;
@@ -282,6 +296,40 @@ fn draw_background(
         ..Material::sprite(Texture::Background(side))
     }
     .quad(vertices, screen);
+
+    if let Some(video) = style.video_background {
+        let opacity = video.opacity.clamp(0.0, 1.0);
+        if opacity > 0.002 {
+            let video_aspect = if video.aspect.is_finite() && video.aspect > 0.0 {
+                video.aspect
+            } else {
+                16.0 / 9.0
+            };
+            let aspect = viewport.aspect() / video_aspect;
+            let width = 1.0_f32.min(aspect);
+            let height = 1.0_f32.min(aspect.recip());
+            let video_uv = [
+                [0.5 - width * 0.5, 0.5 + height * 0.5],
+                [0.5 + width * 0.5, 0.5 - height * 0.5],
+            ];
+            Material {
+                uv: video_uv,
+                color: [1.0, 1.0, 1.0, opacity],
+                screen_space: true,
+                ..Material::sprite(Texture::VideoBackground)
+            }
+            .quad(vertices, screen);
+        }
+        let darken = video.darken.clamp(0.0, 1.0);
+        if darken > 0.002 {
+            Material {
+                color: [0.0, 0.0, 0.0, darken],
+                screen_space: true,
+                ..Material::sprite(Texture::Solid)
+            }
+            .quad(vertices, screen);
+        }
+    }
 
     // Anomaly overlays and redline warnings sit behind the darken layer and 3D track.
     if style.arcahv_distort > 0.0 {
@@ -415,20 +463,6 @@ fn draw_borders(vertices: &mut Vec<Vertex>, side: SkinSide, edge: f32, alpha: f3
         [TRACK_END, TRACK_TAIL],
         0.0,
     );
-}
-
-fn draw_extra_lanes(vertices: &mut Vec<Vertex>, side: SkinSide, style: TrackStyle) {
-    let outer = TRACK_EDGE + LANE_WIDTH;
-    let alpha = style.lane_widen * style.opacity;
-    let z_span = [TRACK_END * style.lane_widen, TRACK_TAIL];
-    for x in [[-outer, -TRACK_EDGE], [TRACK_EDGE, outer]] {
-        tint(Texture::ExtraLane(side), alpha).floor(vertices, x, z_span, 0.003);
-        draw_critical_line(vertices, x, Texture::ExtraCriticalLine, style.lane_widen);
-    }
-    for edge in [-TRACK_EDGE, TRACK_EDGE] {
-        draw_divider(vertices, edge, alpha);
-    }
-    draw_borders(vertices, side, outer, alpha, style.phase);
 }
 
 fn draw_critical_line(vertices: &mut Vec<Vertex>, x: [f32; 2], texture: Texture, alpha: f32) {

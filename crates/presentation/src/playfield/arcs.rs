@@ -9,7 +9,7 @@ use arco_chart::{
 };
 pub(super) use arco_playback::arc_world as world;
 use arco_playback::{
-    ArcCandidatePath, ArcScroll, IndexedArc, RenderIndex, SceneFrame, ScrollMap, arc_base_order,
+    ArcCandidatePath, ArcScroll, IndexedArc, RenderIndex, SceneFrame, ScrollMap, arc_slope_order,
     arc_sort_key,
 };
 use shape::{Segment, Shape};
@@ -396,10 +396,8 @@ impl ArcDraw<'_> {
         } else {
             1.0
         };
-        let material_color = match self.rig {
-            super::CameraRig::Native => [1.0, 1.0, 1.0, brightness],
-            super::CameraRig::ArcadePlus => [brightness, brightness, brightness, 1.0],
-        };
+        // Official RenderArcNote::slot_163 modulates opacity (0.85/1.0), not RGB.
+        let material_color = [1.0, 1.0, 1.0, brightness];
         let body_texture = if self.uses_gold_trace() {
             Texture::TraceBodyGold
         } else {
@@ -773,54 +771,57 @@ impl ArcDraw<'_> {
         // Separate the two slopes by +500 so
         // adjacent curving segments render cleanly without double-blended seams, and
         // inset UVs inside the texel body so 1px dark/semi-transparent borders never bleed.
-        let base_order = match self.rig {
-            super::CameraRig::ArcadePlus => 0,
-            super::CameraRig::Native => arc_base_order(self.note.spec.color, segment.points[1][1]),
-        };
         let key = (self.rig == super::CameraRig::Native)
             .then(|| arc_sort_key(self.group_key, &self.note.spec, segment.index as i32));
         for (slope_index, side) in [(0, -width), (1, width)] {
-            vertices.arc_slope(
-                center,
-                base_order.wrapping_add(slope_index * 500),
-                key,
-                |vertices| {
-                    let first_vertex = vertices.len();
-                    if let Some(color) = constant_color {
-                        let [first, last] = range;
-                        Material {
-                            color,
-                            uv: [[0.01, 0.99 - first * 0.98], [0.99, 0.99 - last * 0.98]],
-                            ..material
-                        }
-                        .quad(vertices, slope_points(from, to, width, side));
-                        if clip_slope {
-                            clip_arc_depth(vertices, first_vertex);
-                        }
-                        return;
+            let (normal, native_order) =
+                arc_slope_order(&self.note.spec, segment.points[1][1], slope_index);
+            let order = match self.rig {
+                super::CameraRig::ArcadePlus => {
+                    if normal {
+                        slope_index * 500
+                    } else {
+                        native_order
                     }
-                    for pair in breaks.windows(2).filter(|pair| pair[0] < pair[1]) {
-                        let (first, last) = (pair[0], pair[1]);
-                        let [from, to] = [first, last].map(|fraction| segment.at(fraction));
-                        let [near, far] = [first, last].map(color_at);
-                        let surface = Material {
-                            uv: [[0.01, 0.99 - first * 0.98], [0.99, 0.99 - last * 0.98]],
-                            ..material
-                        };
-                        let start = vertices.len();
-                        surface.quad(vertices, slope_points(from, to, width, side));
-                        for (vertex, color) in vertices[start..]
-                            .iter_mut()
-                            .zip([near, far, far, near, far, near])
-                        {
-                            vertex.color = color;
-                        }
+                }
+                super::CameraRig::Native => native_order,
+            };
+            vertices.arc_slope(center, normal, order, key, |vertices| {
+                let first_vertex = vertices.len();
+                if let Some(color) = constant_color {
+                    let [first, last] = range;
+                    Material {
+                        color,
+                        uv: [[0.01, 0.99 - first * 0.98], [0.99, 0.99 - last * 0.98]],
+                        ..material
                     }
-                    if self.rig == super::CameraRig::Native {
+                    .quad(vertices, slope_points(from, to, width, side));
+                    if clip_slope {
                         clip_arc_depth(vertices, first_vertex);
                     }
-                },
-            );
+                    return;
+                }
+                for pair in breaks.windows(2).filter(|pair| pair[0] < pair[1]) {
+                    let (first, last) = (pair[0], pair[1]);
+                    let [from, to] = [first, last].map(|fraction| segment.at(fraction));
+                    let [near, far] = [first, last].map(color_at);
+                    let surface = Material {
+                        uv: [[0.01, 0.99 - first * 0.98], [0.99, 0.99 - last * 0.98]],
+                        ..material
+                    };
+                    let start = vertices.len();
+                    surface.quad(vertices, slope_points(from, to, width, side));
+                    for (vertex, color) in vertices[start..]
+                        .iter_mut()
+                        .zip([near, far, far, near, far, near])
+                    {
+                        vertex.color = color;
+                    }
+                }
+                if self.rig == super::CameraRig::Native {
+                    clip_arc_depth(vertices, first_vertex);
+                }
+            });
         }
     }
 
@@ -1080,19 +1081,12 @@ impl ArcDraw<'_> {
             let alpha = if self.is_void() { 0.68 } else { 0.74 };
             return draft_color(color, alpha);
         }
-        color[3] = match (self.rig, spec.line_type) {
-            // Gold trace uses `0.65 * (188/255)`, normal Trace uses
-            // `0.4166667`, normal Arc uses `(225/255)^2`.
-            (super::CameraRig::Native, ArcLineType::Void) if self.uses_gold_trace() => {
-                0.65 * (188.0 / 255.0)
-            }
-            (super::CameraRig::Native, ArcLineType::Void) => 0.416_666_7,
-            (super::CameraRig::Native, _) => (225.0 / 255.0) * (225.0 / 255.0),
-            (super::CameraRig::ArcadePlus, ArcLineType::Void) if self.uses_gold_trace() => {
-                188.0 / 255.0
-            }
-            (super::CameraRig::ArcadePlus, ArcLineType::Void) => 125.0 / 255.0,
-            (super::CameraRig::ArcadePlus, _) => 225.0 / 255.0,
+        // Official RenderArcMesh/RenderArcNote opacities:
+        // Gold trace `0.65 * (188/255)`, Void trace `0.4166667`, Normal/Designant Arc `(225/255)^2`.
+        color[3] = match spec.line_type {
+            ArcLineType::Void if self.uses_gold_trace() => 0.65 * (188.0 / 255.0),
+            ArcLineType::Void => 0.416_666_7,
+            _ => (225.0 / 255.0) * (225.0 / 255.0),
         };
         color
     }

@@ -132,6 +132,9 @@ struct ViewportWindow {
     obs: ObsSession,
     next_obs: Instant,
     close_after_obs: bool,
+    video_player: crate::project::video::VideoPlayer,
+    video_unscaled_anchor: Option<(Instant, i64, i64)>,
+    last_video_error: Option<(Option<PathBuf>, String)>,
 }
 
 impl App {
@@ -509,6 +512,9 @@ impl ViewportWindow {
             obs: ObsSession::new(configuration.join("OBS.json")),
             next_obs: Instant::now(),
             close_after_obs: false,
+            video_player: crate::project::video::VideoPlayer::new(),
+            video_unscaled_anchor: None,
+            last_video_error: None,
         });
         viewport.reload_skin()?;
         let _ = viewport.reload_scripts();
@@ -651,6 +657,8 @@ impl ViewportWindow {
         self.playfield.reset_judgment_animation();
         self.chart.configure(&self.preferences);
         self.reset_ui_session();
+        self.video_unscaled_anchor = None;
+        self.last_video_error = None;
         if let Err(error) = self.reload_skin() {
             self.announce_error(i18n::could_not_load_skin(locale, error));
         }
@@ -745,6 +753,111 @@ impl ViewportWindow {
         self.playfield.track.background_aspect = aspect;
         self.playfield.note_skin = assets.notes;
         self.chart.set_sounds(assets.sounds);
+        if let Some(frame) = self.video_player.current_frame() {
+            self.graphics
+                .set_video_frame(Some((frame.width, frame.height, frame.rgba.as_slice())));
+        }
+    }
+
+    fn sync_video_background(&mut self, now: Instant) {
+        use crate::project::video::VideoStatus;
+        use arco_presentation::playfield::VideoBackgroundStyle;
+
+        let chart_source_ms = self.chart.source_time().0;
+        let playing = self.chart.is_playing();
+        let active = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .and_then(|project| {
+                let cfg = self.ui.video_preview().or_else(|| {
+                    project
+                        .metadata
+                        .effective_video_background(project.difficulty)
+                })?;
+                let path = cfg
+                    .enabled
+                    .then(|| cfg.resolve_path(project.root()))
+                    .flatten();
+                Some((cfg, path))
+            });
+
+        let (source_path, offset_ms, opacity, darken, loop_playback, follow_rate) = match active {
+            Some((cfg, path)) => (
+                path,
+                cfg.offset_ms,
+                cfg.opacity,
+                cfg.darken,
+                cfg.r#loop,
+                cfg.follow_rate,
+            ),
+            None => (None, 0, 1.0, 0.0, false, true),
+        };
+
+        let video_source_ms = if source_path.is_some() && playing && !follow_rate {
+            match self.video_unscaled_anchor {
+                Some((anchor_at, anchor_video_ms, last_chart_ms))
+                    if (chart_source_ms - last_chart_ms).abs() <= 500 =>
+                {
+                    let elapsed = now.saturating_duration_since(anchor_at).as_millis() as i64;
+                    self.video_unscaled_anchor =
+                        Some((anchor_at, anchor_video_ms, chart_source_ms));
+                    anchor_video_ms.saturating_add(elapsed)
+                }
+                _ => {
+                    self.video_unscaled_anchor = Some((now, chart_source_ms, chart_source_ms));
+                    chart_source_ms
+                }
+            }
+        } else {
+            self.video_unscaled_anchor = None;
+            chart_source_ms
+        };
+
+        if let Some(update) = self.video_player.sync(
+            source_path.clone(),
+            video_source_ms,
+            offset_ms,
+            loop_playback,
+            playing,
+            Some(&self.window),
+        ) {
+            self.graphics.set_video_frame(
+                update
+                    .frame
+                    .as_ref()
+                    .map(|frame| (frame.width, frame.height, frame.rgba.as_slice())),
+            );
+        }
+
+        match self.video_player.status() {
+            VideoStatus::Error(err) => {
+                let key = (source_path, err.clone());
+                if self.last_video_error.as_ref() != Some(&key) {
+                    let msg = format!(
+                        "{}: {err}",
+                        Text::VideoLoadFailed.get(self.preferences.ui_locale)
+                    );
+                    self.last_video_error = Some(key);
+                    self.announce_error(msg);
+                }
+            }
+            VideoStatus::Ready(_) | VideoStatus::Idle => {
+                self.last_video_error = None;
+            }
+            VideoStatus::Loading => {}
+        }
+
+        self.playfield.track.video_background = if self.video_player.visible() {
+            self.video_player.info().map(|info| VideoBackgroundStyle {
+                aspect: info.width as f32 / info.height.max(1) as f32,
+                opacity,
+                darken,
+            })
+        } else {
+            None
+        };
     }
 
     fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {
@@ -1207,6 +1320,7 @@ impl ViewportWindow {
         let player_mode = self.is_player_mode();
         self.configure_edit_cursor();
         self.configure_spectrum(layout.player > 0.);
+        self.sync_video_background(now);
         let preview = self.chart.preview_for(layout.player > 0. || player_mode);
         self.playfield.set_static_trace_capacity(
             if (playing || player_mode) && self.chart.editor.preview().is_none() {

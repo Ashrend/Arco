@@ -22,6 +22,7 @@ mod input;
 mod message;
 mod motion;
 mod panels;
+mod project_settings;
 pub(super) mod radial;
 mod scene_control;
 mod songlist;
@@ -96,7 +97,7 @@ pub(super) struct UiState {
     confirm_group: Option<arco_chart::TimingGroupId>,
     exit: bool,
     fault_count: Option<usize>,
-    songlist: Option<songlist::SonglistDraft>,
+    project_settings: Option<Box<project_settings::ProjectSettingsDraft>>,
     rebind: Option<u8>,
     rebind_started: Option<Instant>,
     held_keys: HashSet<KeyCode>,
@@ -1227,7 +1228,7 @@ impl ViewportWindow {
         self.ui.external_tool = None;
         self.ui.rebind = None;
         self.ui.fault_count = None;
-        self.ui.songlist = None;
+        self.ui.project_settings = None;
         self.ui.radial = None;
         self.ui.skin_search.clear();
         self.sync_properties_visibility(now);
@@ -1322,6 +1323,16 @@ impl UiState {
         &mut self.scrolls[kind as usize]
     }
 
+    pub(super) fn video_preview(&self) -> Option<crate::project::VideoBackgroundMetadata> {
+        (self.panel == Some(Panel::ProjectSettings))
+            .then(|| {
+                self.project_settings
+                    .as_ref()
+                    .and_then(|draft| draft.effective_video_preview())
+            })
+            .flatten()
+    }
+
     pub(super) fn draw_cursor_information(
         &self,
         ui: &mut Frame,
@@ -1337,7 +1348,7 @@ impl UiState {
                 | Panel::ExternalTools
                 | Panel::Faults,
             ) => 470.,
-            Some(Panel::Songlist) => panels::songlist_drawer(layout).width + 10.,
+            Some(Panel::ProjectSettings) => panels::project_settings_drawer(layout).width + 10.,
             _ => 0.,
         };
         cursor_information(ui, viewport, editor, layout, right_panel_width);

@@ -14,7 +14,7 @@ pub use fluent::{FluentColumn, SegmentedItem, dialog_rect, drawer_rect, split_ho
 pub use layout::{Layout, Rect, Sector};
 pub use widgets::{
     Action, Align, Color, Corners, EditMark, Elevation, Font, Frame, Hit, LayerTransform, Paint,
-    Panel, RADIUS_CARD, RADIUS_CONTROL, RadialAction, RadialField, ScrollKind, ScrollRegion,
-    SettingsPage, SonglistField, SonglistPage, Sprite, SurfaceKind, TextEffect, TextField,
-    Thumbnail, TimingPanelTab, ToastKind, ToastView,
+    Panel, ProjectField, ProjectSettingsTab, RADIUS_CARD, RADIUS_CONTROL, RadialAction,
+    RadialField, ScrollKind, ScrollRegion, SettingsPage, SonglistField, SonglistPage, Sprite,
+    SurfaceKind, TextEffect, TextField, Thumbnail, TimingPanelTab, ToastKind, ToastView,
 };

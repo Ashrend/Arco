@@ -16,7 +16,7 @@ pub use camera::{CameraMode, CameraRig, Viewport};
 pub use spectrum::{
     SPECTRUM_BLOCK_ROWS, SpectrumLayer, SpectrumSpan, SpectrumStyle, TrackSpectrum, spectrum_block,
 };
-pub use track::{TrackHit, TrackStyle};
+pub use track::{TrackHit, TrackStyle, VideoBackgroundStyle};
 pub use wall::WallHit;
 pub use wall::parse_grid;
 
@@ -36,6 +36,7 @@ pub enum SkinSide {
 pub enum Texture {
     Solid,
     Background(SkinSide),
+    VideoBackground,
     Cover,
     BackgroundDarken,
     Track(SkinSide),
@@ -368,7 +369,9 @@ pub struct Playfield {
     pub profile_prepare: bool,
     vertices: Vec<Vertex>,
     ground_foreground: Vec<Vertex>,
+    ground_flicks: Vec<Vertex>,
     ground_quads: [Vec<NoteQuad>; 2],
+    ground_flick_quads: Vec<NoteQuad>,
     note_scratch: NoteScratch,
     arcs: arcs::ArcGeometry,
     beat_lines: Vec<BeatLine>,
@@ -605,8 +608,10 @@ impl Playfield {
             );
             track::draw_expanded_surface(&mut self.vertices, self.side, track);
             let after_surface = self.vertices.len();
-            track::draw_guides(&mut self.vertices, rig, track, &self.track_beats);
+            track::draw_dividers(&mut self.vertices, track);
             track::draw_expanded_dividers(&mut self.vertices, track);
+            track::draw_judgment_line(&mut self.vertices, true, track);
+            track::draw_guides(&mut self.vertices, rig, track, &self.track_beats);
             after_surface
         } else {
             track::draw(
@@ -636,7 +641,6 @@ impl Playfield {
             ground::draw_grid(&mut self.vertices, track.edge(), &self.beat_lines);
             if let Some(spectrum) = spectrum {
                 spectrum.visible_spans(scroll, preview.time, &mut self.spectrum_spans);
-                track::draw_judgment_line(&mut self.vertices, true, track);
             }
             if let Some(hit) = &mut cursor {
                 let target_distance = -hit.position[2];
@@ -675,13 +679,7 @@ impl Playfield {
             if spectrum.is_some() && !self.hide_track_cursor {
                 track::draw_cursor(&mut self.vertices, track, cursor);
             }
-            if spectrum.is_some() {
-                track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
-            }
-            let default_hold_opacity = match rig {
-                CameraRig::Native => 220.0 / 255.0,
-                CameraRig::ArcadePlus => 1.0,
-            };
+            let default_hold_opacity = 220.0 / 255.0;
             ground_vertex = self.vertices.len();
             let instance_quads = self.instance_note_quads
                 && preview.draft.is_none()
@@ -693,7 +691,9 @@ impl Playfield {
                 ground::Layers {
                     holds: &mut self.vertices,
                     foreground: &mut self.ground_foreground,
+                    flicks: &mut self.ground_flicks,
                     quads: instance_quads.then_some(&mut self.ground_quads),
+                    flick_quads: &mut self.ground_flick_quads,
                 },
                 &preview,
                 ground::GroundStyle {
@@ -813,9 +813,7 @@ impl Playfield {
                     visible_slopes: &self.arcs.visible_slopes,
                 });
             }
-            if spectrum.is_none() {
-                track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
-            }
+            track::draw_sky_input(&mut self.vertices, viewport, track, sky_pulse);
             let groups_ms = stage_ms();
             self.judgment_effects.draw(
                 &mut self.vertices,

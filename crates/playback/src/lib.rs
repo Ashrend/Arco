@@ -17,8 +17,8 @@ use arco_chart::{
 pub use render_index::{
     ArcCandidate, ArcCandidatePath, ArcScroll, ArcSortKey, ConnectionCandidate, IndexedArc,
     IndexedGround, IndexedInputHold, IndexedInstantHit, IndexedNormalArc, NativeArcSampling,
-    RenderGroup, RenderIndex, StaticTraceData, arc_base_order, arc_sort_key, arc_world,
-    flick_world, ground_anchor, split_offset,
+    RenderGroup, RenderIndex, StaticTraceData, arc_base_order, arc_slope_order, arc_sort_key,
+    arc_world, flick_world, ground_anchor, split_offset,
 };
 
 pub use scene::{CameraFrame, RedlineCue, SceneFrame};

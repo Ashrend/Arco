@@ -2,18 +2,18 @@ use arco_presentation::ui::i18n::{self, Text};
 use std::{collections::BTreeMap, str::FromStr};
 
 use arco_presentation::ui::{
-    Action, Align, Frame, Layout, Panel, Rect, SegmentedItem, SonglistField, SonglistPage,
-    TextField, tokens,
+    Action, Align, EditMark, Frame, Rect, SegmentedItem, SonglistField, SonglistPage, TextField,
+    tokens,
 };
 
-use super::{ViewportWindow, panels::songlist_drawer};
+use super::{ViewportWindow, panels::labeled_rect};
 use crate::{
     platform::project_commands::invalid,
-    project::{Difficulty, Project, ProjectResult, SonglistSettings, write_atomic},
+    project::{Difficulty, ProjectResult, SonglistSettings, write_atomic},
 };
 
 const LANGUAGES: [&str; 5] = ["en", "ja", "ko", "zh-Hans", "zh-Hant"];
-const PAGES: [(SonglistPage, Text); 4] = [
+pub(super) const PAGES: [(SonglistPage, Text); 4] = [
     (SonglistPage::Song, Text::Track),
     (SonglistPage::Resources, Text::PreviewAssets),
     (SonglistPage::Titles, Text::SongTitles),
@@ -29,7 +29,7 @@ pub(super) struct SonglistDraft {
 }
 
 impl SonglistDraft {
-    fn new(settings: SonglistSettings, difficulty: Difficulty) -> Self {
+    pub(super) fn new(settings: SonglistSettings, difficulty: Difficulty) -> Self {
         Self {
             page: SonglistPage::Song,
             difficulty,
@@ -37,6 +37,10 @@ impl SonglistDraft {
             edits: BTreeMap::new(),
             status: None,
         }
+    }
+
+    pub(super) fn status(&self) -> Option<Text> {
+        self.status
     }
 
     pub fn value(&self, field: SonglistField) -> String {
@@ -159,33 +163,38 @@ fn parse_integer<T: FromStr>(
 }
 
 impl ViewportWindow {
-    pub(super) fn open_songlist(&mut self) -> ProjectResult<()> {
-        let project = self.songlist_project()?;
-        let draft = SonglistDraft::new(project.load_songlist_settings()?, project.difficulty);
-        self.show_ui_panel(Panel::Songlist);
-        self.ui.songlist = Some(draft);
-        Ok(())
-    }
-
     pub(super) fn save_songlist_settings(&mut self) -> ProjectResult<()> {
-        let Some(draft) = &self.ui.songlist else {
+        let Some(project_draft) = &self.ui.project_settings else {
             return Ok(());
         };
-        let settings = draft.resolve(self.preferences.ui_locale)?;
-        self.songlist_project()?.save_songlist_settings(&settings)?;
-        if let Some(draft) = &mut self.ui.songlist {
-            draft.status = Some(Text::ProjectSettingsSaved);
+        let settings = project_draft.songlist.resolve(self.preferences.ui_locale)?;
+        let project = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .ok_or_else(|| {
+                invalid(Text::OpenAProjectFolderFirst.get(self.preferences.ui_locale))
+            })?;
+        project.save_songlist_settings(&settings)?;
+        if let Some(project_draft) = &mut self.ui.project_settings {
+            project_draft.songlist.status = Some(Text::ProjectSettingsSaved);
         }
         Ok(())
     }
 
     pub(super) fn export_songlist(&mut self) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        let Some(draft) = &self.ui.songlist else {
+        let Some(project_draft) = &self.ui.project_settings else {
             return Ok(());
         };
-        let settings = draft.resolve(self.preferences.ui_locale)?;
-        let project = self.songlist_project()?;
+        let settings = project_draft.songlist.resolve(locale)?;
+        let project = self
+            .chart
+            .document
+            .as_ref()
+            .and_then(|doc| doc.project.as_ref())
+            .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))?;
         let data = project.generate_songlist(&settings, locale)?;
         if let Some(path) = self
             .file_dialog(Text::SaveSonglist.get(locale))
@@ -194,205 +203,134 @@ impl ViewportWindow {
             .save_file()
         {
             write_atomic(&path, &data)?;
-            if let Some(draft) = &mut self.ui.songlist {
-                draft.status = Some(Text::SonglistExported);
+            if let Some(project_draft) = &mut self.ui.project_settings {
+                project_draft.songlist.status = Some(Text::SonglistExported);
             }
         }
         Ok(())
     }
+}
 
-    fn songlist_project(&self) -> ProjectResult<&Project> {
-        let locale = self.preferences.ui_locale;
-        self.chart
-            .document
-            .as_ref()
-            .and_then(|doc| doc.project.as_ref())
-            .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))
-    }
-
-    pub(super) fn draw_songlist_dialog(&self, frame: &mut Frame, layout: &Layout) {
-        let locale = frame.font_locale;
-        let Some(draft) = &self.ui.songlist else {
-            return;
-        };
-        let rect = songlist_drawer(layout);
-        let left = rect.x + tokens::DIALOG_PAD;
-        let width = rect.width - tokens::DIALOG_PAD * 2.;
-        let body = frame.drawer_side(rect, Text::SonglistExport.get(locale), false);
-        let page_items: Vec<_> = PAGES
+pub(super) fn draw_songlist_fields_with_focus(
+    frame: &mut Frame,
+    draft: &SonglistDraft,
+    left: f32,
+    list: Rect,
+    focus: Option<(TextField, &str, EditMark)>,
+) {
+    let locale = frame.font_locale;
+    let row = |index: usize| Rect::new(left, list.y + 60. * index as f32, list.width, 46.);
+    let field = |frame: &mut Frame, index, label, field| {
+        let value = frame.label_value(|| draft.value(field));
+        let entry = labeled_rect(frame, row(index), label);
+        let tf = TextField::Songlist(field);
+        if let Some((_, text, mark)) = focus.filter(|(active, ..)| *active == tf) {
+            frame.focused_field(entry, tf, text, mark);
+        } else {
+            frame.field(entry, tf, &value, true);
+        }
+    };
+    use SonglistField::*;
+    match draft.page {
+        SonglistPage::Song => {
+            for (index, (label, key)) in [
+                (Text::SongId.get(locale), Id),
+                (Text::TrackNumber.get(locale), Index),
+                (Text::PackId.get(locale), Pack),
+                (Text::PurchaseId.get(locale), Purchase),
+                (Text::DisplayBpm.get(locale), Bpm),
+                (Text::VersionLabel.get(locale), Version),
+            ]
             .into_iter()
-            .map(|(page, label)| {
-                SegmentedItem::new(
-                    Action::SonglistPage(page),
-                    label.get(locale),
-                    page == draft.page,
-                )
-            })
-            .collect();
-        frame.segmented_control(
-            Rect::new(left, body.y, width, 50.),
-            &page_items,
-            tokens::FONT_BUTTON,
-        );
-        use arco_presentation::ui::{ScrollKind, ScrollRegion};
-        let footer_y = rect.bottom() - 62.;
-        let list = Rect::new(
-            left,
-            body.y + 62.,
-            width - 20.,
-            (footer_y - body.y - 78.).max(0.),
-        );
-        let max = (360. - list.height).max(0.);
-        let scroll = self.ui.scroll(ScrollKind::Panel);
-        let offset = scroll.paint_offset(max, frame.desktop_scale);
-        frame.scroll_region(
-            list,
-            ScrollRegion {
-                kind: ScrollKind::Panel,
-                max,
-                step: 60.,
-            },
-        );
-        super::motion::scroll_content(frame, list, offset, |frame| {
-            let row = |index: usize| Rect::new(left, list.y + 60. * index as f32, list.width, 46.);
-            let field = |frame: &mut Frame, index, label, field| {
-                let value = frame.label_value(|| draft.value(field));
-                self.labeled_field(
-                    frame,
-                    row(index),
-                    label,
-                    TextField::Songlist(field),
-                    &value,
+            .enumerate()
+            {
+                field(frame, index, label, key);
+            }
+        }
+        SonglistPage::Resources => {
+            for (index, (label, key)) in [
+                (Text::PreviewStartMs.get(locale), PreviewStart),
+                (Text::PreviewEndMs.get(locale), PreviewEnd),
+                (Text::Side04.get(locale), Side),
+                (Text::BackgroundId.get(locale), Background),
+                (Text::InverseBackgroundId.get(locale), InverseBackground),
+                (Text::ReleaseDateUnixSeconds.get(locale), Date),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                field(frame, index, label, key);
+            }
+        }
+        SonglistPage::Titles => {
+            for (index, label) in [
+                Text::DefaultTitleEn.get(locale),
+                Text::Japanese.get(locale),
+                Text::Korean.get(locale),
+                Text::SimplifiedChinese.get(locale),
+                Text::TraditionalChinese.get(locale),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                field(frame, index, label, Title(index as u8));
+            }
+            frame.text(
+                row(5),
+                Text::LeaveTheDefaultTitleBlankToUse.get(locale),
+                tokens::FONT_SUBTITLE,
+                frame.colors.secondary,
+                Align::Left,
+            );
+        }
+        SonglistPage::Difficulties => {
+            let selected = draft.difficulty.index() as u8;
+            let diff_items: Vec<_> = ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    SegmentedItem::new(
+                        Action::SonglistDifficulty(index as u8),
+                        label,
+                        index as u8 == selected,
+                    )
+                })
+                .collect();
+            frame.segmented_control(
+                Rect::new(left, row(0).y - 2., list.width, 50.),
+                &diff_items,
+                tokens::FONT_BUTTON,
+            );
+            field(frame, 1, Text::Rating.get(locale), Rating(selected));
+            field(
+                frame,
+                2,
+                Text::ChartDesigner.get(locale),
+                ChartDesigner(selected),
+            );
+            field(
+                frame,
+                3,
+                Text::CoverArtist.get(locale),
+                JacketDesigner(selected),
+            );
+            if selected == 3 {
+                frame.toggle_row(
+                    row(4),
+                    Text::MarkAsInscribed.get(locale),
+                    Action::SonglistInscribed,
+                    draft.settings.difficulties[3].inscribed,
                     true,
                 );
-            };
-            use SonglistField::*;
-            match draft.page {
-                SonglistPage::Song => {
-                    for (index, (label, key)) in [
-                        (Text::SongId.get(locale), Id),
-                        (Text::TrackNumber.get(locale), Index),
-                        (Text::PackId.get(locale), Pack),
-                        (Text::PurchaseId.get(locale), Purchase),
-                        (Text::DisplayBpm.get(locale), Bpm),
-                        (Text::VersionLabel.get(locale), Version),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        field(frame, index, label, key);
-                    }
-                }
-                SonglistPage::Resources => {
-                    for (index, (label, key)) in [
-                        (Text::PreviewStartMs.get(locale), PreviewStart),
-                        (Text::PreviewEndMs.get(locale), PreviewEnd),
-                        (Text::Side04.get(locale), Side),
-                        (Text::BackgroundId.get(locale), Background),
-                        (Text::InverseBackgroundId.get(locale), InverseBackground),
-                        (Text::ReleaseDateUnixSeconds.get(locale), Date),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        field(frame, index, label, key);
-                    }
-                }
-                SonglistPage::Titles => {
-                    for (index, label) in [
-                        Text::DefaultTitleEn.get(locale),
-                        Text::Japanese.get(locale),
-                        Text::Korean.get(locale),
-                        Text::SimplifiedChinese.get(locale),
-                        Text::TraditionalChinese.get(locale),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        field(frame, index, label, Title(index as u8));
-                    }
-                    frame.text(
-                        row(5),
-                        Text::LeaveTheDefaultTitleBlankToUse.get(locale),
-                        tokens::FONT_SUBTITLE,
-                        frame.colors.secondary,
-                        Align::Left,
-                    );
-                }
-                SonglistPage::Difficulties => {
-                    let selected = draft.difficulty.index() as u8;
-                    let diff_items: Vec<_> = ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, label)| {
-                            SegmentedItem::new(
-                                Action::SonglistDifficulty(index as u8),
-                                label,
-                                index as u8 == selected,
-                            )
-                        })
-                        .collect();
-                    frame.segmented_control(
-                        Rect::new(left, row(0).y - 2., list.width, 50.),
-                        &diff_items,
-                        tokens::FONT_BUTTON,
-                    );
-                    field(frame, 1, Text::Rating.get(locale), Rating(selected));
-                    field(
-                        frame,
-                        2,
-                        Text::ChartDesigner.get(locale),
-                        ChartDesigner(selected),
-                    );
-                    field(
-                        frame,
-                        3,
-                        Text::CoverArtist.get(locale),
-                        JacketDesigner(selected),
-                    );
-                    if selected == 3 {
-                        frame.toggle_row(
-                            row(4),
-                            Text::MarkAsInscribed.get(locale),
-                            Action::SonglistInscribed,
-                            draft.settings.difficulties[3].inscribed,
-                            true,
-                        );
-                    }
-                    frame.text(
-                        row(5),
-                        Text::LeaveBlankToUseTheProjectRating.get(locale),
-                        tokens::FONT_SUBTITLE,
-                        frame.colors.secondary,
-                        Align::Left,
-                    );
-                }
             }
-        });
-        super::motion::scroll_bar(frame, list, Action::PanelScroll, scroll, 360.);
-        frame.divider(Rect::new(left, footer_y - 8., width, 1.5));
-        let status = Rect::new(left, footer_y, (width - 300.).max(0.), 46.);
-        frame.text(
-            status,
-            draft.status.map_or("", |key| key.get(locale)),
-            tokens::FONT_SUBTITLE,
-            frame.colors.secondary,
-            Align::Left,
-        );
-        frame.dialog_button(
-            Rect::new(rect.right() - 316., footer_y, 158., 46.),
-            Action::SaveSonglistSettings,
-            Text::SaveSettings.get(locale),
-            false,
-            true,
-        );
-        frame.dialog_button(
-            Rect::new(rect.right() - 146., footer_y, 124., 46.),
-            Action::ExportSonglist,
-            Text::Export.get(locale),
-            true,
-            true,
-        );
+            frame.text(
+                row(5),
+                Text::LeaveBlankToUseTheProjectRating.get(locale),
+                tokens::FONT_SUBTITLE,
+                frame.colors.secondary,
+                Align::Left,
+            );
+        }
     }
 }
 
