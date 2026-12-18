@@ -42,7 +42,13 @@ Arco は Rust で書かれた WYSIWYG 3D の `.aff` 譜面エディタです。3
 cargo run -p arco --locked --release -- "path/to/chart.aff"
 ```
 
-ポータブル版のパッケージ化：`packaging/windows.ps1`（Windows）または `packaging/linux.sh`（Linux）。
+配布版には軽量構成の FFmpeg ライブラリが含まれ、オフラインで動画背景を再生できます。MP4/H.264、8 ビット SDR、プログレッシブを推奨します。動画の音声は再生しません。
+
+ソースから動画背景を使う場合は Python 3.12 以降で `python packaging/media/build.py` を実行してください。初回は FFmpeg のソースをダウンロードして検証します。C17 コンパイラ、GNU make、POSIX シェル、x86 では NASM が必要です。Windows x64 では Git Bash と MinGW-w64 を使用します。
+
+パッケージ作成には `packaging/windows.ps1`、`packaging/linux.sh`、`packaging/macos.sh` を使います。配布時には FFmpeg と動画ライブラリの対応ソースとビルド手順を含む `Arco-media-source-8.1.4.zip` を添付してください。
+
+動画背景は FFmpeg と Arco 動画ライブラリ（LGPL-2.1-or-later）を使用します。ライセンス、対応ソース、交換方法は同梱の Arco_Data/media/NOTICE.txt をご覧ください。
 
 ## ライセンス
 

@@ -54,6 +54,9 @@ pub struct PlayfieldPass {
     last_draw_calls: usize,
     camera: [[f32; 4]; 5],
     skin: Skin,
+    video: Option<super::video::VideoPass>,
+    camera_layout: gpu::BindGroupLayout,
+    color_format: gpu::TextureFormat,
     skin_layout: gpu::BindGroupLayout,
     selection: SelectionPass,
     mask_pipeline: gpu::RenderPipeline,
@@ -65,6 +68,7 @@ pub struct PlayfieldPass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DrawMode {
+    Video,
     Transparent,
     DepthWrite,
     Additive,
@@ -79,6 +83,7 @@ pub(super) enum DrawMode {
 impl DrawMode {
     fn for_texture(texture: Texture, side: SkinSide, batch_conflict: bool) -> Self {
         match texture {
+            Texture::VideoBackground => Self::Video,
             Texture::ArcTap(_) | Texture::SfxArcTap(..) => Self::DepthWrite,
             Texture::ApproachArrow => Self::Additive,
             Texture::ParticleNote | Texture::ParticleSfxTap => match side {
@@ -302,6 +307,9 @@ impl PlayfieldPass {
             last_draw_calls: 0,
             camera: [[0.; 4]; 5],
             skin,
+            video: None,
+            camera_layout: camera_layout.clone(),
+            color_format,
             skin_layout,
             selection: SelectionPass::new(device, color_format),
             mask_pipeline,
@@ -336,10 +344,17 @@ impl PlayfieldPass {
         &mut self,
         device: &gpu::Device,
         queue: &gpu::Queue,
-        frame: Option<(u32, u32, &[u8])>,
+        frame: Option<&crate::project::video::VideoFrame>,
     ) {
-        self.skin
-            .update_video_frame(device, queue, &self.skin_layout, frame);
+        if let Some(frame) = frame {
+            self.video
+                .get_or_insert_with(|| {
+                    super::video::VideoPass::new(device, &self.camera_layout, self.color_format)
+                })
+                .upload(device, queue, frame);
+        } else {
+            self.video = None;
+        }
     }
 
     pub(super) fn encode_into(
@@ -572,7 +587,15 @@ impl PlayfieldPass {
             !self.grouped_judgments && self.judgment_conflict_pipeline.is_some(),
         ) {
             if current_mode != Some(mode) {
-                pass.set_pipeline(match mode {
+                if current_mode == Some(DrawMode::Video) {
+                    pass.set_bind_group(1, &self.skin.binding, &[]);
+                }
+                let pipeline = match mode {
+                    DrawMode::Video => {
+                        let Some(video) = &self.video else { continue };
+                        pass.set_bind_group(1, video.binding(), &[]);
+                        &video.pipeline
+                    }
                     DrawMode::Transparent => &self.pipeline,
                     DrawMode::DepthWrite => &self.depth_write_pipeline,
                     DrawMode::Additive => &self.additive_pipeline,
@@ -582,11 +605,15 @@ impl PlayfieldPass {
                     DrawMode::Popup => &self.popup_pipeline,
                     DrawMode::LongEffect => &self.long_effect_pipeline,
                     DrawMode::SelectionMask => &self.mask_pipeline,
-                });
+                };
+                pass.set_pipeline(pipeline);
                 current_mode = Some(mode);
             }
             pass.draw_indexed(range, 0, 0..1);
             draw_calls += 1;
+        }
+        if current_mode == Some(DrawMode::Video) {
+            pass.set_bind_group(1, &self.skin.binding, &[]);
         }
         draw_calls
     }
@@ -774,7 +801,7 @@ fn set_viewport(pass: &mut gpu::RenderPass<'_>, viewport: arco_presentation::pla
     pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0., 1.);
 }
 
-fn create_pipeline(
+pub(super) fn create_pipeline(
     device: &gpu::Device,
     layout: &gpu::PipelineLayout,
     shader: &gpu::ShaderModule,
@@ -849,7 +876,7 @@ pub(super) fn create_pipeline_with_vertex(
     })
 }
 
-fn binding(
+pub(super) fn binding(
     binding: u32,
     visibility: gpu::ShaderStages,
     ty: gpu::BindingType,

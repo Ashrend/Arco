@@ -6,6 +6,8 @@ mod input;
 mod mcp_bridge;
 mod obs_session;
 mod performance;
+#[cfg(all(test, windows))]
+mod playing_scrub;
 mod project_commands;
 mod radial_menu;
 mod system;
@@ -133,6 +135,7 @@ struct ViewportWindow {
     next_obs: Instant,
     close_after_obs: bool,
     video_player: crate::project::video::VideoPlayer,
+    video_seek_commits: usize,
     video_unscaled_anchor: Option<(Instant, i64, i64)>,
     last_video_error: Option<(Option<PathBuf>, String)>,
 }
@@ -513,6 +516,7 @@ impl ViewportWindow {
             next_obs: Instant::now(),
             close_after_obs: false,
             video_player: crate::project::video::VideoPlayer::new(),
+            video_seek_commits: 0,
             video_unscaled_anchor: None,
             last_video_error: None,
         });
@@ -657,6 +661,10 @@ impl ViewportWindow {
         self.playfield.reset_judgment_animation();
         self.chart.configure(&self.preferences);
         self.reset_ui_session();
+        // A reloaded project may have replaced the video at the same path.
+        if self.video_player.sync(None, 0, 0, false, false, None) {
+            self.graphics.set_video_frame(None);
+        }
         self.video_unscaled_anchor = None;
         self.last_video_error = None;
         if let Err(error) = self.reload_skin() {
@@ -753,10 +761,6 @@ impl ViewportWindow {
         self.playfield.track.background_aspect = aspect;
         self.playfield.note_skin = assets.notes;
         self.chart.set_sounds(assets.sounds);
-        if let Some(frame) = self.video_player.current_frame() {
-            self.graphics
-                .set_video_frame(Some((frame.width, frame.height, frame.rgba.as_slice())));
-        }
     }
 
     fn sync_video_background(&mut self, now: Instant) {
@@ -795,6 +799,11 @@ impl ViewportWindow {
             None => (None, 0, 1.0, 0.0, false, true),
         };
 
+        if self.video_seek_commits != self.chart.seek_commits {
+            self.video_seek_commits = self.chart.seek_commits;
+            self.video_player.invalidate_seek();
+            self.video_unscaled_anchor = None;
+        }
         let video_source_ms = if source_path.is_some() && playing && !follow_rate {
             match self.video_unscaled_anchor {
                 Some((anchor_at, anchor_video_ms, last_chart_ms))
@@ -815,7 +824,8 @@ impl ViewportWindow {
             chart_source_ms
         };
 
-        if let Some(update) = self.video_player.sync(
+        self.video_player.set_scrubbing(self.dragging_seek_bar());
+        if self.video_player.sync(
             source_path.clone(),
             video_source_ms,
             offset_ms,
@@ -823,12 +833,8 @@ impl ViewportWindow {
             playing,
             Some(&self.window),
         ) {
-            self.graphics.set_video_frame(
-                update
-                    .frame
-                    .as_ref()
-                    .map(|frame| (frame.width, frame.height, frame.rgba.as_slice())),
-            );
+            self.graphics
+                .set_video_frame(self.video_player.current_frame());
         }
 
         match self.video_player.status() {
@@ -849,15 +855,14 @@ impl ViewportWindow {
             VideoStatus::Loading => {}
         }
 
-        self.playfield.track.video_background = if self.video_player.visible() {
-            self.video_player.info().map(|info| VideoBackgroundStyle {
-                aspect: info.width as f32 / info.height.max(1) as f32,
-                opacity,
-                darken,
-            })
-        } else {
-            None
-        };
+        self.playfield.track.video_background =
+            self.video_player
+                .current_frame()
+                .map(|frame| VideoBackgroundStyle {
+                    aspect: frame.aspect,
+                    opacity,
+                    darken,
+                });
     }
 
     fn reload_scripts(&mut self) -> Result<usize, Box<dyn Error>> {

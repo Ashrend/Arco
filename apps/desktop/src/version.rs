@@ -1,4 +1,4 @@
-pub const DISPLAY_VERSION: &str = "1.0.0 Prerelease 1";
+pub const DISPLAY_VERSION: &str = "1.0.0 Prerelease 2";
 pub const BUILD_DATE: &str = env!("ARCO_BUILD_DATE");
 
 pub fn badge_line() -> &'static str {
@@ -13,8 +13,8 @@ mod tests {
 
     #[test]
     fn display_version_and_build_date_match_the_release_format() {
-        assert_eq!(env!("CARGO_PKG_VERSION"), "1.0.0-prerelease.1");
-        assert_eq!(DISPLAY_VERSION, "1.0.0 Prerelease 1");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "1.0.0-prerelease.2");
+        assert_eq!(DISPLAY_VERSION, "1.0.0 Prerelease 2");
         let [year, month, day] = BUILD_DATE
             .split('-')
             .collect::<Vec<_>>()

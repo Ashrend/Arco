@@ -1167,7 +1167,7 @@ mod tests {
     #[test]
     fn version_badge_fits_inside_bottom_bar_with_room_for_controls() {
         let brand = BottomBarBadge {
-            detail: "1.0.0 Prerelease 1 · 2026-12-10",
+            detail: "1.0.0 Prerelease 2 · 2026-12-18",
             width: 152.,
         };
         let hud = EditorHud {

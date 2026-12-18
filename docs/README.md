@@ -42,7 +42,13 @@ Arco 是一款使用 Rust 編寫的所見即所得 3D `.aff` 譜面編輯器。3
 cargo run -p arco --locked --release -- "path/to/chart.aff"
 ```
 
-可攜版打包：`packaging/windows.ps1`（Windows）或 `packaging/linux.sh`（Linux）。
+可攜版內建精簡 FFmpeg 視訊解碼庫，可離線播放本機影片背景。建議使用 MP4/H.264、8 位元 SDR、逐行掃描。影片不輸出聲音。
+
+從原始碼執行影片背景前，先用 Python 3.12 或更新版本執行 `python packaging/media/build.py`。首次建置會下載並驗證 FFmpeg 原始碼。需要 C17 編譯器、GNU make、POSIX shell 及 x86 上的 NASM。Windows x64 使用 Git Bash 與 MinGW-w64。
+
+封裝指令碼包括 `packaging/windows.ps1`、`packaging/linux.sh` 和 `packaging/macos.sh`。發佈時請一併提供 `Arco-media-source-8.1.4.zip`，內含 FFmpeg 和媒體介面的對應原始碼及建置指令碼。
+
+影片背景使用 FFmpeg 及 Arco 影片介面（LGPL-2.1-or-later）。授權、對應原始碼及替換說明見隨附的 Arco_Data/media/NOTICE.txt。
 
 ## 授權
 

@@ -50,8 +50,8 @@ pub(super) struct ChartView {
     pub(super) analyzed_audio: Option<std::sync::Arc<AnalyzedAudio>>,
     pending_latency_alignment: bool,
     scrub_audio: ScrubAudio,
-    #[cfg(test)]
-    seek_commits: usize,
+    /// Distinguish an explicit seek (even one video frame) from normal playback.
+    pub(super) seek_commits: usize,
     pub sort_mode: SortMode,
     watch: Option<ExternalWatch>,
     last_autosave: Instant,
@@ -123,7 +123,6 @@ impl ChartView {
             analyzed_audio: None,
             pending_latency_alignment: false,
             scrub_audio: ScrubAudio::Idle,
-            #[cfg(test)]
             seek_commits: 0,
             sort_mode: SortMode::Timing,
             watch: None,
@@ -819,10 +818,7 @@ impl ChartView {
     }
 
     fn seek_transport(&mut self, time: i64, now: Instant) {
-        #[cfg(test)]
-        {
-            self.seek_commits += 1;
-        }
+        self.seek_commits = self.seek_commits.wrapping_add(1);
         self.transport.seek(
             ChartTimeMs(time.clamp(self.start_time().0, self.timeline.end().0)),
             now,

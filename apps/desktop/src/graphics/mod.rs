@@ -10,6 +10,7 @@ mod skin;
 mod spectrum;
 mod trace_gpu;
 mod ui;
+mod video;
 
 use std::{error::Error, io, path::PathBuf, sync::Arc};
 
@@ -248,7 +249,7 @@ impl Graphics {
         (skin.assets, aspect)
     }
 
-    pub(crate) fn set_video_frame(&mut self, frame: Option<(u32, u32, &[u8])>) {
+    pub(crate) fn set_video_frame(&mut self, frame: Option<&crate::project::video::VideoFrame>) {
         self.playfield
             .set_video_frame(&self.device, &self.queue, frame);
         self.video_generation = self.video_generation.wrapping_add(1);

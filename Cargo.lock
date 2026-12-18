@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "arco"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -166,7 +166,6 @@ dependencies = [
  "sysinfo",
  "tungstenite",
  "wgpu",
- "windows",
  "windows-sys 0.61.2",
  "winit",
  "winresource",
@@ -174,14 +173,14 @@ dependencies = [
 
 [[package]]
 name = "arco-aff"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-chart",
 ]
 
 [[package]]
 name = "arco-chart"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -189,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "arco-editor"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-chart",
  "arco-playback",
@@ -199,14 +198,14 @@ dependencies = [
 
 [[package]]
 name = "arco-playback"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-chart",
 ]
 
 [[package]]
 name = "arco-presentation"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-aff",
  "arco-chart",
@@ -217,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "arco-protocol"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-aff",
  "arco-chart",
@@ -233,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "arco-script"
-version = "1.0.0-prerelease.1"
+version = "1.0.0-prerelease.2"
 dependencies = [
  "arco-aff",
  "arco-chart",

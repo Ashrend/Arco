@@ -1,6 +1,6 @@
 # Build the portable Windows distribution. Run with PowerShell 7 on a native MSVC host.
 #Requires -Version 7.0
-param([string] $GameplayAssets)
+param([string] $GameplayAssets, [string] $OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Push-Location -LiteralPath $root
@@ -11,6 +11,10 @@ try {
     }
     $arch = @{ x86_64 = 'x64'; aarch64 = 'arm64'; i686 = 'x86' }[$Matches[1]]
     $dist = Join-Path $root 'dist'
+    if ($OutputDirectory) {
+        $dist = [IO.Path]::GetFullPath($OutputDirectory, $root)
+        if (Test-Path -LiteralPath $dist) { throw 'Choose a new output directory for a separate build.' }
+    }
     $app = Join-Path $dist 'Arco'
     $data = Join-Path $app 'Arco_Data'
     $defaultFolders = @('Background', 'Skin', 'Tool')
@@ -113,6 +117,14 @@ try {
         foreach ($file in ($files | Sort-Object FullName -Unique)) { Add-Notice "$key / $($file.Name)" $file.FullName }
     }
     [IO.File]::WriteAllText((Join-Path $data 'ThirdPartyNotices.txt'), $notices.ToString())
+    python packaging/media/build.py --install $data --source-dir $dist
+    if ($LASTEXITCODE) { throw 'Video library build failed.' }
+    $library = [IO.File]::ReadAllBytes((Join-Path $data 'media/arco_video.dll'))
+    $pe = [BitConverter]::ToInt32($library, 0x3c)
+    $machine = [BitConverter]::ToUInt16($library, $pe + 4)
+    if ($machine -ne @{ x64 = 0x8664; arm64 = 0xaa64; x86 = 0x14c }[$arch]) {
+        throw "The video library does not match $arch. Set CC to a matching MinGW-w64 compiler."
+    }
 
     # Archive only shipped files, even if this unpacked copy has user skins or backgrounds.
     $zipPath = Join-Path $dist "Arco-windows-$arch.zip"

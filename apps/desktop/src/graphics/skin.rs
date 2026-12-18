@@ -211,18 +211,9 @@ pub(super) fn texture_info(texture: Texture) -> u32 {
     texture_slot(texture) | (repeat_v << 16)
 }
 
-struct SkinBindingResources {
-    views: [gpu::TextureView; TEXTURE_COUNT as usize],
-    clamp: gpu::Sampler,
-    repeat: gpu::Sampler,
-    default_video_view: gpu::TextureView,
-    video_texture: Option<(gpu::Texture, [u32; 2])>,
-}
-
 pub struct Skin {
     pub binding: gpu::BindGroup,
     pub background_aspect: Option<f32>,
-    resources: Box<SkinBindingResources>,
 }
 
 impl Skin {
@@ -337,87 +328,14 @@ impl Skin {
             let image = image.unwrap_or_else(fallback);
             upload(texture, &image);
         }
-        let transparent = SkinImage {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        let default_video_view = transparent.upload(device, queue);
-        views[texture_slot(Texture::VideoBackground) as usize] = Some(default_video_view.clone());
+        // Keep material indices stable. Video uses a separate planar binding.
+        views[texture_slot(Texture::VideoBackground) as usize] = views[0].clone();
         let views = views.map(|view| view.expect("skin texture slot"));
         let binding = create_skin_bind_group(device, layout, &views, &clamp, &repeat);
         Ok(Self {
             binding,
             background_aspect,
-            resources: Box::new(SkinBindingResources {
-                views,
-                clamp,
-                repeat,
-                default_video_view,
-                video_texture: None,
-            }),
         })
-    }
-
-    pub fn update_video_frame(
-        &mut self,
-        device: &gpu::Device,
-        queue: &gpu::Queue,
-        layout: &gpu::BindGroupLayout,
-        frame: Option<(u32, u32, &[u8])>,
-    ) {
-        let slot = texture_slot(Texture::VideoBackground) as usize;
-        let res = &mut *self.resources;
-        let Some((width, height, rgba)) = frame else {
-            if res.video_texture.take().is_some() {
-                res.views[slot] = res.default_video_view.clone();
-                self.binding =
-                    create_skin_bind_group(device, layout, &res.views, &res.clamp, &res.repeat);
-            }
-            return;
-        };
-        if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
-            return;
-        }
-        let size = gpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let recreated = match &res.video_texture {
-            Some((_, dims)) if *dims == [width, height] => false,
-            _ => {
-                let texture = device.create_texture(&gpu::TextureDescriptor {
-                    label: Some("Arco video background texture"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: gpu::TextureDimension::D2,
-                    format: gpu::TextureFormat::Rgba8Unorm,
-                    usage: gpu::TextureUsages::COPY_DST | gpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                res.views[slot] = texture.create_view(&Default::default());
-                res.video_texture = Some((texture, [width, height]));
-                true
-            }
-        };
-        if let Some((texture, _)) = &res.video_texture {
-            queue.write_texture(
-                texture.as_image_copy(),
-                &rgba[..(width as usize) * (height as usize) * 4],
-                gpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                size,
-            );
-        }
-        if recreated {
-            self.binding =
-                create_skin_bind_group(device, layout, &res.views, &res.clamp, &res.repeat);
-        }
     }
 }
 

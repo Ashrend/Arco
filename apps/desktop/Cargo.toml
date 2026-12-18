@@ -39,6 +39,7 @@ dunce = "1"
 ab_glyph = "0.2.32"
 fontdue = "0.9.5"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
+libloading = "0.8"
 opener = "0.9"
 png.workspace = true
 pollster = "0.4"
@@ -53,12 +54,8 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 wgpu = { version = "29.0.1", default-features = false, features = ["vulkan", "std", "wgsl"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-libloading = "0.8"
-
 [target.'cfg(windows)'.dependencies]
 cpal = { version = "0.18.2", features = ["realtime"] }
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Performance", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

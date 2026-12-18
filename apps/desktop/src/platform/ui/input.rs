@@ -713,6 +713,10 @@ impl ViewportWindow {
         self.ui.slider.is_some() || self.ui.properties_gesture.is_some()
     }
 
+    pub(in crate::platform) fn dragging_seek_bar(&self) -> bool {
+        self.ui.slider.is_some() && self.ui.pressed == Some(Action::Seek)
+    }
+
     pub(in crate::platform) fn touch_can_scroll(&self) -> bool {
         let now = Instant::now();
         self.ui_layout(now)

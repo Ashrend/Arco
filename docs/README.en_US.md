@@ -42,7 +42,13 @@ Arco is a fast, WYSIWYG 3D editor for `.aff` charts, written in Rust. Its 3D vie
 cargo run -p arco --locked --release -- "path/to/chart.aff"
 ```
 
-Portable packages: `packaging/windows.ps1` (Windows) or `packaging/linux.sh` (Linux).
+Portable builds include a reduced FFmpeg library for offline video backgrounds. Use progressive 8-bit SDR H.264 in MP4 for best compatibility. Video audio is ignored.
+
+Before using video from a source checkout, run `python packaging/media/build.py` with Python 3.12 or later. The first build fetches and verifies FFmpeg sources. Install a C17 compiler, GNU make, a POSIX shell and NASM on x86. Windows x64 uses Git Bash and MinGW-w64.
+
+Use `packaging/windows.ps1`, `packaging/linux.sh` or `packaging/macos.sh` to package Arco. Distribute `Arco-media-source-8.1.4.zip` alongside the binary for the matching FFmpeg and bridge sources and build scripts.
+
+Video backgrounds use FFmpeg and the Arco video bridge under LGPL-2.1-or-later. See Arco_Data/media/NOTICE.txt for license, source and replacement instructions.
 
 ## License
 

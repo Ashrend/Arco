@@ -13,6 +13,11 @@
 !/packaging/windows.ps1
 !/packaging/linux.sh
 !/packaging/skin.sh
+!/packaging/media/
+!/packaging/media/*.c
+!/packaging/media/*.sh
+!/packaging/media/*.py
+!/packaging/macos.sh
 
 !/apps/
 !/apps/desktop/
