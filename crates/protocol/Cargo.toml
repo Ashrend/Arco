@@ -1,0 +1,19 @@
+[package]
+name = "arco-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+arco-aff = { path = "../aff" }
+arco-chart = { path = "../chart", features = ["serde"] }
+arco-editor = { path = "../editor", features = ["serde"] }
+arco-playback = { path = "../playback" }
+arco-presentation = { path = "../presentation" }
+arco-script = { path = "../script" }
+base64.workspace = true
+png.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

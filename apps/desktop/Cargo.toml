@@ -1,0 +1,71 @@
+[package]
+name = "arco"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+audio-asio = ["cpal/asio"]
+
+[package.metadata.bundle]
+name = "Arco"
+identifier = "io.github.ashrend.arco"
+icon = ["icons/arco.png", "icons/arco.icns"]
+
+[package.metadata.bundle.linux]
+startup_wm_class = "arco"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+arco-plugins = { path = "../../crates/plugins" }
+arco-aff = { path = "../../crates/aff" }
+arco-chart = { path = "../../crates/chart" }
+arco-editor = { path = "../../crates/editor", features = ["serde"] }
+arco-playback = { path = "../../crates/playback" }
+arco-presentation = { path = "../../crates/presentation" }
+arco-protocol = { path = "../../crates/protocol" }
+arco-script = { path = "../../crates/script" }
+bytemuck = { version = "1.25", features = ["derive"] }
+base64.workspace = true
+concurrent-queue = "2.5"
+cpal = "0.18.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+dirs = "6"
+dunce = "1"
+ab_glyph = "0.2.32"
+fontdue = "0.9.5"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
+libloading = "0.8"
+opener = "0.9"
+png.workspace = true
+pollster = "0.4"
+rfd = { version = "0.15.4", default-features = false }
+rustc-hash.workspace = true
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "vorbis", "wav"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+wgpu = { version = "29.0.1", default-features = false, features = ["vulkan", "std", "wgsl"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = { version = "0.18.2", features = ["realtime"] }
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Performance", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
+wgpu = { version = "29.0.1", default-features = false, features = ["vulkan-portability"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+rfd = { version = "0.15.4", default-features = false, features = ["gtk3"] }

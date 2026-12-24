@@ -1,0 +1,14 @@
+[package]
+name = "arco-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+arco-chart = { path = "../chart" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
