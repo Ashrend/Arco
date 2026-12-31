@@ -26,61 +26,111 @@ pub struct AdditionalFileEntry {
 #[serde(default, rename_all = "camelCase")]
 pub struct SonglistSettings {
     pub id: String,
-    pub idx: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idx: Option<u32>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub artist: String,
     #[serde(rename = "set")]
     pub pack: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub purchase: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bpm: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub title_localized: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub search_title: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub search_artist: BTreeMap<String, Vec<String>>,
     pub preview_start_ms: u32,
     pub preview_end_ms: u32,
     pub side: u8,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bg: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bg_inverse: String,
+    #[serde(skip_serializing_if = "BgDaynightSettings::is_empty")]
     pub bg_daynight: BgDaynightSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
     pub world_unlock: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub remote_dl: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub category: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub source_localized: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source_copyright: String,
+    #[serde(skip_serializing_if = "is_false")]
     pub no_stream: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub jacket_localized: BTreeMap<String, bool>,
+    #[serde(skip_serializing_if = "is_false")]
     pub deleted: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub byd_local_unlock: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub additional_files: Vec<AdditionalFileEntry>,
+    #[serde(skip_serializing_if = "is_false")]
     pub songlist_hidden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limited_sale_end_time: Option<u64>,
     pub difficulties: [DifficultySettings; Difficulty::COUNT],
     /// Optional songlist fields not directly modeled in the UI.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_fields: ExtraFields,
+}
+
+impl BgDaynightSettings {
+    fn is_empty(&self) -> bool {
+        self.day.is_empty() && self.night.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DifficultySettings {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub rating: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub chart_designer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub jacket_designer: String,
+    #[serde(skip_serializing_if = "is_false")]
     pub inscribed: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub title_localized: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub artist: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bpm: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bpm_base: Option<f32>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bg: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub bg_inverse: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub jacket_night: String,
+    #[serde(skip_serializing_if = "is_false")]
     pub legacy11: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub plus_fingers: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub hidden_until: String,
+    #[serde(skip_serializing_if = "is_false")]
     pub hidden_until_unlocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub world_unlock: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_fields: ExtraFields,
 }
 
@@ -88,7 +138,7 @@ impl Default for SonglistSettings {
     fn default() -> Self {
         Self {
             id: String::new(),
-            idx: 0,
+            idx: None,
             artist: String::new(),
             pack: "base".into(),
             purchase: String::new(),
@@ -181,7 +231,8 @@ struct BgDaynight<'a> {
 
 #[derive(Serialize)]
 struct Song<'a> {
-    idx: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idx: Option<u32>,
     id: &'a str,
     title_localized: BTreeMap<String, String>,
     artist: &'a str,
@@ -192,6 +243,7 @@ struct Song<'a> {
     bpm: String,
     bpm_base: f32,
     set: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
     purchase: &'a str,
     #[serde(rename = "audioPreview")]
     audio_preview: u32,
@@ -321,21 +373,27 @@ fn generate(
     let category = settings.category.trim();
     let source_copyright = settings.source_copyright.trim();
 
+    let purchase = settings.purchase.trim();
+
     let mut owned = vec![
-        "idx",
         "id",
         "title_localized",
         "artist",
         "bpm",
         "bpm_base",
         "set",
-        "purchase",
         "audioPreview",
         "audioPreviewEnd",
         "side",
         "bg",
         "difficulties",
     ];
+    if settings.idx.is_some() {
+        owned.push("idx");
+    }
+    if !purchase.is_empty() {
+        owned.push("purchase");
+    }
     if !search_title.is_empty() {
         owned.push("search_title");
     }
@@ -392,17 +450,17 @@ fn generate(
     }
     validate_extra(locale, &settings.extra_fields, &owned)?;
 
+    let bpm_base = positive_bpm(metadata.base_bpm).unwrap_or(100.0);
     let mut difficulties = Vec::new();
     for index in 0..Difficulty::COUNT {
         let difficulty = Difficulty::new(index).unwrap();
-        if root.join(format!("{index}.aff")).is_file() {
-            difficulties.push(chart_entry(root, metadata, settings, difficulty, locale)?);
+        let has_chart = root.join(format!("{index}.aff")).is_file();
+        if index < 3 || has_chart {
+            difficulties.push(chart_entry(
+                root, metadata, settings, difficulty, bpm_base, has_chart, locale,
+            )?);
         }
     }
-    if difficulties.is_empty() {
-        return Err(invalid(Text::NoExportChart.get(locale)).into());
-    }
-    let bpm_base = positive_bpm(metadata.base_bpm).unwrap_or(100.0);
     let mut title_localized = clean_string_map(&settings.title_localized);
     title_localized
         .entry("en".into())
@@ -422,7 +480,7 @@ fn generate(
             bpm: nonempty(&settings.bpm, &bpm_base.to_string()).to_owned(),
             bpm_base,
             set: settings.pack.trim(),
-            purchase: settings.purchase.trim(),
+            purchase,
             audio_preview: settings.preview_start_ms,
             audio_preview_end: settings.preview_end_ms,
             side: settings.side,
@@ -454,6 +512,8 @@ fn chart_entry<'a>(
     metadata: &ProjectMetadata,
     settings: &'a SonglistSettings,
     difficulty: Difficulty,
+    song_bpm_base: f32,
+    has_chart: bool,
     locale: FontLocale,
 ) -> ProjectResult<ChartEntry<'a>> {
     let index = difficulty.index();
@@ -506,7 +566,9 @@ fn chart_entry<'a>(
                 Text::InvalidDifficultyBpmBase.get(locale)
             ))
         })?),
-        None => data.and_then(|entry| positive_bpm(entry.base_bpm)),
+        None => data
+            .and_then(|entry| positive_bpm(entry.base_bpm))
+            .filter(|&bpm| (bpm - song_bpm_base).abs() > f32::EPSILON),
     };
     let title_localized = clean_string_map(&settings.title_localized);
     let artist = settings.artist.trim();
@@ -514,7 +576,11 @@ fn chart_entry<'a>(
     let bg = settings.bg.trim();
     let bg_inverse = settings.bg_inverse.trim();
     let jacket_night = settings.jacket_night.trim();
-    let (audio_override, jacket_override) = media::difficulty_overrides(root, difficulty);
+    let (audio_override, jacket_override) = if has_chart {
+        media::difficulty_overrides(root, difficulty)
+    } else {
+        (false, false)
+    };
 
     let mut owned = vec!["ratingClass", "rating", "chartDesigner", "jacketDesigner"];
     if settings.inscribed {

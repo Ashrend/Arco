@@ -944,7 +944,7 @@ fn draw_songlist_subtab(
         ScrollRegion {
             kind: ScrollKind::Panel,
             max,
-            step: 78.,
+            step: 88.,
         },
     );
     super::motion::scroll_content(frame, list, offset, |frame| {

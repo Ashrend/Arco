@@ -16,12 +16,19 @@ const LANGUAGES: [&str; 5] = ["en", "ja", "ko", "zh-Hans", "zh-Hant"];
 const SEARCH_LANGUAGES: [&str; 3] = ["en", "ja", "ko"];
 const SOURCE_LANGUAGES: [&str; 2] = ["en", "ja"];
 
-const FIELD_STRIDE: f32 = 76.;
-const TOGGLE_STRIDE: f32 = 62.;
-const SEGMENT_STRIDE: f32 = 76.;
-const DIVIDER_STRIDE: f32 = 16.;
-const DIFF_BAR_STRIDE: f32 = 60.;
-const NOTE_STRIDE: f32 = 34.;
+const SECTION_HEADER_H: f32 = 24.;
+const SECTION_HEADER_GAP: f32 = 8.;
+const SECTION_GAP: f32 = 18.;
+const CARD_PAD_X: f32 = 18.;
+const CARD_PAD_Y: f32 = 14.;
+const ITEM_GAP: f32 = 14.;
+const FIELD_ITEM_H: f32 = 88.;
+const TOGGLE_ITEM_H: f32 = 52.;
+const SEGMENT_ITEM_H: f32 = 88.;
+const DIFF_BAR_H: f32 = 46.;
+const DIFF_BAR_GAP: f32 = 16.;
+const NOTE_H: f32 = 44.;
+const BOTTOM_PAD: f32 = 12.;
 
 pub(super) const PAGES: [(SonglistPage, Text); 4] = [
     (SonglistPage::Song, Text::Track),
@@ -67,7 +74,7 @@ impl SonglistDraft {
         use SonglistField::*;
         match field {
             Id => settings.id.clone(),
-            Index => settings.idx.to_string(),
+            Index => settings.idx.map(|idx| idx.to_string()).unwrap_or_default(),
             Artist => settings.artist.clone(),
             Pack => settings.pack.clone(),
             Purchase => settings.purchase.clone(),
@@ -287,7 +294,13 @@ impl SonglistDraft {
             let trimmed = value.trim();
             match field {
                 Id => settings.id.clone_from(value),
-                Index => settings.idx = parse_integer(locale, trimmed, "idx")?,
+                Index => {
+                    settings.idx = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(parse_integer(locale, trimmed, "idx")?)
+                    };
+                }
                 Artist => settings.artist.clone_from(value),
                 Pack => settings.pack.clone_from(value),
                 Purchase => settings.purchase.clone_from(value),
@@ -540,115 +553,365 @@ impl ViewportWindow {
     }
 }
 
-pub(super) fn songlist_content_height(draft: &SonglistDraft) -> f32 {
+enum SectionHeading {
+    Localized(Text),
+    Raw(&'static str),
+}
+
+impl SectionHeading {
+    fn resolve(&self, locale: FontLocale) -> &'static str {
+        match self {
+            Self::Localized(text) => text.get(locale),
+            Self::Raw(raw) => raw,
+        }
+    }
+}
+
+enum CardItem {
+    Field {
+        key: &'static str,
+        hint: Text,
+        field: SonglistField,
+    },
+    Toggle {
+        key: &'static str,
+        hint: Text,
+        action: Action,
+        on: bool,
+    },
+    WorldUnlock {
+        index: u8,
+        current: Option<bool>,
+    },
+}
+
+impl CardItem {
+    fn height(&self) -> f32 {
+        match self {
+            Self::Field { .. } => FIELD_ITEM_H,
+            Self::Toggle { .. } => TOGGLE_ITEM_H,
+            Self::WorldUnlock { .. } => SEGMENT_ITEM_H,
+        }
+    }
+}
+
+struct Section {
+    heading: SectionHeading,
+    items: Vec<CardItem>,
+}
+
+impl Section {
+    fn card_height(&self) -> f32 {
+        let items_h: f32 = self.items.iter().map(CardItem::height).sum();
+        let gaps_h = self.items.len().saturating_sub(1) as f32 * ITEM_GAP;
+        CARD_PAD_Y * 2. + items_h + gaps_h
+    }
+
+    fn total_height(&self) -> f32 {
+        SECTION_HEADER_H + SECTION_HEADER_GAP + self.card_height()
+    }
+}
+
+fn field_item(key: &'static str, hint: Text, field: SonglistField) -> CardItem {
+    CardItem::Field { key, hint, field }
+}
+
+fn flag_item(draft: &SonglistDraft, key: &'static str, hint: Text, flag: SonglistFlag) -> CardItem {
+    CardItem::Toggle {
+        key,
+        hint,
+        action: Action::SonglistFlag(flag),
+        on: draft.flag(flag),
+    }
+}
+
+fn page_sections(draft: &SonglistDraft) -> Vec<Section> {
+    use SonglistField::*;
+    use SonglistFlag::*;
     match draft.page {
-        SonglistPage::Song => 11. * FIELD_STRIDE + DIVIDER_STRIDE + 6. * TOGGLE_STRIDE,
-        SonglistPage::Resources => {
-            7. * FIELD_STRIDE + DIVIDER_STRIDE + 5. * TOGGLE_STRIDE + DIVIDER_STRIDE + FIELD_STRIDE
-        }
-        SonglistPage::Titles => {
-            5. * FIELD_STRIDE
-                + DIVIDER_STRIDE
-                + 6. * FIELD_STRIDE
-                + DIVIDER_STRIDE
-                + 2. * FIELD_STRIDE
-        }
+        SonglistPage::Song => vec![
+            Section {
+                heading: SectionHeading::Localized(Text::SonglistSectionCore),
+                items: vec![
+                    field_item("id", Text::SonglistHintId, Id),
+                    field_item("idx", Text::SonglistHintIdx, Index),
+                    field_item("artist", Text::SonglistHintArtist, Artist),
+                    field_item("bpm", Text::SonglistHintBpm, Bpm),
+                ],
+            },
+            Section {
+                heading: SectionHeading::Localized(Text::SonglistSectionPackRelease),
+                items: vec![
+                    field_item("set", Text::SonglistHintSet, Pack),
+                    field_item("purchase", Text::SonglistHintPurchase, Purchase),
+                    field_item("date", Text::SonglistHintDate, Date),
+                    field_item("version", Text::SonglistHintVersion, Version),
+                    field_item("category", Text::SonglistHintCategory, Category),
+                    field_item(
+                        "source_copyright",
+                        Text::SonglistHintSourceCopyright,
+                        SourceCopyright,
+                    ),
+                    field_item(
+                        "limitedSaleEndTime",
+                        Text::SonglistHintLimitedSaleEndTime,
+                        LimitedSaleEndTime,
+                    ),
+                ],
+            },
+            Section {
+                heading: SectionHeading::Localized(Text::SonglistSectionFlags),
+                items: vec![
+                    flag_item(
+                        draft,
+                        "world_unlock",
+                        Text::SonglistHintWorldUnlock,
+                        WorldUnlock,
+                    ),
+                    flag_item(draft, "remote_dl", Text::SonglistHintRemoteDl, RemoteDl),
+                    flag_item(draft, "no_stream", Text::SonglistHintNoStream, NoStream),
+                    flag_item(
+                        draft,
+                        "byd_local_unlock",
+                        Text::SonglistHintBydLocalUnlock,
+                        BydLocalUnlock,
+                    ),
+                    flag_item(
+                        draft,
+                        "songlist_hidden",
+                        Text::SonglistHintSonglistHidden,
+                        SonglistHidden,
+                    ),
+                    flag_item(draft, "deleted", Text::SonglistHintDeleted, Deleted),
+                ],
+            },
+        ],
+        SonglistPage::Resources => vec![
+            Section {
+                heading: SectionHeading::Localized(Text::SonglistSectionPreview),
+                items: vec![
+                    field_item("audioPreview", Text::SonglistHintAudioPreview, PreviewStart),
+                    field_item(
+                        "audioPreviewEnd",
+                        Text::SonglistHintAudioPreviewEnd,
+                        PreviewEnd,
+                    ),
+                ],
+            },
+            Section {
+                heading: SectionHeading::Localized(Text::SonglistSectionBackgrounds),
+                items: vec![
+                    field_item("side", Text::SonglistHintSide, Side),
+                    field_item("bg", Text::SonglistHintBg, Background),
+                    field_item("bg_inverse", Text::SonglistHintBgInverse, InverseBackground),
+                    field_item(
+                        "bg_daynight.day",
+                        Text::SonglistHintBgDaynightDay,
+                        BgDaynightDay,
+                    ),
+                    field_item(
+                        "bg_daynight.night",
+                        Text::SonglistHintBgDaynightNight,
+                        BgDaynightNight,
+                    ),
+                ],
+            },
+            Section {
+                heading: SectionHeading::Raw("jacket_localized"),
+                items: [
+                    "jacket_localized.en",
+                    "jacket_localized.ja",
+                    "jacket_localized.ko",
+                    "jacket_localized.zh-Hans",
+                    "jacket_localized.zh-Hant",
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| {
+                    flag_item(
+                        draft,
+                        key,
+                        Text::SonglistHintJacketLocalized,
+                        JacketLocalized(index as u8),
+                    )
+                })
+                .collect(),
+            },
+            Section {
+                heading: SectionHeading::Raw("additional_files"),
+                items: vec![field_item(
+                    "additional_files",
+                    Text::SonglistHintAdditionalFiles,
+                    AdditionalFiles,
+                )],
+            },
+        ],
+        SonglistPage::Titles => vec![
+            Section {
+                heading: SectionHeading::Raw("title_localized"),
+                items: [
+                    ("title_localized.en", Text::SonglistHintTitleEn),
+                    ("title_localized.ja", Text::SonglistHintTitleJa),
+                    ("title_localized.ko", Text::SonglistHintTitleKo),
+                    ("title_localized.zh-Hans", Text::SonglistHintTitleZhHans),
+                    ("title_localized.zh-Hant", Text::SonglistHintTitleZhHant),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (key, hint))| field_item(key, hint, Title(index as u8)))
+                .collect(),
+            },
+            Section {
+                heading: SectionHeading::Raw("search_title"),
+                items: ["search_title.en", "search_title.ja", "search_title.ko"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, key)| {
+                        field_item(key, Text::SonglistHintSearchTitle, SearchTitle(index as u8))
+                    })
+                    .collect(),
+            },
+            Section {
+                heading: SectionHeading::Raw("search_artist"),
+                items: ["search_artist.en", "search_artist.ja", "search_artist.ko"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, key)| {
+                        field_item(
+                            key,
+                            Text::SonglistHintSearchArtist,
+                            SearchArtist(index as u8),
+                        )
+                    })
+                    .collect(),
+            },
+            Section {
+                heading: SectionHeading::Raw("source_localized"),
+                items: [
+                    ("source_localized.en", Text::SonglistHintSourceEn),
+                    ("source_localized.ja", Text::SonglistHintSourceJa),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (key, hint))| field_item(key, hint, SourceLocalized(index as u8)))
+                .collect(),
+            },
+        ],
         SonglistPage::Difficulties => {
-            let inscribed = if draft.difficulty.index() == 3 {
-                TOGGLE_STRIDE
-            } else {
-                0.
-            };
-            DIFF_BAR_STRIDE
-                + 3. * FIELD_STRIDE
-                + inscribed
-                + 2. * TOGGLE_STRIDE
-                + FIELD_STRIDE
-                + SEGMENT_STRIDE
-                + DIVIDER_STRIDE
-                + 9. * FIELD_STRIDE
-                + TOGGLE_STRIDE
-                + NOTE_STRIDE
+            let selected = draft.difficulty.index() as u8;
+            let mut rules = Vec::new();
+            if selected == 3 {
+                rules.push(CardItem::Toggle {
+                    key: "ratingClassAlias",
+                    hint: Text::SonglistHintDiffInscribed,
+                    action: Action::SonglistInscribed,
+                    on: draft.inscribed(),
+                });
+            }
+            rules.push(flag_item(
+                draft,
+                "legacy11",
+                Text::SonglistHintDiffLegacy11,
+                DifficultyLegacy11(selected),
+            ));
+            rules.push(flag_item(
+                draft,
+                "hidden_until_unlocked",
+                Text::SonglistHintDiffHiddenUntilUnlocked,
+                DifficultyHiddenUntilUnlocked(selected),
+            ));
+            rules.push(field_item(
+                "hidden_until",
+                Text::SonglistHintDiffHiddenUntil,
+                DifficultyHiddenUntil(selected),
+            ));
+            rules.push(CardItem::WorldUnlock {
+                index: selected,
+                current: draft.difficulty_world_unlock(selected),
+            });
+            rules.push(flag_item(
+                draft,
+                "plusFingers",
+                Text::SonglistHintDiffPlusFingers,
+                DifficultyPlusFingers(selected),
+            ));
+
+            vec![
+                Section {
+                    heading: SectionHeading::Localized(Text::SonglistSectionDiffCore),
+                    items: vec![
+                        field_item("rating", Text::SonglistHintDiffRating, Rating(selected)),
+                        field_item(
+                            "chartDesigner",
+                            Text::SonglistHintDiffChartDesigner,
+                            ChartDesigner(selected),
+                        ),
+                        field_item(
+                            "jacketDesigner",
+                            Text::SonglistHintDiffJacketDesigner,
+                            JacketDesigner(selected),
+                        ),
+                    ],
+                },
+                Section {
+                    heading: SectionHeading::Localized(Text::SonglistSectionDiffRules),
+                    items: rules,
+                },
+                Section {
+                    heading: SectionHeading::Localized(Text::SonglistSectionDiffOverrides),
+                    items: vec![
+                        field_item(
+                            "title_localized.en",
+                            Text::SonglistHintDiffTitleEn,
+                            DifficultyTitle(selected),
+                        ),
+                        field_item(
+                            "artist",
+                            Text::SonglistHintDiffArtist,
+                            DifficultyArtist(selected),
+                        ),
+                        field_item("bpm", Text::SonglistHintDiffBpm, DifficultyBpm(selected)),
+                        field_item(
+                            "bpm_base",
+                            Text::SonglistHintDiffBpmBase,
+                            DifficultyBpmBase(selected),
+                        ),
+                        field_item("bg", Text::SonglistHintDiffBg, DifficultyBg(selected)),
+                        field_item(
+                            "bg_inverse",
+                            Text::SonglistHintDiffBgInverse,
+                            DifficultyBgInverse(selected),
+                        ),
+                        field_item(
+                            "jacket_night",
+                            Text::SonglistHintDiffJacketNight,
+                            DifficultyJacketNight(selected),
+                        ),
+                        field_item("date", Text::SonglistHintDiffDate, DifficultyDate(selected)),
+                        field_item(
+                            "version",
+                            Text::SonglistHintDiffVersion,
+                            DifficultyVersion(selected),
+                        ),
+                    ],
+                },
+            ]
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_annotated_field(
-    frame: &mut Frame,
-    left: f32,
-    y: &mut f32,
-    width: f32,
-    key: &str,
-    hint: &str,
-    field: SonglistField,
-    draft: &SonglistDraft,
-    focus: Option<(TextField, &str, EditMark)>,
-) {
-    let label_w = (width * 0.44).clamp(180., 265.);
-    frame.strong_text(
-        Rect::new(left, *y, (label_w - 12.).max(0.), 40.),
-        key,
-        tokens::FONT_BODY,
-        frame.colors.text,
-        Align::Left,
-    );
-    let entry = Rect::new(left + label_w, *y, (width - label_w).max(0.), 40.);
-    let tf = TextField::Songlist(field);
-    if let Some((_, text, mark)) = focus.filter(|(active, ..)| *active == tf) {
-        frame.focused_field(entry, tf, text, mark);
-    } else {
-        let value = frame.label_value(|| draft.value(field));
-        frame.field(entry, tf, &value, true);
+pub(super) fn songlist_content_height(draft: &SonglistDraft) -> f32 {
+    let sections = page_sections(draft);
+    let mut height = 0.;
+    if draft.page == SonglistPage::Difficulties {
+        height += DIFF_BAR_H + DIFF_BAR_GAP;
     }
-    frame.text(
-        Rect::new(left, *y + 42., width, 24.),
-        hint,
-        tokens::FONT_CAPTION,
-        frame.colors.secondary,
-        Align::Left,
-    );
-    *y += FIELD_STRIDE;
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_annotated_toggle(
-    frame: &mut Frame,
-    left: f32,
-    y: &mut f32,
-    width: f32,
-    key: &str,
-    hint: &str,
-    action: Action,
-    on: bool,
-) {
-    frame.strong_text(
-        Rect::new(left, *y, (width - tokens::TOGGLE_WIDTH - 16.).max(0.), 32.),
-        key,
-        tokens::FONT_BODY,
-        frame.colors.text,
-        Align::Left,
-    );
-    let switch = Rect::new(
-        left + width - tokens::TOGGLE_WIDTH,
-        *y + (32. - tokens::TOGGLE_HEIGHT) * 0.5,
-        tokens::TOGGLE_WIDTH,
-        tokens::TOGGLE_HEIGHT,
-    );
-    frame.toggle(switch, action, on);
-    frame.text(
-        Rect::new(left, *y + 32., width, 24.),
-        hint,
-        tokens::FONT_CAPTION,
-        frame.colors.secondary,
-        Align::Left,
-    );
-    *y += TOGGLE_STRIDE;
-}
-
-fn draw_divider(frame: &mut Frame, left: f32, y: &mut f32, width: f32) {
-    frame.divider(Rect::new(left, *y + 4., width, 1.5));
-    *y += DIVIDER_STRIDE;
+    height += sections.iter().map(Section::total_height).sum::<f32>();
+    height += sections.len().saturating_sub(1) as f32 * SECTION_GAP;
+    if draft.page == SonglistPage::Difficulties {
+        height += SECTION_GAP + NOTE_H;
+    }
+    height + BOTTOM_PAD
 }
 
 pub(super) fn draw_songlist_fields_with_focus(
@@ -661,414 +924,172 @@ pub(super) fn draw_songlist_fields_with_focus(
     let locale = frame.font_locale;
     let width = list.width;
     let mut y = list.y;
-    use SonglistField::*;
-    use SonglistFlag::*;
 
-    match draft.page {
-        SonglistPage::Song => {
-            for (key, hint, field) in [
-                ("id", Text::SonglistHintId, Id),
-                ("idx", Text::SonglistHintIdx, Index),
-                ("artist", Text::SonglistHintArtist, Artist),
-                ("bpm", Text::SonglistHintBpm, Bpm),
-                ("set", Text::SonglistHintSet, Pack),
-                ("purchase", Text::SonglistHintPurchase, Purchase),
-                ("date", Text::SonglistHintDate, Date),
-                ("version", Text::SonglistHintVersion, Version),
-                ("category", Text::SonglistHintCategory, Category),
-                (
-                    "source_copyright",
-                    Text::SonglistHintSourceCopyright,
-                    SourceCopyright,
-                ),
-                (
-                    "limitedSaleEndTime",
-                    Text::SonglistHintLimitedSaleEndTime,
-                    LimitedSaleEndTime,
-                ),
-            ] {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    field,
-                    draft,
-                    focus,
-                );
-            }
-            draw_divider(frame, left, &mut y, width);
-            for (key, hint, flag) in [
-                ("world_unlock", Text::SonglistHintWorldUnlock, WorldUnlock),
-                ("remote_dl", Text::SonglistHintRemoteDl, RemoteDl),
-                ("no_stream", Text::SonglistHintNoStream, NoStream),
-                (
-                    "byd_local_unlock",
-                    Text::SonglistHintBydLocalUnlock,
-                    BydLocalUnlock,
-                ),
-                (
-                    "songlist_hidden",
-                    Text::SonglistHintSonglistHidden,
-                    SonglistHidden,
-                ),
-                ("deleted", Text::SonglistHintDeleted, Deleted),
-            ] {
-                draw_annotated_toggle(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    Action::SonglistFlag(flag),
-                    draft.flag(flag),
-                );
-            }
-        }
-        SonglistPage::Resources => {
-            for (key, hint, field) in [
-                ("audioPreview", Text::SonglistHintAudioPreview, PreviewStart),
-                (
-                    "audioPreviewEnd",
-                    Text::SonglistHintAudioPreviewEnd,
-                    PreviewEnd,
-                ),
-                ("side", Text::SonglistHintSide, Side),
-                ("bg", Text::SonglistHintBg, Background),
-                ("bg_inverse", Text::SonglistHintBgInverse, InverseBackground),
-                (
-                    "bg_daynight.day",
-                    Text::SonglistHintBgDaynightDay,
-                    BgDaynightDay,
-                ),
-                (
-                    "bg_daynight.night",
-                    Text::SonglistHintBgDaynightNight,
-                    BgDaynightNight,
-                ),
-            ] {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    field,
-                    draft,
-                    focus,
-                );
-            }
-            draw_divider(frame, left, &mut y, width);
-            for (index, key) in [
-                "jacket_localized.en",
-                "jacket_localized.ja",
-                "jacket_localized.ko",
-                "jacket_localized.zh-Hans",
-                "jacket_localized.zh-Hant",
-            ]
+    if draft.page == SonglistPage::Difficulties {
+        let selected = draft.difficulty.index() as u8;
+        let diff_items: Vec<_> = ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
             .into_iter()
             .enumerate()
-            {
-                let flag = JacketLocalized(index as u8);
-                draw_annotated_toggle(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    Text::SonglistHintJacketLocalized.get(locale),
-                    Action::SonglistFlag(flag),
-                    draft.flag(flag),
-                );
-            }
-            draw_divider(frame, left, &mut y, width);
-            draw_annotated_field(
-                frame,
-                left,
-                &mut y,
-                width,
-                "additional_files",
-                Text::SonglistHintAdditionalFiles.get(locale),
-                AdditionalFiles,
-                draft,
-                focus,
-            );
-        }
-        SonglistPage::Titles => {
-            for (index, (key, hint)) in [
-                ("title_localized.en", Text::SonglistHintTitleEn),
-                ("title_localized.ja", Text::SonglistHintTitleJa),
-                ("title_localized.ko", Text::SonglistHintTitleKo),
-                ("title_localized.zh-Hans", Text::SonglistHintTitleZhHans),
-                ("title_localized.zh-Hant", Text::SonglistHintTitleZhHant),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    Title(index as u8),
-                    draft,
-                    focus,
-                );
-            }
-            draw_divider(frame, left, &mut y, width);
-            for (index, key) in ["search_title.en", "search_title.ja", "search_title.ko"]
-                .into_iter()
-                .enumerate()
-            {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    Text::SonglistHintSearchTitle.get(locale),
-                    SearchTitle(index as u8),
-                    draft,
-                    focus,
-                );
-            }
-            for (index, key) in ["search_artist.en", "search_artist.ja", "search_artist.ko"]
-                .into_iter()
-                .enumerate()
-            {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    Text::SonglistHintSearchArtist.get(locale),
-                    SearchArtist(index as u8),
-                    draft,
-                    focus,
-                );
-            }
-            draw_divider(frame, left, &mut y, width);
-            for (index, (key, hint)) in [
-                ("source_localized.en", Text::SonglistHintSourceEn),
-                ("source_localized.ja", Text::SonglistHintSourceJa),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    SourceLocalized(index as u8),
-                    draft,
-                    focus,
-                );
-            }
-        }
-        SonglistPage::Difficulties => {
-            let selected = draft.difficulty.index() as u8;
-            let diff_items: Vec<_> = ["PST", "PRS", "FTR", "BYD / INS", "ETR"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    SegmentedItem::new(
-                        Action::SonglistDifficulty(index as u8),
-                        label,
-                        index as u8 == selected,
-                    )
-                })
-                .collect();
-            frame.segmented_control(
-                Rect::new(left, y, width, 48.),
-                &diff_items,
-                tokens::FONT_BUTTON,
-            );
-            y += DIFF_BAR_STRIDE;
-
-            for (key, hint, field) in [
-                ("rating", Text::SonglistHintDiffRating, Rating(selected)),
-                (
-                    "chartDesigner",
-                    Text::SonglistHintDiffChartDesigner,
-                    ChartDesigner(selected),
-                ),
-                (
-                    "jacketDesigner",
-                    Text::SonglistHintDiffJacketDesigner,
-                    JacketDesigner(selected),
-                ),
-            ] {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    field,
-                    draft,
-                    focus,
-                );
-            }
-            if selected == 3 {
-                draw_annotated_toggle(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    "ratingClassAlias",
-                    Text::SonglistHintDiffInscribed.get(locale),
-                    Action::SonglistInscribed,
-                    draft.inscribed(),
-                );
-            }
-            draw_annotated_toggle(
-                frame,
-                left,
-                &mut y,
-                width,
-                "legacy11",
-                Text::SonglistHintDiffLegacy11.get(locale),
-                Action::SonglistFlag(DifficultyLegacy11(selected)),
-                draft.flag(DifficultyLegacy11(selected)),
-            );
-            draw_annotated_toggle(
-                frame,
-                left,
-                &mut y,
-                width,
-                "hidden_until_unlocked",
-                Text::SonglistHintDiffHiddenUntilUnlocked.get(locale),
-                Action::SonglistFlag(DifficultyHiddenUntilUnlocked(selected)),
-                draft.flag(DifficultyHiddenUntilUnlocked(selected)),
-            );
-            draw_annotated_field(
-                frame,
-                left,
-                &mut y,
-                width,
-                "hidden_until",
-                Text::SonglistHintDiffHiddenUntil.get(locale),
-                DifficultyHiddenUntil(selected),
-                draft,
-                focus,
-            );
-
-            let label_w = (width * 0.44).clamp(180., 265.);
-            let current_wu = draft.difficulty_world_unlock(selected);
-            frame.strong_text(
-                Rect::new(left, y, (label_w - 12.).max(0.), 40.),
-                "world_unlock",
-                tokens::FONT_BODY,
-                frame.colors.text,
-                Align::Left,
-            );
-            let wu_items = [
+            .map(|(index, label)| {
                 SegmentedItem::new(
-                    Action::SonglistDifficultyWorldUnlock(selected, None),
-                    Text::SonglistInherit.get(locale),
-                    current_wu.is_none(),
-                ),
-                SegmentedItem::new(
-                    Action::SonglistDifficultyWorldUnlock(selected, Some(false)),
-                    "false",
-                    current_wu == Some(false),
-                ),
-                SegmentedItem::new(
-                    Action::SonglistDifficultyWorldUnlock(selected, Some(true)),
-                    "true",
-                    current_wu == Some(true),
-                ),
-            ];
-            frame.segmented_control(
-                Rect::new(left + label_w, y, (width - label_w).max(0.), 40.),
-                &wu_items,
-                tokens::FONT_CAPTION,
-            );
-            frame.text(
-                Rect::new(left, y + 42., width, 24.),
-                Text::SonglistHintDiffWorldUnlock.get(locale),
-                tokens::FONT_CAPTION,
-                frame.colors.secondary,
-                Align::Left,
-            );
-            y += SEGMENT_STRIDE;
+                    Action::SonglistDifficulty(index as u8),
+                    label,
+                    index as u8 == selected,
+                )
+            })
+            .collect();
+        frame.segmented_control(
+            Rect::new(left, y, width, DIFF_BAR_H),
+            &diff_items,
+            tokens::FONT_BUTTON,
+        );
+        y += DIFF_BAR_H + DIFF_BAR_GAP;
+    }
 
-            draw_divider(frame, left, &mut y, width);
-            for (key, hint, field) in [
-                (
-                    "title_localized.en",
-                    Text::SonglistHintDiffTitleEn,
-                    DifficultyTitle(selected),
-                ),
-                (
-                    "artist",
-                    Text::SonglistHintDiffArtist,
-                    DifficultyArtist(selected),
-                ),
-                ("bpm", Text::SonglistHintDiffBpm, DifficultyBpm(selected)),
-                (
-                    "bpm_base",
-                    Text::SonglistHintDiffBpmBase,
-                    DifficultyBpmBase(selected),
-                ),
-                ("bg", Text::SonglistHintDiffBg, DifficultyBg(selected)),
-                (
-                    "bg_inverse",
-                    Text::SonglistHintDiffBgInverse,
-                    DifficultyBgInverse(selected),
-                ),
-                (
-                    "jacket_night",
-                    Text::SonglistHintDiffJacketNight,
-                    DifficultyJacketNight(selected),
-                ),
-                ("date", Text::SonglistHintDiffDate, DifficultyDate(selected)),
-                (
-                    "version",
-                    Text::SonglistHintDiffVersion,
-                    DifficultyVersion(selected),
-                ),
-            ] {
-                draw_annotated_field(
-                    frame,
-                    left,
-                    &mut y,
-                    width,
-                    key,
-                    hint.get(locale),
-                    field,
-                    draft,
-                    focus,
-                );
-            }
-            draw_annotated_toggle(
-                frame,
-                left,
-                &mut y,
-                width,
-                "plusFingers",
-                Text::SonglistHintDiffPlusFingers.get(locale),
-                Action::SonglistFlag(DifficultyPlusFingers(selected)),
-                draft.flag(DifficultyPlusFingers(selected)),
-            );
-            frame.text(
-                Rect::new(left, y, width, 28.),
-                Text::SonglistHintDiffAutoOverrides.get(locale),
-                tokens::FONT_CAPTION,
-                frame.colors.secondary,
-                Align::Left,
-            );
+    let sections = page_sections(draft);
+    for (section_idx, section) in sections.iter().enumerate() {
+        if section_idx > 0 {
+            y += SECTION_GAP;
         }
+        frame.strong_text(
+            Rect::new(left + 4., y, (width - 8.).max(0.), SECTION_HEADER_H),
+            section.heading.resolve(locale),
+            tokens::FONT_SUBTITLE,
+            frame.colors.secondary,
+            Align::Left,
+        );
+        y += SECTION_HEADER_H + SECTION_HEADER_GAP;
+
+        let card_h = section.card_height();
+        let card = Rect::new(left, y, width, card_h);
+        frame.card_section(card);
+
+        let inner_x = card.x + CARD_PAD_X;
+        let inner_w = (card.width - CARD_PAD_X * 2.).max(0.);
+        let mut item_y = card.y + CARD_PAD_Y;
+
+        for (item_idx, item) in section.items.iter().enumerate() {
+            if item_idx > 0 {
+                frame.divider(Rect::new(
+                    inner_x,
+                    item_y - ITEM_GAP * 0.5 - 0.5,
+                    inner_w,
+                    1.,
+                ));
+            }
+            match *item {
+                CardItem::Field { key, hint, field } => {
+                    frame.strong_text(
+                        Rect::new(inner_x, item_y, inner_w, 22.),
+                        key,
+                        tokens::FONT_BODY,
+                        frame.colors.text,
+                        Align::Left,
+                    );
+                    frame.text(
+                        Rect::new(inner_x, item_y + 22., inner_w, 20.),
+                        hint.get(locale),
+                        tokens::FONT_CAPTION,
+                        frame.colors.secondary,
+                        Align::Left,
+                    );
+                    let entry = Rect::new(inner_x, item_y + 46., inner_w, 40.);
+                    let tf = TextField::Songlist(field);
+                    if let Some((_, text, mark)) = focus.filter(|(active, ..)| *active == tf) {
+                        frame.focused_field(entry, tf, text, mark);
+                    } else {
+                        let value = frame.label_value(|| draft.value(field));
+                        frame.field(entry, tf, &value, true);
+                    }
+                }
+                CardItem::Toggle {
+                    key,
+                    hint,
+                    action,
+                    on,
+                } => {
+                    let text_w = (inner_w - tokens::TOGGLE_WIDTH - 16.).max(0.);
+                    frame.strong_text(
+                        Rect::new(inner_x, item_y + 2., text_w, 24.),
+                        key,
+                        tokens::FONT_BODY,
+                        frame.colors.text,
+                        Align::Left,
+                    );
+                    frame.text(
+                        Rect::new(inner_x, item_y + 26., text_w, 22.),
+                        hint.get(locale),
+                        tokens::FONT_CAPTION,
+                        frame.colors.secondary,
+                        Align::Left,
+                    );
+                    let switch = Rect::new(
+                        inner_x + inner_w - tokens::TOGGLE_WIDTH,
+                        item_y + (TOGGLE_ITEM_H - tokens::TOGGLE_HEIGHT) * 0.5,
+                        tokens::TOGGLE_WIDTH,
+                        tokens::TOGGLE_HEIGHT,
+                    );
+                    frame.toggle(switch, action, on);
+                }
+                CardItem::WorldUnlock { index, current } => {
+                    frame.strong_text(
+                        Rect::new(inner_x, item_y, inner_w, 22.),
+                        "world_unlock",
+                        tokens::FONT_BODY,
+                        frame.colors.text,
+                        Align::Left,
+                    );
+                    frame.text(
+                        Rect::new(inner_x, item_y + 22., inner_w, 20.),
+                        Text::SonglistHintDiffWorldUnlock.get(locale),
+                        tokens::FONT_CAPTION,
+                        frame.colors.secondary,
+                        Align::Left,
+                    );
+                    let wu_items = [
+                        SegmentedItem::new(
+                            Action::SonglistDifficultyWorldUnlock(index, None),
+                            Text::SonglistInherit.get(locale),
+                            current.is_none(),
+                        ),
+                        SegmentedItem::new(
+                            Action::SonglistDifficultyWorldUnlock(index, Some(false)),
+                            "false",
+                            current == Some(false),
+                        ),
+                        SegmentedItem::new(
+                            Action::SonglistDifficultyWorldUnlock(index, Some(true)),
+                            "true",
+                            current == Some(true),
+                        ),
+                    ];
+                    frame.segmented_control(
+                        Rect::new(inner_x, item_y + 46., inner_w, 40.),
+                        &wu_items,
+                        tokens::FONT_CAPTION,
+                    );
+                }
+            }
+            item_y += item.height() + ITEM_GAP;
+        }
+        y += card_h;
+    }
+
+    if draft.page == SonglistPage::Difficulties {
+        y += SECTION_GAP;
+        let note_card = Rect::new(left, y, width, NOTE_H);
+        frame.card_section(note_card);
+        frame.text(
+            Rect::new(
+                note_card.x + CARD_PAD_X,
+                note_card.y + 8.,
+                (note_card.width - CARD_PAD_X * 2.).max(0.),
+                NOTE_H - 16.,
+            ),
+            Text::SonglistHintDiffAutoOverrides.get(locale),
+            tokens::FONT_CAPTION,
+            frame.colors.secondary,
+            Align::Left,
+        );
     }
 }
