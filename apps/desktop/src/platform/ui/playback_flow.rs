@@ -409,6 +409,12 @@ impl ViewportWindow {
             let reached_end = self.chart.advance_with_wrap(now, false);
             flow.clock.phase == Phase::Playing && reached_end
         } else {
+            if matches!(
+                flow.clock.phase,
+                Phase::EndDelay | Phase::PureMemory | Phase::ExitClosing
+            ) {
+                self.chart.advance_track_phase(now);
+            }
             false
         };
         let mut started_in_tick = false;
@@ -437,6 +443,7 @@ impl ViewportWindow {
                 Phase::ExitOpening | Phase::SwitchOpening => {
                     self.chart.shutter_sound_for(flow.clock.style, true);
                 }
+                Phase::EndDelay => self.chart.continue_track_scroll(flow.clock.started),
                 Phase::PureMemory => self.chart.track_pure_sound(),
                 Phase::ExitClosing => self.chart.shutter_sound_for(flow.clock.style, false),
                 Phase::ExitHolding => {

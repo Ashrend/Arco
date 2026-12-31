@@ -115,9 +115,8 @@ fn fragment_main(vertex: Vertex) -> @location(0) vec4<f32> {
         let cov = sample_color.a;
         let luma = dot(vertex.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let dark_ink = srgb_encode(cov);
-        let light_ink = 1.0 - srgb_encode(1.0 - cov);
-        let adjusted = mix(dark_ink, light_ink, smoothstep(0.18, 0.82, luma));
-        return vec4<f32>(vertex.color.rgb, vertex.color.a * mix(cov, adjusted, mix(0.64, 0.47, smoothstep(0.18, 0.82, luma))));
+        let weight = 0.50 * (1.0 - smoothstep(0.18, 0.82, luma));
+        return vec4<f32>(vertex.color.rgb, vertex.color.a * mix(cov, dark_ink, weight));
     }
     return vertex.color * sample_color;
 }

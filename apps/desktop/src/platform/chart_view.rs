@@ -543,6 +543,23 @@ impl ChartView {
         self.phase
     }
 
+    pub fn continue_track_scroll(&mut self, now: Instant) {
+        self.track_phase_sample = Some(now);
+    }
+
+    pub fn advance_track_phase(&mut self, now: Instant) {
+        if let Some(previous) = self.track_phase_sample.replace(now) {
+            let elapsed = now
+                .saturating_duration_since(previous)
+                .as_secs_f64()
+                .min(0.1);
+            self.phase =
+                self.timeline
+                    .scroll(None)
+                    .advance_track_phase(self.phase, self.time(), elapsed);
+        }
+    }
+
     pub fn toggle_playback(&mut self, at: Instant) {
         if self.is_playing() {
             self.pause(at);
@@ -602,17 +619,10 @@ impl ChartView {
         let device = device.or_else(|| wait.then(|| self.time()));
         let before = self.time();
         self.transport.advance(now, device, self.timeline.end());
-        if let Some(previous) = self.track_phase_sample.replace(now)
-            && (!strict || !has_audio || self.time() > before || self.source_time().0 < 0)
-        {
-            let elapsed = now
-                .saturating_duration_since(previous)
-                .as_secs_f64()
-                .min(0.1);
-            self.phase =
-                self.timeline
-                    .scroll(None)
-                    .advance_track_phase(self.phase, self.time(), elapsed);
+        if !strict || !has_audio || self.time() > before || self.source_time().0 < 0 {
+            self.advance_track_phase(now);
+        } else {
+            self.track_phase_sample = Some(now);
         }
         let ended = !self.is_playing();
         if ended {

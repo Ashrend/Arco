@@ -165,16 +165,53 @@ pub(super) fn rasterize_outline(
     let mut sums = vec![0.; metrics.width * metrics.height];
     // A modest center weight preserves coverage on thin stems crossing a pixel boundary.
     let weights = [0.90, 1.10, 1.10, 0.90];
-    outline.draw(|x, y, coverage| {
-        let x = dx + x as usize;
-        let y = dy + y as usize;
-        let weight = if samples == 4 {
-            weights[x % 4] * weights[y % 4]
-        } else {
-            1.
-        };
-        sums[(y / samples) * metrics.width + x / samples] += coverage.clamp(0., 1.) * weight;
-    });
+    if stem_darken {
+        let sw = metrics.width * samples;
+        let sh = metrics.height * samples;
+        let mut sub = vec![0.0_f32; sw * sh];
+        outline.draw(|x, y, coverage| {
+            let sx = dx + x as usize;
+            let sy = dy + y as usize;
+            sub[sy * sw + sx] = coverage.clamp(0., 1.);
+        });
+        let step_scale = samples as f32 * 0.25;
+        let hx = (if cff { 0.58 } else { 0.52 }) * step_scale;
+        let hy = (if cff { 0.40 } else { 0.35 }) * step_scale;
+        let mut horiz = vec![0.0_f32; sw * sh];
+        for sy in 0..sh {
+            let row = sy * sw;
+            for sx in 0..sw {
+                let center = sub[row + sx];
+                let neighbor = sub[row + sx.saturating_sub(1)].max(sub[row + (sx + 1).min(sw - 1)]);
+                horiz[row + sx] = center + hx * (neighbor - center).max(0.);
+            }
+        }
+        for sy in 0..sh {
+            let up = sy.saturating_sub(1) * sw;
+            let row = sy * sw;
+            let down = (sy + 1).min(sh - 1) * sw;
+            let wy = if samples == 4 { weights[sy % 4] } else { 1. };
+            let out_row = (sy / samples) * metrics.width;
+            for sx in 0..sw {
+                let center = horiz[row + sx];
+                let neighbor = horiz[up + sx].max(horiz[down + sx]);
+                let emboldened = center + hy * (neighbor - center).max(0.);
+                let wx = if samples == 4 { weights[sx % 4] } else { 1. };
+                sums[out_row + sx / samples] += emboldened * wx * wy;
+            }
+        }
+    } else {
+        outline.draw(|x, y, coverage| {
+            let x = dx + x as usize;
+            let y = dy + y as usize;
+            let weight = if samples == 4 {
+                weights[x % 4] * weights[y % 4]
+            } else {
+                1.
+            };
+            sums[(y / samples) * metrics.width + x / samples] += coverage.clamp(0., 1.) * weight;
+        });
+    }
     let norm = 1. / (factor * factor);
     let coverage = sums
         .iter()
@@ -206,9 +243,14 @@ pub(super) fn rasterize_outline(
 }
 
 fn stem_coverage(coverage: f32, size: u16, cff: bool) -> f32 {
-    let fade = ((30. - f32::from(size)) / 16.).clamp(0., 1.);
-    let strength = if cff { 0.23 } else { 0.13 };
-    coverage + strength * fade * fade * (3. - 2. * fade) * coverage * (1. - coverage)
+    let fade = ((36. - f32::from(size)) / 22.).clamp(0., 1.);
+    let smooth = fade * fade * (3. - 2. * fade);
+    let strength = if cff {
+        0.30 + 0.32 * smooth
+    } else {
+        0.24 + 0.30 * smooth
+    };
+    coverage + strength * coverage * (1. - coverage)
 }
 
 pub(super) fn subpixel_x(x: f32) -> (f32, u8) {

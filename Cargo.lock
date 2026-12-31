@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "arco"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -174,21 +174,21 @@ dependencies = [
 
 [[package]]
 name = "arco-aff"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-chart",
 ]
 
 [[package]]
 name = "arco-chart"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "arco-editor"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-chart",
  "arco-playback",
@@ -197,14 +197,14 @@ dependencies = [
 
 [[package]]
 name = "arco-playback"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-chart",
 ]
 
 [[package]]
 name = "arco-plugins"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-chart",
  "mlua",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "arco-presentation"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-chart",
  "arco-editor",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "arco-protocol"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-aff",
  "arco-chart",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "arco-script"
-version = "1.0.0-Pre-06"
+version = "1.0.0-Pre-07"
 dependencies = [
  "arco-aff",
  "arco-chart",
