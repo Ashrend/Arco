@@ -8,25 +8,55 @@ use super::{Difficulty, Project, ProjectMetadata, ProjectResult, media, write_at
 
 type ExtraFields = BTreeMap<String, Value>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct BgDaynightSettings {
+    pub day: String,
+    pub night: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AdditionalFileEntry {
+    pub file_name: String,
+    pub requirement: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SonglistSettings {
     pub id: String,
     pub idx: u32,
+    pub artist: String,
     #[serde(rename = "set")]
     pub pack: String,
     pub purchase: String,
     pub bpm: String,
     pub title_localized: BTreeMap<String, String>,
+    pub search_title: BTreeMap<String, Vec<String>>,
+    pub search_artist: BTreeMap<String, Vec<String>>,
     pub preview_start_ms: u32,
     pub preview_end_ms: u32,
     pub side: u8,
     pub bg: String,
     pub bg_inverse: String,
+    pub bg_daynight: BgDaynightSettings,
     pub date: Option<u64>,
     pub version: Option<String>,
+    pub world_unlock: bool,
+    pub remote_dl: bool,
+    pub category: String,
+    pub source_localized: BTreeMap<String, String>,
+    pub source_copyright: String,
+    pub no_stream: bool,
+    pub jacket_localized: BTreeMap<String, bool>,
+    pub deleted: bool,
+    pub byd_local_unlock: bool,
+    pub additional_files: Vec<AdditionalFileEntry>,
+    pub songlist_hidden: bool,
+    pub limited_sale_end_time: Option<u64>,
     pub difficulties: [DifficultySettings; Difficulty::COUNT],
-    /// Optional songlist fields such as search_title, source_localized and additional_files.
+    /// Optional songlist fields not directly modeled in the UI.
     pub extra_fields: ExtraFields,
 }
 
@@ -37,6 +67,20 @@ pub struct DifficultySettings {
     pub chart_designer: String,
     pub jacket_designer: String,
     pub inscribed: bool,
+    pub title_localized: BTreeMap<String, String>,
+    pub artist: String,
+    pub bpm: String,
+    pub bpm_base: Option<f32>,
+    pub bg: String,
+    pub bg_inverse: String,
+    pub jacket_night: String,
+    pub legacy11: bool,
+    pub plus_fingers: bool,
+    pub hidden_until: String,
+    pub hidden_until_unlocked: bool,
+    pub world_unlock: Option<bool>,
+    pub date: Option<u64>,
+    pub version: Option<String>,
     pub extra_fields: ExtraFields,
 }
 
@@ -45,17 +89,33 @@ impl Default for SonglistSettings {
         Self {
             id: String::new(),
             idx: 0,
+            artist: String::new(),
             pack: "base".into(),
             purchase: String::new(),
             bpm: String::new(),
             title_localized: BTreeMap::new(),
+            search_title: BTreeMap::new(),
+            search_artist: BTreeMap::new(),
             preview_start_ms: 0,
             preview_end_ms: 30_000,
             side: 0,
             bg: String::new(),
             bg_inverse: String::new(),
+            bg_daynight: BgDaynightSettings::default(),
             date: None,
             version: None,
+            world_unlock: false,
+            remote_dl: false,
+            category: String::new(),
+            source_localized: BTreeMap::new(),
+            source_copyright: String::new(),
+            no_stream: false,
+            jacket_localized: BTreeMap::new(),
+            deleted: false,
+            byd_local_unlock: false,
+            additional_files: Vec::new(),
+            songlist_hidden: false,
+            limited_sale_end_time: None,
             difficulties: std::array::from_fn(|_| DifficultySettings::default()),
             extra_fields: BTreeMap::new(),
         }
@@ -114,11 +174,21 @@ struct Songlist<'a> {
 }
 
 #[derive(Serialize)]
+struct BgDaynight<'a> {
+    day: &'a str,
+    night: &'a str,
+}
+
+#[derive(Serialize)]
 struct Song<'a> {
     idx: u32,
     id: &'a str,
     title_localized: BTreeMap<String, String>,
     artist: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    search_title: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    search_artist: BTreeMap<String, Vec<String>>,
     bpm: String,
     bpm_base: f32,
     set: &'a str,
@@ -132,9 +202,35 @@ struct Song<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     bg_inverse: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    bg_daynight: Option<BgDaynight<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     date: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    world_unlock: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    remote_dl: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    category: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    source_localized: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    source_copyright: &'a str,
+    #[serde(skip_serializing_if = "is_false")]
+    no_stream: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    jacket_localized: BTreeMap<String, bool>,
+    #[serde(skip_serializing_if = "is_false")]
+    deleted: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    byd_local_unlock: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    additional_files: Vec<AdditionalFileEntry>,
+    #[serde(skip_serializing_if = "is_false")]
+    songlist_hidden: bool,
+    #[serde(rename = "limitedSaleEndTime", skip_serializing_if = "Option::is_none")]
+    limited_sale_end_time: Option<u64>,
     difficulties: Vec<ChartEntry<'a>>,
     #[serde(flatten)]
     extra_fields: &'a ExtraFields,
@@ -146,20 +242,48 @@ struct ChartEntry<'a> {
     rating_class: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     rating_class_alias: Option<u8>,
+    chart_designer: &'a str,
+    jacket_designer: &'a str,
     rating: i32,
     #[serde(skip_serializing_if = "is_false")]
     rating_plus: bool,
-    chart_designer: &'a str,
-    jacket_designer: &'a str,
-    #[serde(rename = "bpm_base", skip_serializing_if = "Option::is_none")]
-    bpm_base: Option<f32>,
     #[serde(skip_serializing_if = "is_false")]
-    audio_override: bool,
+    legacy11: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    plus_fingers: bool,
     #[serde(skip_serializing_if = "is_false")]
     jacket_override: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    audio_override: bool,
+    #[serde(rename = "title_localized", skip_serializing_if = "BTreeMap::is_empty")]
+    title_localized: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    artist: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    bpm: &'a str,
+    #[serde(rename = "bpm_base", skip_serializing_if = "Option::is_none")]
+    bpm_base: Option<f32>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    bg: &'a str,
+    #[serde(rename = "bg_inverse", skip_serializing_if = "str::is_empty")]
+    bg_inverse: &'a str,
+    #[serde(rename = "jacket_night", skip_serializing_if = "str::is_empty")]
+    jacket_night: &'a str,
+    #[serde(rename = "hidden_until", skip_serializing_if = "str::is_empty")]
+    hidden_until: &'a str,
+    #[serde(rename = "hidden_until_unlocked", skip_serializing_if = "is_false")]
+    hidden_until_unlocked: bool,
+    #[serde(rename = "world_unlock", skip_serializing_if = "Option::is_none")]
+    world_unlock: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
     #[serde(flatten)]
     extra_fields: &'a ExtraFields,
 }
+
+const VALID_HIDDEN_UNTIL: [&str; 5] = ["none", "song", "difficulty", "always", "unlockconditions"];
 
 fn generate(
     root: &Path,
@@ -174,34 +298,99 @@ fn generate(
     if settings.pack.trim().is_empty() {
         return Err(invalid(Text::MissingPackId.get(locale)).into());
     }
-    if settings.preview_start_ms >= settings.preview_end_ms {
+    let empty_preview = settings.preview_start_ms == 0 && settings.preview_end_ms == 0;
+    if !empty_preview && settings.preview_start_ms >= settings.preview_end_ms {
         return Err(invalid(Text::PreviewOrder.get(locale)).into());
     }
     if settings.side > 4 {
         return Err(invalid(Text::InvalidSide.get(locale)).into());
     }
-    validate_extra(
-        locale,
-        &settings.extra_fields,
-        &[
-            "idx",
-            "id",
-            "title_localized",
-            "artist",
-            "bpm",
-            "bpm_base",
-            "set",
-            "purchase",
-            "audioPreview",
-            "audioPreviewEnd",
-            "side",
-            "bg",
-            "bg_inverse",
-            "date",
-            "version",
-            "difficulties",
-        ],
-    )?;
+    let day = settings.bg_daynight.day.trim();
+    let night = settings.bg_daynight.night.trim();
+    let bg_daynight = match (day.is_empty(), night.is_empty()) {
+        (true, true) => None,
+        (false, false) => Some(BgDaynight { day, night }),
+        _ => return Err(invalid(Text::InvalidBgDaynight.get(locale)).into()),
+    };
+    let additional_files = sanitize_additional_files(&settings.additional_files, locale)?;
+    let search_title = clean_search_map(&settings.search_title);
+    let search_artist = clean_search_map(&settings.search_artist);
+    let source_localized = clean_string_map(&settings.source_localized);
+    let jacket_localized = clean_bool_map(&settings.jacket_localized);
+    let bg_inverse = settings.bg_inverse.trim();
+    let category = settings.category.trim();
+    let source_copyright = settings.source_copyright.trim();
+
+    let mut owned = vec![
+        "idx",
+        "id",
+        "title_localized",
+        "artist",
+        "bpm",
+        "bpm_base",
+        "set",
+        "purchase",
+        "audioPreview",
+        "audioPreviewEnd",
+        "side",
+        "bg",
+        "difficulties",
+    ];
+    if !search_title.is_empty() {
+        owned.push("search_title");
+    }
+    if !search_artist.is_empty() {
+        owned.push("search_artist");
+    }
+    if !bg_inverse.is_empty() {
+        owned.push("bg_inverse");
+    }
+    if bg_daynight.is_some() {
+        owned.push("bg_daynight");
+    }
+    if settings.date.is_some() {
+        owned.push("date");
+    }
+    if settings.version.is_some() {
+        owned.push("version");
+    }
+    if settings.world_unlock {
+        owned.push("world_unlock");
+    }
+    if settings.remote_dl {
+        owned.push("remote_dl");
+    }
+    if !category.is_empty() {
+        owned.push("category");
+    }
+    if !source_localized.is_empty() {
+        owned.push("source_localized");
+    }
+    if !source_copyright.is_empty() {
+        owned.push("source_copyright");
+    }
+    if settings.no_stream {
+        owned.push("no_stream");
+    }
+    if !jacket_localized.is_empty() {
+        owned.push("jacket_localized");
+    }
+    if settings.deleted {
+        owned.push("deleted");
+    }
+    if settings.byd_local_unlock {
+        owned.push("byd_local_unlock");
+    }
+    if !additional_files.is_empty() {
+        owned.push("additional_files");
+    }
+    if settings.songlist_hidden {
+        owned.push("songlist_hidden");
+    }
+    if settings.limited_sale_end_time.is_some() {
+        owned.push("limitedSaleEndTime");
+    }
+    validate_extra(locale, &settings.extra_fields, &owned)?;
 
     let mut difficulties = Vec::new();
     for index in 0..Difficulty::COUNT {
@@ -214,17 +403,22 @@ fn generate(
         return Err(invalid(Text::NoExportChart.get(locale)).into());
     }
     let bpm_base = positive_bpm(metadata.base_bpm).unwrap_or(100.0);
-    let mut title_localized = settings.title_localized.clone();
-    title_localized.retain(|_, title| !title.trim().is_empty());
+    let mut title_localized = clean_string_map(&settings.title_localized);
     title_localized
         .entry("en".into())
         .or_insert_with(|| nonempty(metadata.title.as_deref().unwrap_or_default(), id).to_owned());
+    let artist = nonempty(
+        &settings.artist,
+        metadata.artist.as_deref().unwrap_or_default(),
+    );
     pretty_json(&Songlist {
         songs: [Song {
             idx: settings.idx,
             id,
             title_localized,
-            artist: metadata.artist.as_deref().unwrap_or_default(),
+            artist,
+            search_title,
+            search_artist,
             bpm: nonempty(&settings.bpm, &bpm_base.to_string()).to_owned(),
             bpm_base,
             set: settings.pack.trim(),
@@ -232,17 +426,23 @@ fn generate(
             audio_preview: settings.preview_start_ms,
             audio_preview_end: settings.preview_end_ms,
             side: settings.side,
-            bg: nonempty(
-                &settings.bg,
-                if settings.side == 1 {
-                    "base_conflict"
-                } else {
-                    "base_light"
-                },
-            ),
-            bg_inverse: settings.bg_inverse.trim(),
+            bg: nonempty(&settings.bg, default_bg_for_side(settings.side)),
+            bg_inverse,
+            bg_daynight,
             date: settings.date,
             version: settings.version.as_deref(),
+            world_unlock: settings.world_unlock,
+            remote_dl: settings.remote_dl,
+            category,
+            source_localized,
+            source_copyright,
+            no_stream: settings.no_stream,
+            jacket_localized,
+            deleted: settings.deleted,
+            byd_local_unlock: settings.byd_local_unlock,
+            additional_files,
+            songlist_hidden: settings.songlist_hidden,
+            limited_sale_end_time: settings.limited_sale_end_time,
             difficulties,
             extra_fields: &settings.extra_fields,
         }],
@@ -273,46 +473,193 @@ fn chart_entry<'a>(
         let (number, plus) = rating
             .strip_suffix('+')
             .map_or((rating, false), |base| (base, true));
-        let number = number.parse::<i32>().map_err(|_| {
-            invalid(format!(
-                "{}: {}",
-                difficulty.label(),
-                Text::RatingFormat.get(locale)
-            ))
-        })?;
+        let number = number
+            .parse::<i32>()
+            .ok()
+            .filter(|&value| value >= 0)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "{}: {}",
+                    difficulty.label(),
+                    Text::RatingFormat.get(locale)
+                ))
+            })?;
         (number, plus)
     };
     if settings.inscribed && index != 3 {
         return Err(invalid(Text::InvalidAlias.get(locale)).into());
     }
-    validate_extra(
-        locale,
-        &settings.extra_fields,
-        &[
-            "ratingClass",
-            "ratingClassAlias",
-            "rating",
-            "ratingPlus",
-            "chartDesigner",
-            "jacketDesigner",
-            "bpm_base",
-            "audioOverride",
-            "jacketOverride",
-        ],
-    )?;
+    let hidden_until = settings.hidden_until.trim();
+    if !hidden_until.is_empty() && !VALID_HIDDEN_UNTIL.contains(&hidden_until) {
+        return Err(invalid(format!(
+            "{}: {}",
+            difficulty.label(),
+            Text::InvalidHiddenUntil.get(locale)
+        ))
+        .into());
+    }
+    let bpm_base = match settings.bpm_base {
+        Some(value) => Some(positive_bpm(value).ok_or_else(|| {
+            invalid(format!(
+                "{}: {}",
+                difficulty.label(),
+                Text::InvalidDifficultyBpmBase.get(locale)
+            ))
+        })?),
+        None => data.and_then(|entry| positive_bpm(entry.base_bpm)),
+    };
+    let title_localized = clean_string_map(&settings.title_localized);
+    let artist = settings.artist.trim();
+    let bpm = settings.bpm.trim();
+    let bg = settings.bg.trim();
+    let bg_inverse = settings.bg_inverse.trim();
+    let jacket_night = settings.jacket_night.trim();
     let (audio_override, jacket_override) = media::difficulty_overrides(root, difficulty);
+
+    let mut owned = vec!["ratingClass", "rating", "chartDesigner", "jacketDesigner"];
+    if settings.inscribed {
+        owned.push("ratingClassAlias");
+    }
+    if rating_plus {
+        owned.push("ratingPlus");
+    }
+    if settings.legacy11 {
+        owned.push("legacy11");
+    }
+    if settings.plus_fingers {
+        owned.push("plusFingers");
+    }
+    if jacket_override {
+        owned.push("jacketOverride");
+    }
+    if audio_override {
+        owned.push("audioOverride");
+    }
+    if !title_localized.is_empty() {
+        owned.push("title_localized");
+    }
+    if !artist.is_empty() {
+        owned.push("artist");
+    }
+    if !bpm.is_empty() {
+        owned.push("bpm");
+    }
+    if bpm_base.is_some() {
+        owned.push("bpm_base");
+    }
+    if !bg.is_empty() {
+        owned.push("bg");
+    }
+    if !bg_inverse.is_empty() {
+        owned.push("bg_inverse");
+    }
+    if !jacket_night.is_empty() {
+        owned.push("jacket_night");
+    }
+    if !hidden_until.is_empty() {
+        owned.push("hidden_until");
+    }
+    if settings.hidden_until_unlocked {
+        owned.push("hidden_until_unlocked");
+    }
+    if settings.world_unlock.is_some() {
+        owned.push("world_unlock");
+    }
+    if settings.date.is_some() {
+        owned.push("date");
+    }
+    if settings.version.is_some() {
+        owned.push("version");
+    }
+    validate_extra(locale, &settings.extra_fields, &owned)?;
+
     Ok(ChartEntry {
         rating_class: index,
         rating_class_alias: settings.inscribed.then_some(1),
-        rating,
-        rating_plus,
         chart_designer: settings.chart_designer.trim(),
         jacket_designer: settings.jacket_designer.trim(),
-        bpm_base: data.and_then(|entry| positive_bpm(entry.base_bpm)),
-        audio_override,
+        rating,
+        rating_plus,
+        legacy11: settings.legacy11,
+        plus_fingers: settings.plus_fingers,
         jacket_override,
+        audio_override,
+        title_localized,
+        artist,
+        bpm,
+        bpm_base,
+        bg,
+        bg_inverse,
+        jacket_night,
+        hidden_until,
+        hidden_until_unlocked: settings.hidden_until_unlocked,
+        world_unlock: settings.world_unlock,
+        date: settings.date,
+        version: settings.version.as_deref(),
         extra_fields: &settings.extra_fields,
     })
+}
+
+fn default_bg_for_side(side: u8) -> &'static str {
+    match side {
+        1 => "base_conflict",
+        2 => "epilogue",
+        3 => "lephon",
+        4 => "konzetsu-a",
+        _ => "base_light",
+    }
+}
+
+fn clean_string_map(source: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    source
+        .iter()
+        .filter_map(|(k, v)| {
+            let trimmed = v.trim();
+            (!trimmed.is_empty()).then(|| (k.clone(), trimmed.to_owned()))
+        })
+        .collect()
+}
+
+fn clean_search_map(source: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
+    source
+        .iter()
+        .filter_map(|(k, values)| {
+            let cleaned: Vec<String> = values
+                .iter()
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            (!cleaned.is_empty()).then(|| (k.clone(), cleaned))
+        })
+        .collect()
+}
+
+fn clean_bool_map(source: &BTreeMap<String, bool>) -> BTreeMap<String, bool> {
+    source
+        .iter()
+        .filter(|&(_, &v)| v)
+        .map(|(k, _)| (k.clone(), true))
+        .collect()
+}
+
+fn sanitize_additional_files(
+    entries: &[AdditionalFileEntry],
+    locale: FontLocale,
+) -> io::Result<Vec<AdditionalFileEntry>> {
+    let mut cleaned = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let file_name = entry.file_name.trim();
+        let requirement = entry.requirement.trim();
+        if file_name.is_empty() || requirement.is_empty() {
+            return Err(invalid(Text::InvalidAdditionalFiles.get(locale)));
+        }
+        cleaned.push(AdditionalFileEntry {
+            file_name: file_name.to_owned(),
+            requirement: requirement.to_owned(),
+        });
+    }
+    Ok(cleaned)
 }
 
 fn validate_extra(locale: FontLocale, extra: &ExtraFields, owned: &[&str]) -> io::Result<()> {

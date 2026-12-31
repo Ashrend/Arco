@@ -10,7 +10,7 @@ use super::{
     ViewportWindow,
     motion::SmoothScroll,
     panels::{labeled_rect, project_settings_drawer},
-    songlist::{SonglistDraft, draw_songlist_fields_with_focus},
+    songlist::{SonglistDraft, draw_songlist_fields_with_focus, songlist_content_height},
 };
 use crate::{
     platform::project_commands::invalid,
@@ -936,20 +936,21 @@ fn draw_songlist_subtab(
         width - 20.,
         (footer_y - list_top - 16.).max(0.),
     );
-    let max = (360. - list.height).max(0.);
+    let content_h = songlist_content_height(&draft.songlist);
+    let max = (content_h - list.height).max(0.);
     let offset = scroll.paint_offset(max, frame.desktop_scale);
     frame.scroll_region(
         list,
         ScrollRegion {
             kind: ScrollKind::Panel,
             max,
-            step: 60.,
+            step: 78.,
         },
     );
     super::motion::scroll_content(frame, list, offset, |frame| {
         draw_songlist_fields_with_focus(frame, &draft.songlist, left, list, focus);
     });
-    super::motion::scroll_bar(frame, list, Action::PanelScroll, scroll, 360.);
+    super::motion::scroll_bar(frame, list, Action::PanelScroll, scroll, content_h);
     frame.divider(Rect::new(left, footer_y - 8., width, 1.5));
     let status = Rect::new(left, footer_y, (width - 300.).max(0.), 46.);
     frame.text(

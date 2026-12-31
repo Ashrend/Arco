@@ -16,6 +16,6 @@ pub use widgets::{
     Action, Align, Color, Corners, EditMark, Elevation, Font, Frame, Hit, HudLabelPlacement,
     LayerTransform, OverlaySprite, Paint, Panel, ProjectField, ProjectSettingsTab, RADIUS_CARD,
     RADIUS_CONTROL, RadialAction, RadialField, ScrollKind, ScrollRegion, SettingsPage,
-    SonglistField, SonglistPage, Sprite, SurfaceKind, TextEffect, TextField, Thumbnail,
-    TimingPanelTab, ToastKind, ToastView,
+    SonglistField, SonglistFlag, SonglistPage, Sprite, SurfaceKind, TextEffect, TextField,
+    Thumbnail, TimingPanelTab, ToastKind, ToastView,
 };

@@ -329,6 +329,16 @@ impl ViewportWindow {
                     draft.songlist.toggle_inscribed();
                 }
             }
+            Action::SonglistFlag(flag) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.songlist.toggle_flag(flag);
+                }
+            }
+            Action::SonglistDifficultyWorldUnlock(index, value) => {
+                if let Some(draft) = &mut self.ui.project_settings {
+                    draft.songlist.set_difficulty_world_unlock(index, value);
+                }
+            }
             Action::SaveSonglistSettings => self.save_songlist_settings()?,
             Action::ExportSonglist => self.export_songlist()?,
             Action::Show(panel) => {

@@ -43,7 +43,7 @@ pub(crate) use skin::join_rel;
 pub use skin::{
     BackgroundChoice, ShutterStyle, SkinAssets, SkinSounds, background_folder, resolve_background,
 };
-pub use songlist::SonglistSettings;
+pub use songlist::{AdditionalFileEntry, SonglistSettings};
 
 pub type ProjectResult<T> = Result<T, Box<dyn Error>>;
 
