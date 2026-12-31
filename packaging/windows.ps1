@@ -24,6 +24,9 @@ try {
             throw "Expected a regular directory at $directory."
         }
     }
+    python packaging/build_rust.py $target (Join-Path $app 'Arco.exe')
+    if ($LASTEXITCODE) { throw 'Cargo release build failed.' }
+
     if (Test-Path -LiteralPath $data) {
         $resolved = (Resolve-Path -LiteralPath $data).ProviderPath
         if ($resolved -ne [IO.Path]::GetFullPath($data) -or !$resolved.StartsWith(
@@ -33,13 +36,6 @@ try {
         Remove-Item -LiteralPath $data -Recurse -Force
     }
 
-    # An explicit target keeps the static CRT flags off build scripts and procedural macros.
-    cargo build --locked --release --package arco --target $target --config "target.$target.rustflags=['-C','target-feature=+crt-static']"
-    if ($LASTEXITCODE) { throw 'Cargo release build failed.' }
-
-    $metadataJson = cargo metadata --locked --format-version 1 --filter-platform $target
-    if ($LASTEXITCODE) { throw 'Could not read Cargo metadata.' }
-    $metadata = $metadataJson | ConvertFrom-Json
     [IO.Directory]::CreateDirectory($data) | Out-Null
     foreach ($folder in $defaultFolders) {
         [IO.Directory]::CreateDirectory((Join-Path $app $folder)) | Out-Null
@@ -70,7 +66,6 @@ try {
             Copy-Item -LiteralPath $source -Destination $destination -Force
         }
     }
-    Copy-Item -LiteralPath (Join-Path $metadata.target_directory "$target/release/arco.exe") -Destination (Join-Path $app 'Arco.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $data 'LICENSE.txt') -Force
     python packaging/runtime.py $data $target
     if ($LASTEXITCODE) { throw 'Asset or license verification failed.' }

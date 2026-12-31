@@ -94,7 +94,7 @@ impl Document {
                         &arco_aff::encode(&decoded.chart, SortMode::Timing)?,
                     )?;
                 }
-            } else {
+            } else if !self.layer.missing_base {
                 project.write_snapshot(SnapshotKind::Backup, &self.original)?;
             }
         } else if self.layer.legacy {
@@ -180,8 +180,11 @@ impl Project {
     ) -> ProjectResult<()> {
         let mut data = super::ProjectMetadata::load(&self.root)?;
         edit(&mut data);
-        let path = self.data_dir().join("Project.arcade");
-        write_atomic(&path, &serde_json::to_vec(&data)?)?;
+        let dir = self.data_dir();
+        fs::create_dir_all(&dir).map_err(|error| super::path_error(&dir, error))?;
+        let path = dir.join("Project.arcade");
+        write_atomic(&path, &serde_json::to_vec(&data)?)
+            .map_err(|error| super::path_error(&path, error))?;
         self.metadata = data;
         Ok(())
     }
@@ -386,10 +389,13 @@ impl ExternalWatch {
         if self.sampled_stamp != Some(stamp) {
             self.sampled_stamp = Some(stamp);
             let read = || -> io::Result<Option<Observation>> {
-                let layer = match fs::read(&side) {
-                    Ok(bytes) => Some(bytes),
+                let layer = match fs::metadata(&side) {
+                    Ok(meta) if meta.is_file() => {
+                        Some(fs::read(&side).map_err(|e| super::path_error(&side, e))?)
+                    }
+                    Ok(_) => None,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(super::path_error(&side, e)),
                 };
                 if layer != document.layer.original {
                     return Ok(Some(Observation::Override(layer)));

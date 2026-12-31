@@ -91,10 +91,48 @@ struct PreparedThumbnail {
     image: Option<RgbaImage>,
 }
 
+struct SkinFont {
+    fontdue: fontdue::Font,
+    outline: Option<ab_glyph::FontVec>,
+}
+
+impl std::ops::Deref for SkinFont {
+    type Target = fontdue::Font;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fontdue
+    }
+}
+
+impl SkinFont {
+    fn rasterize_scaled(
+        &self,
+        character: char,
+        index: u16,
+        size_x: u16,
+        size_y: u16,
+        subpixel: u8,
+    ) -> (Metrics, Vec<u8>) {
+        use ab_glyph::Font as _;
+        if let Some(outline) = &self.outline
+            && outline.units_per_em().is_some()
+        {
+            let id = outline.glyph_id(character);
+            if id.0 != 0 {
+                return super::text::rasterize_outline(
+                    outline, id, size_x, size_y, subpixel, false, false,
+                );
+            }
+        }
+        let (metrics, coverage) = self.fontdue.rasterize_indexed(index, f32::from(size_y));
+        super::text::trim_ink(metrics, coverage)
+    }
+}
+
 struct GlyphCache {
-    skin: HashMap<(usize, u16, u16), Glyph>,
-    fallback: HashMap<(char, u16, u8, u8), Glyph>,
-    outline: HashMap<(u8, char, u16, u16), Glyph>,
+    skin: HashMap<(usize, u16, u16, u16, u8), Glyph>,
+    fallback: HashMap<(char, u16, u16, u8, u8), Glyph>,
+    outline: HashMap<(u8, char, u16, u16, u16, u8), Glyph>,
     shelf: Shelf,
     full: bool,
 }
@@ -133,8 +171,8 @@ pub struct Atlas {
     images: Vec<Tile>,
     default_cover: RgbaImage,
     glyphs: GlyphCache,
-    default_fonts: Vec<Option<Arc<fontdue::Font>>>,
-    fonts: Vec<Option<Arc<fontdue::Font>>>,
+    default_fonts: Vec<Option<Arc<SkinFont>>>,
+    fonts: Vec<Option<Arc<SkinFont>>>,
     combo_embolden: bool,
     desktop_fonts: super::text::DesktopFonts,
     hud_fallback: HudFallback,
@@ -422,7 +460,7 @@ impl Atlas {
     }
 
     pub fn glyph(&mut self, queue: &gpu::Queue, character: char, size: u16, face: Font) -> Glyph {
-        self.glyph_at(queue, character, size, face, 0)
+        self.glyph_scaled_at(queue, character, [size, size], face, 0)
     }
 
     pub fn glyph_at(
@@ -433,28 +471,37 @@ impl Atlas {
         face: Font,
         subpixel: u8,
     ) -> Glyph {
+        self.glyph_scaled_at(queue, character, [size, size], face, subpixel)
+    }
+
+    pub fn glyph_scaled_at(
+        &mut self,
+        queue: &gpu::Queue,
+        character: char,
+        [size_x, size_y]: [u16; 2],
+        face: Font,
+        subpixel: u8,
+    ) -> Glyph {
         let Some((preferred, index)) = self.skin_glyph(face, character) else {
-            let subpixel = if face.is_desktop() { subpixel } else { 0 };
-            let key = (character, size, face as u8, subpixel);
+            let key = (character, size_x, size_y, face as u8, subpixel);
             if let Some(glyph) = self.glyphs.fallback.get(&key) {
                 return *glyph;
             }
-            let (metrics, coverage) = self.fallback_mask(face, character, size, subpixel);
+            let (metrics, coverage) = self.fallback_mask(face, character, size_x, size_y, subpixel);
             let glyph = self.upload_glyph(queue, metrics, coverage);
             if glyph.can_cache() {
                 self.glyphs.fallback.insert(key, glyph);
             }
             return glyph;
         };
-        let key = (preferred, index, size);
+        let key = (preferred, index, size_x, size_y, subpixel);
         if let Some(glyph) = self.glyphs.skin.get(&key) {
             return *glyph;
         }
         let (metrics, coverage) = self.fonts[preferred]
             .as_ref()
             .expect("indexed skin font")
-            .rasterize_indexed(index, f32::from(size));
-        let (metrics, coverage) = super::text::trim_ink(metrics, coverage);
+            .rasterize_scaled(character, index, size_x, size_y, subpixel);
         let glyph = self.upload_glyph(queue, metrics, coverage);
         if glyph.can_cache() {
             self.glyphs.skin.insert(key, glyph);
@@ -506,7 +553,7 @@ impl Atlas {
     }
 
     fn skin_kern(
-        fonts: &[Option<Arc<fontdue::Font>>],
+        fonts: &[Option<Arc<SkinFont>>],
         left: char,
         right: char,
         size: u16,
@@ -528,28 +575,35 @@ impl Atlas {
     }
 
     /// Rasterizes a solid glyph silhouette expanded by `radius_tenths / 10.0` device pixels.
-    pub fn dilated_glyph(
+    pub fn dilated_glyph_scaled_at(
         &mut self,
         queue: &gpu::Queue,
         character: char,
-        size: u16,
+        [size_x, size_y]: [u16; 2],
         face: Font,
         radius_tenths: u16,
+        subpixel: u8,
     ) -> Glyph {
         let radius_tenths = radius_tenths.max(5);
-        let key = (face as u8, character, size, radius_tenths);
+        let key = (
+            face as u8,
+            character,
+            size_x,
+            size_y,
+            radius_tenths,
+            subpixel,
+        );
         if let Some(glyph) = self.glyphs.outline.get(&key) {
             return *glyph;
         }
         let (metrics, coverage) = if let Some((preferred, index)) = self.skin_glyph(face, character)
         {
-            let (metrics, coverage) = self.fonts[preferred]
+            self.fonts[preferred]
                 .as_ref()
                 .expect("indexed skin font")
-                .rasterize_indexed(index, f32::from(size));
-            super::text::trim_ink(metrics, coverage)
+                .rasterize_scaled(character, index, size_x, size_y, subpixel)
         } else {
-            self.fallback_mask(face, character, size, 0)
+            self.fallback_mask(face, character, size_x, size_y, subpixel)
         };
         let glyph = if coverage.is_empty() || metrics.width == 0 || metrics.height == 0 {
             Glyph {
@@ -571,32 +625,45 @@ impl Atlas {
         &self,
         face: Font,
         character: char,
-        size: u16,
+        size_x: u16,
+        size_y: u16,
         subpixel: u8,
     ) -> (Metrics, Vec<u8>) {
         if face.is_desktop() || face == Font::SkinLight {
-            self.desktop_fonts.rasterize(
+            self.desktop_fonts.rasterize_scaled(
                 self.locale,
                 character,
-                size,
+                size_x,
+                size_y,
                 face == Font::Semibold,
                 subpixel,
             )
         } else {
-            Self::skin_fallback_mask(&self.hud_fallback, face, character, size)
+            Self::skin_fallback_mask_scaled(
+                &self.hud_fallback,
+                face,
+                character,
+                size_x,
+                size_y,
+                subpixel,
+            )
         }
     }
 
-    fn skin_fallback_mask(
+    fn skin_fallback_mask_scaled(
         fallback: &HudFallback,
         face: Font,
         character: char,
-        size: u16,
+        size_x: u16,
+        size_y: u16,
+        subpixel: u8,
     ) -> (Metrics, Vec<u8>) {
-        fallback.rasterize(
+        fallback.rasterize_scaled(
             character,
-            size,
+            size_x,
+            size_y,
             matches!(face, Font::SkinSemibold | Font::Difficulty),
+            subpixel,
         )
     }
 
@@ -865,13 +932,15 @@ fn default_thumbnail(relative: &str) -> Option<RgbaImage> {
         .ok()
 }
 
-fn font(bytes: impl AsRef<[u8]>) -> io::Result<Arc<fontdue::Font>> {
-    fontdue::Font::from_bytes(bytes.as_ref(), FontSettings::default())
-        .map(Arc::new)
-        .map_err(io::Error::other)
+fn font(bytes: impl AsRef<[u8]>) -> io::Result<Arc<SkinFont>> {
+    let bytes = bytes.as_ref();
+    let fontdue =
+        fontdue::Font::from_bytes(bytes, FontSettings::default()).map_err(io::Error::other)?;
+    let outline = ab_glyph::FontVec::try_from_vec(bytes.to_vec()).ok();
+    Ok(Arc::new(SkinFont { fontdue, outline }))
 }
 
-fn default_skin_fonts() -> io::Result<Vec<Option<Arc<fontdue::Font>>>> {
+fn default_skin_fonts() -> io::Result<Vec<Option<Arc<SkinFont>>>> {
     let load = |relative| {
         font(assets::read_bytes(relative)?)
             .map_err(|error| io::Error::new(error.kind(), format!("{relative}: {error}")))
@@ -930,8 +999,8 @@ fn safe_skin_path(root: &Path, relative: &str) -> Option<std::path::PathBuf> {
 
 fn resolve_skin_fonts(
     root: &Path,
-    default_fonts: &[Option<Arc<fontdue::Font>>],
-) -> (Vec<Option<Arc<fontdue::Font>>>, bool) {
+    default_fonts: &[Option<Arc<SkinFont>>],
+) -> (Vec<Option<Arc<SkinFont>>>, bool) {
     let manifest = skin_manifest_fonts(root)
         .into_iter()
         .chain([None, None, None]);

@@ -20,17 +20,9 @@ dist="dist"
 app="$dist/Arco"
 data="$app/Arco_Data"
 
+python3 packaging/build_rust.py "$target" "$app/Arco"
 rm -rf -- "$data"
-cargo build --locked --release --package arco
 mkdir -p "$data" "$app/Background" "$app/Skin" "$app/Tool" "$app/Plugins"
-
-# Without an explicit --target the host build lands in target/release, so check both.
-binary=""
-for candidate in "target/$target/release/arco" "target/release/arco"; do
-  if [ -f "$candidate" ]; then binary="$candidate"; break; fi
-done
-[ -n "$binary" ] || { echo "release binary not found under target/" >&2; exit 1; }
-cp "$binary" "$app/Arco"
 cp LICENSE "$data/LICENSE.txt"
 bash packaging/media/notices.sh "$data" "$dist" "$target"
 

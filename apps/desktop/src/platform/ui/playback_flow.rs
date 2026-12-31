@@ -17,6 +17,8 @@ const ENTER_HOLD: Duration = Duration::from_millis(3500);
 const FINALE_HOLD: Duration = Duration::from_millis(4500);
 const EMPTY_HOLD: Duration = Duration::from_millis(400);
 const SETTLE: Duration = Duration::from_millis(333);
+const ENTRY_LEAD: Duration =
+    Duration::from_millis(OPEN.as_millis() as u64 + SETTLE.as_millis() as u64);
 const END_DELAY: Duration = Duration::from_millis(500);
 const PURE_EXIT: Duration = csb_frame(188);
 const PURE_END: Duration = csb_frame(200);
@@ -30,7 +32,6 @@ enum Phase {
     EnterClosing,
     EnterHolding,
     EnterOpening,
-    PostOpenSettle,
     Playing,
     EndDelay,
     PureMemory,
@@ -93,8 +94,7 @@ impl PhaseClock {
                     ENTER_HOLD
                 },
             ),
-            EnterOpening => (PostOpenSettle, OPEN),
-            PostOpenSettle => (Playing, SETTLE),
+            EnterOpening => (Playing, OPEN),
             Playing if ended => (EndDelay, self.elapsed(now)),
             EndDelay => (PureMemory, END_DELAY),
             PureMemory => (ExitClosing, PURE_EXIT),
@@ -209,10 +209,7 @@ impl PlaybackFlow {
     }
 
     pub(super) fn preparing_preview(&self) -> bool {
-        matches!(
-            self.clock.phase,
-            Phase::EnterHolding | Phase::EnterOpening | Phase::PostOpenSettle
-        )
+        matches!(self.clock.phase, Phase::EnterHolding)
     }
 
     fn recording(&self) -> bool {
@@ -238,12 +235,7 @@ impl PlaybackFlow {
         if phase != Phase::Playing {
             frame.block(bounds);
         }
-        if !frame.paints()
-            || matches!(
-                phase,
-                Phase::Playing | Phase::EndDelay | Phase::PostOpenSettle
-            )
-        {
+        if !frame.paints() || matches!(phase, Phase::Playing | Phase::EndDelay) {
             return;
         }
         if let Some(time) = self.clock.pure_memory_time(now) {
@@ -309,7 +301,12 @@ impl ViewportWindow {
         self.ui.pressed = None;
         self.ui.slider = None;
         let restore = self.chart.time();
-        let target = self.chart.player_start_time();
+        let target = ChartTimeMs(
+            self.chart
+                .player_start_time()
+                .0
+                .saturating_sub(ENTRY_LEAD.as_millis() as i64),
+        );
         self.chart.pause(now);
         self.chart.editor.cancel();
         self.chart.editor.select_creation_tool(Tool::Select);
@@ -354,6 +351,9 @@ impl ViewportWindow {
             content,
         };
         self.graphics.select_shutter(style, flow.jacket_side());
+        if phase == Phase::EnterClosing {
+            self.chart.song_confirm_sound_for(style);
+        }
         self.chart.shutter_sound_for(style, false);
         flow.clock.started = Instant::now().max(now);
         self.ui.flow = Some(flow);
@@ -405,7 +405,13 @@ impl ViewportWindow {
             self.abort_playback_flow(now);
             return;
         }
-        let ended = flow.clock.phase == Phase::Playing && self.chart.advance_with_wrap(now, false);
+        let ended = if matches!(flow.clock.phase, Phase::EnterOpening | Phase::Playing) {
+            let reached_end = self.chart.advance_with_wrap(now, false);
+            flow.clock.phase == Phase::Playing && reached_end
+        } else {
+            false
+        };
+        let mut started_in_tick = false;
         while let Some(phase) =
             flow.clock
                 .advance(now, ended, flow.recording() && self.obs.is_recording())
@@ -423,10 +429,14 @@ impl ViewportWindow {
                     self.playfield.reset_judgment_animation();
                     self.chart.prepare_player_preview(target, now);
                 }
-                Phase::EnterOpening | Phase::ExitOpening | Phase::SwitchOpening => {
+                Phase::EnterOpening => {
+                    self.chart.shutter_sound_for(flow.clock.style, true);
+                    self.chart.begin_player_preview(flow.clock.started);
+                    started_in_tick = true;
+                }
+                Phase::ExitOpening | Phase::SwitchOpening => {
                     self.chart.shutter_sound_for(flow.clock.style, true);
                 }
-                Phase::Playing => self.chart.begin_player_preview(now),
                 Phase::PureMemory => self.chart.track_pure_sound(),
                 Phase::ExitClosing => self.chart.shutter_sound_for(flow.clock.style, false),
                 Phase::ExitHolding => {
@@ -447,6 +457,9 @@ impl ViewportWindow {
                 Phase::Finished => return,
                 _ => {}
             }
+        }
+        if started_in_tick && matches!(flow.clock.phase, Phase::EnterOpening | Phase::Playing) {
+            self.chart.advance_with_wrap(now, false);
         }
         self.ui.flow = Some(flow);
     }
@@ -625,9 +638,29 @@ fn draw_song_info(
         if name.is_empty() {
             continue;
         }
-        for (value, y, size, font, alpha) in [
-            (label, top[0], sizes[0], Font::SkinLight, 80.),
-            (name, top[1], sizes[1], Font::Skin, value_shadow),
+        for (value, y, size, font, effect) in [
+            (
+                label,
+                top[0],
+                sizes[0],
+                Font::SkinLight,
+                TextEffect::Shadow {
+                    color: shadow(80.),
+                    offset,
+                },
+            ),
+            (
+                name,
+                top[1],
+                sizes[1],
+                Font::Skin,
+                TextEffect::OutlineShadow {
+                    outline: [130, 130, 130, color[3]],
+                    outline_radius: u,
+                    shadow: shadow(value_shadow),
+                    shadow_offset: offset,
+                },
+            ),
         ] {
             let size = size * u;
             frame.hud_label_placed(
@@ -635,10 +668,7 @@ fn draw_song_info(
                 value,
                 size,
                 color,
-                TextEffect::Shadow {
-                    color: shadow(alpha),
-                    offset,
-                },
+                effect,
                 Align::Right,
                 font,
                 HudLabelPlacement::Top,

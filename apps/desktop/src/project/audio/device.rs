@@ -154,12 +154,14 @@ pub struct AudioStatus {
 pub(super) struct Volume {
     pub music: AtomicU8,
     pub effects: AtomicU8,
+    pub interface: AtomicU8,
 }
 impl Default for Volume {
     fn default() -> Self {
         Self {
             music: AtomicU8::new(100),
             effects: AtomicU8::new(100),
+            interface: AtomicU8::new(100),
         }
     }
 }

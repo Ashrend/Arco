@@ -221,16 +221,27 @@ impl ViewportWindow {
             .and_then(|doc| doc.project.as_ref())
             .ok_or_else(|| invalid(Text::OpenAProjectFolderFirst.get(locale)))?;
         let data = project.generate_songlist(&settings, locale)?;
-        if let Some(path) = self
-            .file_dialog(Text::SaveSonglist.get(locale))
-            .set_directory(project.root())
-            .set_file_name("songlist")
-            .save_file()
-        {
-            write_atomic(&path, &data)?;
-            if let Some(project_draft) = &mut self.ui.project_settings {
-                project_draft.songlist.status = Some(Text::SonglistExported);
-            }
+        let root = project.root().to_path_buf();
+        self.start_file_dialog(
+            crate::platform::file_dialog::DialogRequest::SaveFile {
+                title: Text::SaveSonglist.get(locale).into(),
+                directory: Some(root),
+                file_name: Some("songlist".into()),
+                filters: Vec::new(),
+            },
+            crate::platform::file_dialog::DialogPurpose::ExportSonglist { data },
+        );
+        Ok(())
+    }
+
+    pub(super) fn finish_export_songlist(
+        &mut self,
+        path: &std::path::Path,
+        data: &[u8],
+    ) -> ProjectResult<()> {
+        write_atomic(path, data)?;
+        if let Some(project_draft) = &mut self.ui.project_settings {
+            project_draft.songlist.status = Some(Text::SonglistExported);
         }
         Ok(())
     }

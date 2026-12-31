@@ -301,6 +301,7 @@ impl ChartView {
             } else {
                 0
             },
+            preferences.effect_volume,
         );
         self.sort_mode = preferences.sort();
         self.editor
@@ -343,6 +344,15 @@ impl ChartView {
 
     pub fn audio_output_error(&self) -> Option<String> {
         self.audio.output_error(self.locale())
+    }
+
+    pub fn song_confirm_sound_for(&mut self, style: ShutterStyle) {
+        if let Err(error) = self
+            .audio
+            .interface_sound(self.sounds.song_confirm(style), None)
+        {
+            eprintln!("无法播放选曲确认音效。{error}");
+        }
     }
 
     pub fn shutter_sound_for(&mut self, style: ShutterStyle, opens: bool) {
@@ -593,7 +603,7 @@ impl ChartView {
         let before = self.time();
         self.transport.advance(now, device, self.timeline.end());
         if let Some(previous) = self.track_phase_sample.replace(now)
-            && (!strict || !has_audio || self.time() > before)
+            && (!strict || !has_audio || self.time() > before || self.source_time().0 < 0)
         {
             let elapsed = now
                 .saturating_duration_since(previous)

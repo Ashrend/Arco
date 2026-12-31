@@ -8,15 +8,18 @@ case "$target" in
   x86_64-apple-darwin) arch=x64 ;;
   *) echo "Run with a native macOS Rust toolchain." >&2; exit 1 ;;
 esac
-cargo build --locked --release --package arco
 dist="$PWD/dist"
 mkdir -p "$dist"
 stage="$(mktemp -d "$dist/mac-build.XXXXXX")"
 app="$stage/Arco.app"
 contents="$app/Contents"
 data="$contents/Resources/Arco_Data"
+python3 packaging/build_rust.py "$target" "$contents/MacOS/Arco" || {
+  status=$?
+  rmdir -- "$stage"
+  exit "$status"
+}
 mkdir -p "$contents/MacOS/Plugins" "$data"
-cp target/release/arco "$contents/MacOS/Arco"
 cp apps/desktop/icons/arco.icns "$contents/Resources/"
 cp LICENSE "$data/LICENSE.txt"
 bash packaging/media/notices.sh "$data" "$dist" "$target"

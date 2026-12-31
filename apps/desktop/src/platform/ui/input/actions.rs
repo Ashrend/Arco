@@ -650,23 +650,13 @@ impl ViewportWindow {
                 self.reload_background_catalog();
             }
             Action::SkinFolderPick => {
-                if let Some(path) = self
-                    .file_dialog(Text::ChooseASkinPackFolder.get(locale))
-                    .pick_folder()
-                {
-                    let mut prefs = self.preferences.clone();
-                    let normalized = dunce::canonicalize(&path)
-                        .unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
-                    prefs.set_skin_folder(Some(normalized));
-                    prefs.save(&self.preferences_path)?;
-                    self.preferences = prefs;
-                    self.reload_skin()?;
-                    self.reload_background_catalog();
-                    self.announce_success(i18n::skin_loaded(
-                        locale,
-                        SkinAssets::pack_label(&self.preferences),
-                    ));
-                }
+                self.start_file_dialog(
+                    crate::platform::file_dialog::DialogRequest::PickFolder {
+                        title: Text::ChooseASkinPackFolder.get(locale).into(),
+                        directory: None,
+                    },
+                    crate::platform::file_dialog::DialogPurpose::PickSkinFolder,
+                );
             }
             Action::SkinFolderReset => {
                 let mut prefs = self.preferences.clone();
@@ -906,14 +896,44 @@ impl ViewportWindow {
 
     fn perform_pick_project(&mut self) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
-        if let Some(path) = self
-            .file_dialog(Text::ChooseProjectFolder.get(locale))
-            .pick_folder()
-        {
-            let chart = ChartView::open(Some(path))?;
-            self.queue_ui_chart(chart);
-            self.announce_success(Text::ProjectFolderOpened.get(locale).into());
-        }
+        self.start_file_dialog(
+            crate::platform::file_dialog::DialogRequest::PickFolder {
+                title: Text::ChooseProjectFolder.get(locale).into(),
+                directory: None,
+            },
+            crate::platform::file_dialog::DialogPurpose::OpenProject,
+        );
+        Ok(())
+    }
+
+    pub(in crate::platform::ui) fn finish_pick_project(
+        &mut self,
+        path: PathBuf,
+    ) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
+        let chart = ChartView::open(Some(path))?;
+        self.queue_ui_chart(chart);
+        self.announce_success(Text::ProjectFolderOpened.get(locale).into());
+        Ok(())
+    }
+
+    pub(in crate::platform::ui) fn finish_pick_skin_folder(
+        &mut self,
+        path: PathBuf,
+    ) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
+        let mut prefs = self.preferences.clone();
+        let normalized =
+            dunce::canonicalize(&path).unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
+        prefs.set_skin_folder(Some(normalized));
+        prefs.save(&self.preferences_path)?;
+        self.preferences = prefs;
+        self.reload_skin()?;
+        self.reload_background_catalog();
+        self.announce_success(i18n::skin_loaded(
+            locale,
+            SkinAssets::pack_label(&self.preferences),
+        ));
         Ok(())
     }
 

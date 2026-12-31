@@ -183,16 +183,17 @@ impl PreviewAudio {
             .as_ref()
             .map(|error| error.localized(locale))
     }
-    pub fn set_volumes(&self, music: u8, effects: u8) {
+    pub fn set_volumes(&self, music: u8, effects: u8, interface: u8) {
         self.volume.music.store(music, Ordering::Relaxed);
         self.volume.effects.store(effects, Ordering::Relaxed);
+        self.volume.interface.store(interface, Ordering::Relaxed);
     }
     pub fn interface_sound(
         &mut self,
         sound: Option<&AudioFile>,
         fallback_asset: Option<&str>,
     ) -> ProjectResult<()> {
-        let volume = f32::from(self.volume.effects.load(Ordering::Relaxed)) / 100.;
+        let volume = f32::from(self.volume.interface.load(Ordering::Relaxed)) / 100.;
         if volume == 0. {
             return Ok(());
         }

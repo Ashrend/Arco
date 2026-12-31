@@ -1,4 +1,4 @@
-pub const DISPLAY_VERSION: &str = "1.0.0 Prerelease 5";
+pub const DISPLAY_VERSION: &str = "1.0.0-Pre-06";
 pub const BUILD_DATE: &str = env!("ARCO_BUILD_DATE");
 
 pub fn badge_line() -> &'static str {

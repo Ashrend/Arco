@@ -1195,10 +1195,72 @@ impl ViewportWindow {
         }
     }
 
-    fn file_dialog(&self, title: &str) -> rfd::FileDialog {
-        rfd::FileDialog::new()
-            .set_parent(self.window.as_ref())
-            .set_title(title)
+    pub(super) fn start_file_dialog(
+        &mut self,
+        request: super::file_dialog::DialogRequest,
+        purpose: super::file_dialog::DialogPurpose,
+    ) {
+        if self.file_dialog.is_some() {
+            return;
+        }
+        self.file_dialog = Some(super::file_dialog::ActiveFileDialog::start(
+            &self.window,
+            request,
+            purpose,
+        ));
+    }
+
+    pub(super) fn poll_file_dialog(&mut self) {
+        let Some((purpose, chosen)) = self
+            .file_dialog
+            .as_mut()
+            .and_then(|dialog| dialog.poll(self.window.as_ref()))
+        else {
+            return;
+        };
+        self.file_dialog = None;
+        let Some(path) = chosen else {
+            return;
+        };
+        let locale = self.preferences.ui_locale;
+        let is_project_settings = matches!(
+            purpose,
+            super::file_dialog::DialogPurpose::ExportSonglist { .. }
+        );
+        let result = match purpose {
+            super::file_dialog::DialogPurpose::OpenProject => self.finish_pick_project(path),
+            super::file_dialog::DialogPurpose::PickSkinFolder => self.finish_pick_skin_folder(path),
+            super::file_dialog::DialogPurpose::PickVideoBackground { root } => {
+                self.finish_pick_video_background(&root, &path);
+                Ok(())
+            }
+            super::file_dialog::DialogPurpose::ImportRadialMenu => {
+                self.finish_import_radial_menu(&path)
+            }
+            super::file_dialog::DialogPurpose::ExportRadialMenu => {
+                self.finish_export_radial_menu(&path)
+            }
+            super::file_dialog::DialogPurpose::ExportSonglist { data } => {
+                self.finish_export_songlist(&path, &data)
+            }
+        };
+        match result {
+            Ok(()) => self.chart.refresh_timeline(),
+            Err(error) if error.is::<arco_aff::DecodeError>() => {
+                self.show_load_error(error.as_ref())
+            }
+            Err(error) if is_project_settings => {
+                self.messages.push_back(Message::error(
+                    Text::ProjectSettings.get(locale),
+                    &crate::project::Issue::from_error(error.as_ref()).localized(locale),
+                ));
+            }
+            Err(error) => self.announce_error(
+                crate::project::Issue::from_error(error.as_ref()).localized(locale),
+            ),
+        }
+        self.update_pointer_draft();
+        self.update_status();
     }
 
     pub(super) fn take_ui_exit(&mut self) -> bool {

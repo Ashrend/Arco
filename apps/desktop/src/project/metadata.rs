@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ProjectResult, join_rel, write_if_missing};
+use super::{ProjectResult, is_write_denied, join_rel, path_error, write_if_missing};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Difficulty(usize);
@@ -160,10 +160,19 @@ impl Default for ProjectMetadata {
 impl ProjectMetadata {
     pub fn load(root: &Path) -> ProjectResult<Self> {
         let path = root.join("Arcade/Project.arcade");
-        let data = match fs::read(&path) {
-            Ok(data) => data,
+        let data = match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                fs::read(&path).map_err(|error| path_error(&path, error))?
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} · 不是普通文件", path.display()),
+                )
+                .into());
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(path_error(&path, error).into()),
         };
         let mut value: Self = serde_json::from_slice(
             data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data),
@@ -183,9 +192,19 @@ impl ProjectMetadata {
     pub(super) fn initialize_if_missing(&self, root: &Path) -> ProjectResult<()> {
         let dir = root.join("Arcade");
         let path = dir.join("Project.arcade");
-        if !path.try_exists()? {
-            fs::create_dir_all(dir)?;
-            write_if_missing(&path, &serde_json::to_vec(self)?)?;
+        let exists = match path.try_exists() {
+            Ok(exists) => exists,
+            Err(error) if is_write_denied(&error) => return Ok(()),
+            Err(error) => return Err(path_error(&path, error).into()),
+        };
+        if !exists {
+            let bytes = serde_json::to_vec(self)?;
+            let result = fs::create_dir_all(&dir).and_then(|()| write_if_missing(&path, &bytes));
+            match result {
+                Ok(()) => {}
+                Err(error) if is_write_denied(&error) => return Ok(()),
+                Err(error) => return Err(path_error(&path, error).into()),
+            }
         }
         Ok(())
     }

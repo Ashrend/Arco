@@ -99,83 +99,110 @@ impl DesktopFonts {
             .kern(face.glyph_id(left), face.glyph_id(right))
     }
 
-    pub fn rasterize(
+    pub fn rasterize_scaled(
         &self,
         locale: FontLocale,
         character: char,
-        size: u16,
+        size_x: u16,
+        size_y: u16,
         semibold: bool,
         subpixel: u8,
     ) -> (Metrics, Vec<u8>) {
         let face = self.face(locale, character, semibold);
         let id = face.glyph_id(character);
-        let scale = em_scale(face, size);
-        let scaled = face.as_scaled(scale);
-        let mut metrics = Metrics {
-            advance_width: scaled.h_advance(id),
-            ..Default::default()
-        };
-        let samples = if size <= 48 { 4 } else { 2 };
-        let factor = samples as f32;
-        let Some(outline) = face.outline_glyph(Glyph {
-            id,
-            scale: (scale * factor).into(),
-            position: point(f32::from(subpixel) * 0.25 * factor, 0.),
-        }) else {
-            return (metrics, Vec::new());
-        };
-        let bounds = outline.px_bounds();
-        let left = (bounds.min.x / factor).floor();
-        let right = (bounds.max.x / factor).ceil();
-        let top = (bounds.min.y / factor).floor();
-        let bottom = (bounds.max.y / factor).ceil();
-        metrics.xmin = left as i32;
-        metrics.ymin = -(bottom as i32);
-        metrics.width = (right - left) as usize;
-        metrics.height = (bottom - top) as usize;
-        if metrics.width == 0 || metrics.height == 0 {
-            return (metrics, Vec::new());
-        }
-        let dx = (bounds.min.x - left * factor) as usize;
-        let dy = (bounds.min.y - top * factor) as usize;
-        let mut sums = vec![0.; metrics.width * metrics.height];
-        // A modest center weight preserves coverage on thin stems crossing a pixel boundary.
-        let weights = [0.90, 1.10, 1.10, 0.90];
-        outline.draw(|x, y, coverage| {
-            let x = dx + x as usize;
-            let y = dy + y as usize;
-            let weight = if samples == 4 {
-                weights[x % 4] * weights[y % 4]
-            } else {
-                1.
-            };
-            sums[(y / samples) * metrics.width + x / samples] += coverage.clamp(0., 1.) * weight;
-        });
         let cff = !std::ptr::eq(face, self.latin.weight(semibold));
-        let norm = 1. / (factor * factor);
-        let coverage = sums
-            .iter()
-            .enumerate()
-            .map(|(index, &sum)| {
-                let x = index % metrics.width;
-                let y = index / metrics.width;
-                let center = sum * norm;
-                let mut adjacent = 0.;
-                for (col, row) in [
-                    (x.saturating_sub(1), y),
-                    ((x + 1).min(metrics.width - 1), y),
-                    (x, y.saturating_sub(1)),
-                    (x, (y + 1).min(metrics.height - 1)),
-                ] {
-                    adjacent += sums[row * metrics.width + col] * norm;
-                }
-                let strength = if samples == 4 { 0.13 } else { 0. };
-                let sharpened = (center + strength * (center - adjacent * 0.25)).clamp(0., 1.);
-                (stem_coverage(sharpened, size, cff) * 255.).round() as u8
-            })
-            .collect();
-        trim_ink(metrics, coverage)
+        rasterize_outline(face, id, size_x, size_y, subpixel, cff, true)
     }
+}
+
+pub(super) fn rasterize_outline(
+    face: &FontVec,
+    id: ab_glyph::GlyphId,
+    size_x: u16,
+    size_y: u16,
+    subpixel: u8,
+    cff: bool,
+    stem_darken: bool,
+) -> (Metrics, Vec<u8>) {
+    let scale_x = em_scale(face, size_x);
+    let scale_y = em_scale(face, size_y);
+    let scale = ab_glyph::PxScale {
+        x: scale_x,
+        y: scale_y,
+    };
+    let scaled = face.as_scaled(scale);
+    let mut metrics = Metrics {
+        advance_width: scaled.h_advance(id),
+        ..Default::default()
+    };
+    let max_size = size_x.max(size_y);
+    let samples = if max_size <= 48 { 4 } else { 2 };
+    let factor = samples as f32;
+    let Some(outline) = face.outline_glyph(Glyph {
+        id,
+        scale: ab_glyph::PxScale {
+            x: scale_x * factor,
+            y: scale_y * factor,
+        },
+        position: point(f32::from(subpixel) * 0.25 * factor, 0.),
+    }) else {
+        return (metrics, Vec::new());
+    };
+    let bounds = outline.px_bounds();
+    let left = (bounds.min.x / factor).floor();
+    let right = (bounds.max.x / factor).ceil();
+    let top = (bounds.min.y / factor).floor();
+    let bottom = (bounds.max.y / factor).ceil();
+    metrics.xmin = left as i32;
+    metrics.ymin = -(bottom as i32);
+    metrics.width = (right - left) as usize;
+    metrics.height = (bottom - top) as usize;
+    if metrics.width == 0 || metrics.height == 0 {
+        return (metrics, Vec::new());
+    }
+    let dx = (bounds.min.x - left * factor) as usize;
+    let dy = (bounds.min.y - top * factor) as usize;
+    let mut sums = vec![0.; metrics.width * metrics.height];
+    // A modest center weight preserves coverage on thin stems crossing a pixel boundary.
+    let weights = [0.90, 1.10, 1.10, 0.90];
+    outline.draw(|x, y, coverage| {
+        let x = dx + x as usize;
+        let y = dy + y as usize;
+        let weight = if samples == 4 {
+            weights[x % 4] * weights[y % 4]
+        } else {
+            1.
+        };
+        sums[(y / samples) * metrics.width + x / samples] += coverage.clamp(0., 1.) * weight;
+    });
+    let norm = 1. / (factor * factor);
+    let coverage = sums
+        .iter()
+        .enumerate()
+        .map(|(index, &sum)| {
+            let x = index % metrics.width;
+            let y = index / metrics.width;
+            let center = sum * norm;
+            let mut adjacent = 0.;
+            for (col, row) in [
+                (x.saturating_sub(1), y),
+                ((x + 1).min(metrics.width - 1), y),
+                (x, y.saturating_sub(1)),
+                (x, (y + 1).min(metrics.height - 1)),
+            ] {
+                adjacent += sums[row * metrics.width + col] * norm;
+            }
+            let strength = if samples == 4 { 0.13 } else { 0. };
+            let sharpened = (center + strength * (center - adjacent * 0.25)).clamp(0., 1.);
+            let final_cov = if stem_darken {
+                stem_coverage(sharpened, max_size, cff)
+            } else {
+                sharpened
+            };
+            (final_cov * 255.).round() as u8
+        })
+        .collect();
+    trim_ink(metrics, coverage)
 }
 
 fn stem_coverage(coverage: f32, size: u16, cff: bool) -> f32 {

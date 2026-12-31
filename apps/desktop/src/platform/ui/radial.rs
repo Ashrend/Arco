@@ -874,6 +874,23 @@ impl ViewportWindow {
         Ok(())
     }
 
+    pub(super) fn finish_import_radial_menu(
+        &mut self,
+        path: &std::path::Path,
+    ) -> ProjectResult<()> {
+        self.import_radial_bytes(&fs::read(path)?)
+    }
+
+    pub(super) fn finish_export_radial_menu(
+        &mut self,
+        path: &std::path::Path,
+    ) -> ProjectResult<()> {
+        let locale = self.preferences.ui_locale;
+        self.export_radial_to(path)?;
+        self.announce_success(Text::RadialMenuExported.get(locale).into());
+        Ok(())
+    }
+
     pub(super) fn apply_radial_action(&mut self, action: RadialAction) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
         if matches!(
@@ -922,25 +939,32 @@ impl ViewportWindow {
                 return Ok(());
             }
             RadialAction::Import => {
-                if let Some(path) = self
-                    .file_dialog(Text::ImportRadialMenu.get(locale))
-                    .add_filter("JSON", &["json"])
-                    .pick_file()
-                {
-                    self.import_radial_bytes(&fs::read(path)?)?;
-                }
+                self.start_file_dialog(
+                    crate::platform::file_dialog::DialogRequest::PickFile {
+                        title: Text::ImportRadialMenu.get(locale).into(),
+                        directory: None,
+                        filters: vec![crate::platform::file_dialog::FileFilter::new(
+                            "JSON",
+                            &["json"],
+                        )],
+                    },
+                    crate::platform::file_dialog::DialogPurpose::ImportRadialMenu,
+                );
                 return Ok(());
             }
             RadialAction::Export => {
-                if let Some(path) = self
-                    .file_dialog(Text::ExportRadialMenu.get(locale))
-                    .add_filter("JSON", &["json"])
-                    .set_file_name("RadialMenu.json")
-                    .save_file()
-                {
-                    self.export_radial_to(&path)?;
-                    self.announce_success(Text::RadialMenuExported.get(locale).into());
-                }
+                self.start_file_dialog(
+                    crate::platform::file_dialog::DialogRequest::SaveFile {
+                        title: Text::ExportRadialMenu.get(locale).into(),
+                        directory: None,
+                        file_name: Some("RadialMenu.json".into()),
+                        filters: vec![crate::platform::file_dialog::FileFilter::new(
+                            "JSON",
+                            &["json"],
+                        )],
+                    },
+                    crate::platform::file_dialog::DialogPurpose::ExportRadialMenu,
+                );
                 return Ok(());
             }
             _ => {}

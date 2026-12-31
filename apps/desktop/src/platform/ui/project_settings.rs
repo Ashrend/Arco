@@ -373,22 +373,32 @@ impl ViewportWindow {
     pub(super) fn pick_video_background_file(&mut self) -> ProjectResult<()> {
         let locale = self.preferences.ui_locale;
         let root = self.project_ref()?.root().to_path_buf();
-        let Some(path) = self
-            .file_dialog(Text::VideoFile.get(locale))
-            .set_directory(&root)
-            .add_filter("Video", &["mp4", "mov", "mkv", "webm", "avi", "m4v"])
-            .pick_file()
-        else {
-            return Ok(());
-        };
-        let encoded = encode_project_media_path(&root, &path);
+        self.start_file_dialog(
+            crate::platform::file_dialog::DialogRequest::PickFile {
+                title: Text::VideoFile.get(locale).into(),
+                directory: Some(root.clone()),
+                filters: vec![crate::platform::file_dialog::FileFilter::new(
+                    "Video",
+                    &["mp4", "mov", "mkv", "webm", "avi", "m4v"],
+                )],
+            },
+            crate::platform::file_dialog::DialogPurpose::PickVideoBackground { root },
+        );
+        Ok(())
+    }
+
+    pub(super) fn finish_pick_video_background(
+        &mut self,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) {
+        let encoded = encode_project_media_path(root, path);
         if let Some(draft) = &mut self.ui.project_settings {
             let video = draft.active_video_mut();
             video.path = Some(encoded);
             video.enabled = true;
             draft.status = None;
         }
-        Ok(())
     }
 
     fn project_ref(&self) -> ProjectResult<&Project> {

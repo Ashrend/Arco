@@ -67,12 +67,12 @@ pub struct Project {
 impl Document {
     pub fn open(path: &Path) -> ProjectResult<(Self, DecodedChart)> {
         if path.is_dir() {
-            let root = dunce::canonicalize(path)?;
+            let root = normalize_open_path(path)?;
             let metadata = ProjectMetadata::load(&root)?;
             let difficulty = metadata.last_difficulty();
             Project::open_chart(root, metadata, difficulty)
         } else {
-            let path = dunce::canonicalize(path)?;
+            let path = normalize_open_path(path)?;
             let path = if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("arco"))
@@ -81,22 +81,38 @@ impl Document {
             } else {
                 path
             };
-            Self::open_files(path, None)
+            Self::open_files(path, None, false)
         }
     }
 
-    fn open_files(path: PathBuf, project: Option<Project>) -> ProjectResult<(Self, DecodedChart)> {
+    fn open_files(
+        path: PathBuf,
+        project: Option<Project>,
+        default_if_missing: bool,
+    ) -> ProjectResult<(Self, DecodedChart)> {
         let side = path.with_extension("arco");
-        let overlay = match fs::read(&side) {
-            Ok(bytes) => Some(bytes),
+        let overlay = match fs::metadata(&side) {
+            Ok(meta) if meta.is_file() => Some(read_chart(&side)?),
+            Ok(_) => None,
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(path_error(&side, e).into()),
         };
         let legacy = overlay
             .as_deref()
             .is_some_and(|b| !b.starts_with(b"{") && b.windows(12).any(|v| v == b"ArcoFormat:1"));
-        let missing_base = !path.try_exists()?;
-        if missing_base && !legacy {
+        let missing_base = match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => false,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} · 不是普通文件", path.display()),
+                )
+                .into());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => return Err(path_error(&path, e).into()),
+        };
+        if missing_base && !legacy && !default_if_missing {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Missing AFF: {}", path.display()),
@@ -110,6 +126,8 @@ impl Document {
         };
         let mut decoded = if legacy {
             decode_chart(&side, overlay.as_deref().unwrap())?
+        } else if missing_base {
+            decode_chart(&path, NEW_CHART)?
         } else {
             decode_chart(&path, &original)?
         };
@@ -185,8 +203,23 @@ impl Project {
         let index = difficulty.index();
         let aff = root.join(format!("{index}.aff"));
         let arco = root.join(format!("{index}.arco"));
-        if !arco.try_exists()? {
-            write_if_missing(&aff, NEW_CHART)?;
+        let has_aff = match fs::metadata(&aff) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(path_error(&aff, e).into()),
+        };
+        let has_arco = match fs::metadata(&arco) {
+            Ok(meta) => meta.is_file(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(path_error(&arco, e).into()),
+        };
+        let mut default_if_missing = false;
+        if !has_aff && !has_arco {
+            match write_if_missing(&aff, NEW_CHART) {
+                Ok(()) => {}
+                Err(error) if is_write_denied(&error) => default_if_missing = true,
+                Err(error) => return Err(path_error(&aff, error).into()),
+            }
         }
         let project = Self {
             root,
@@ -194,7 +227,7 @@ impl Project {
             difficulty,
             media,
         };
-        let (mut doc, decoded) = Document::open_files(aff, Some(project))?;
+        let (mut doc, decoded) = Document::open_files(aff, Some(project), default_if_missing)?;
         let project = doc.project.as_mut().unwrap();
         project.media.find_effects(&project.root, &decoded.chart);
         Ok((doc, decoded))
@@ -219,12 +252,41 @@ fn decode_chart(path: &Path, bytes: &[u8]) -> ProjectResult<DecodedChart> {
     Ok(decoded)
 }
 
+pub(super) fn path_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{} · {error}", path.display()))
+}
+
+pub(super) fn is_write_denied(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+fn normalize_open_path(path: &Path) -> io::Result<PathBuf> {
+    match dunce::canonicalize(path) {
+        Ok(resolved) => Ok(resolved),
+        // Virtual, cloud, or restricted parent paths on Windows can fail GetFinalPathNameByHandleW
+        // even when the target itself is readable.
+        Err(error) if error.kind() != io::ErrorKind::NotFound && path.exists() => {
+            Ok(std::path::absolute(path)
+                .map(|abs| dunce::simplified(&abs).to_path_buf())
+                .unwrap_or_else(|_| dunce::simplified(path).to_path_buf()))
+        }
+        Err(error) => Err(path_error(path, error)),
+    }
+}
+
 fn read_chart(path: &Path) -> io::Result<Vec<u8>> {
-    fs::read(path)
-        .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))
+    fs::read(path).map_err(|error| path_error(path, error))
 }
 
 fn write_if_missing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Avoid requesting write access on existing files, which fails with ERROR_ACCESS_DENIED
+    // under read-only mounts or Windows Controlled Folder Access.
+    if path.try_exists()? {
+        return Ok(());
+    }
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)

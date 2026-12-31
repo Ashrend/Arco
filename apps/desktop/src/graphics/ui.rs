@@ -878,6 +878,32 @@ impl UiPass {
         }
     }
 
+    fn to_device_point(&self, layout: &Layout, point: [f32; 2]) -> [f32; 2] {
+        let logical = self
+            .layer_transform
+            .map_or(point, |transform| transform.point(point));
+        [logical[0] * layout.scale, logical[1] * layout.scale]
+    }
+
+    fn device_quad_rect(
+        &self,
+        layout: &Layout,
+        [x, y]: [f32; 2],
+        [width, height]: [f32; 2],
+    ) -> Rect {
+        let pixel_scale = layout.scale * self.layer_transform.map_or(1., |layer| layer.scale);
+        let logical = [x / layout.scale, y / layout.scale];
+        let origin = self
+            .layer_transform
+            .map_or(logical, |transform| transform.inverse().point(logical));
+        Rect::new(
+            origin[0],
+            origin[1],
+            width / pixel_scale,
+            height / pixel_scale,
+        )
+    }
+
     fn hud_label(
         &mut self,
         queue: &gpu::Queue,
@@ -888,8 +914,10 @@ impl UiPass {
         if clip.width <= 0. || clip.height <= 0. || label.value.is_empty() {
             return None;
         }
-        let size = Font::physical_size(label.size, layout.scale);
-        let glyphs: Vec<(char, atlas::Glyph)> = label
+        let layer_scale = self.layer_transform.map_or(1., |layer| layer.scale);
+        let pixel_scale = layout.scale * layer_scale;
+        let base_size = Font::physical_size(label.size, pixel_scale);
+        let chars: Vec<char> = label
             .value
             .chars()
             .map(|ch| {
@@ -899,32 +927,89 @@ impl UiPass {
                     ch
                 }
             })
-            .map(|ch| (ch, self.atlas.glyph(queue, ch, size, label.font)))
             .collect();
-        let cell_width = label.tabular.then(|| {
-            let max_advance = ('0'..='9')
-                .map(|digit| {
-                    self.atlas
-                        .glyph(queue, digit, size, label.font)
-                        .metrics
-                        .advance_width
+        let top_left = self.to_device_point(layout, [label.rect.x, label.rect.y]);
+        let bottom_right = self.to_device_point(layout, [label.rect.right(), label.rect.bottom()]);
+        let edges = [top_left[0], bottom_right[0]];
+        let avail = edges[1] - edges[0];
+        let spacing_px = label.spacing * pixel_scale;
+
+        let measure_run = |atlas: &mut Atlas, size_x: u16, size_y: u16| {
+            let glyphs: Vec<(char, atlas::Glyph)> = chars
+                .iter()
+                .map(|&ch| {
+                    (
+                        ch,
+                        atlas.glyph_scaled_at(queue, ch, [size_x, size_y], label.font, 0),
+                    )
                 })
-                .fold(0.0_f32, f32::max);
-            (max_advance * 0.95).round().max(1.0)
-        });
-        let edges = [
-            label.rect.x * layout.scale,
-            label.rect.right() * layout.scale,
-        ];
-        let mut layout_run = layout_hud_run(
-            &glyphs,
-            cell_width,
-            label.spacing * layout.scale,
-            label.align,
-            edges,
-            |left, right| self.atlas.kern(left, right, size, label.font),
-        );
+                .collect();
+            let cell_width = label.tabular.then(|| {
+                let max_advance = ('0'..='9')
+                    .map(|digit| {
+                        atlas
+                            .glyph_scaled_at(queue, digit, [size_x, size_y], label.font, 0)
+                            .metrics
+                            .advance_width
+                    })
+                    .fold(0.0_f32, f32::max);
+                (max_advance * 0.95).round().max(1.0)
+            });
+            let run = layout_hud_run(
+                &glyphs,
+                cell_width,
+                spacing_px,
+                label.align,
+                edges,
+                |left, right| atlas.kern(left, right, size_x, label.font),
+            );
+            (glyphs, cell_width, run)
+        };
+
+        let mut size_x = base_size;
+        let mut size_y = base_size;
+        let (mut glyphs, mut cell_width, mut layout_run) =
+            measure_run(&mut self.atlas, size_x, size_y);
+
         let optical = matches!(label.placement, HudLabelPlacement::OpticalCenter);
+        if base_size > 1 && avail > 0. {
+            let target_scale = if optical {
+                layout_run
+                    .compression(label.compress, label.align, edges)
+                    .map(|comp| comp.scale)
+            } else {
+                let width = layout_run.ink_max - layout_run.ink_min;
+                if width > avail {
+                    match label.placement {
+                        HudLabelPlacement::Top => Some(hud_compression(true, width, avail)),
+                        HudLabelPlacement::CenterWithBackdrop { .. } => {
+                            let scale = avail / width;
+                            Some([scale, scale])
+                        }
+                        HudLabelPlacement::OpticalCenter => unreachable!(),
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some([sx, sy]) = target_scale {
+                let next_x = (f32::from(base_size) * sx).floor().max(1.) as u16;
+                let next_y = if matches!(
+                    label.placement,
+                    HudLabelPlacement::CenterWithBackdrop { .. }
+                ) {
+                    next_x
+                } else {
+                    (f32::from(base_size) * sy).round().max(1.) as u16
+                };
+                if (next_x, next_y) != (size_x, size_y) {
+                    size_x = next_x;
+                    size_y = next_y;
+                    (glyphs, cell_width, layout_run) = measure_run(&mut self.atlas, size_x, size_y);
+                }
+            }
+        }
+
         let mut backdrop = None;
         let (compression, cy, baseline) = if optical {
             // Center the gameplay labels on cap-height so descenders share the same baseline.
@@ -934,13 +1019,15 @@ impl UiPass {
                 } else {
                     'H'
                 };
-            let reference = self.atlas.glyph(queue, reference_ch, size, label.font);
+            let reference =
+                self.atlas
+                    .glyph_scaled_at(queue, reference_ch, [size_x, size_y], label.font, 0);
             let [top, bottom] = if reference.tile.is_some() {
                 hud_glyph_vertical(reference.metrics)
             } else {
-                self.atlas.line_bounds(label.font, size)
+                self.atlas.line_bounds(label.font, size_y)
             };
-            let cy = label.rect.center()[1] * layout.scale;
+            let cy = (top_left[1] + bottom_right[1]) * 0.5;
             (
                 layout_run.compression(label.compress, label.align, edges),
                 cy,
@@ -958,10 +1045,24 @@ impl UiPass {
                 Align::Center => ((left + right) * 0.5, (min_x + max_x) * 0.5),
                 Align::Right => (right, max_x),
             };
-            let scale = (right - left).min(width) / width;
             layout_run.start_x = anchor_x - origin_x;
-            let compression = (scale < 1.).then_some(HudCompression {
-                scale: [scale; 2],
+            let residual_scale = if width > avail && avail > 0. {
+                match label.placement {
+                    HudLabelPlacement::Top => {
+                        let sx = avail / width;
+                        Some([sx, 0.5 + 0.5 * sx])
+                    }
+                    HudLabelPlacement::CenterWithBackdrop { .. } => {
+                        let scale = avail / width;
+                        Some([scale, scale])
+                    }
+                    HudLabelPlacement::OpticalCenter => unreachable!(),
+                }
+            } else {
+                None
+            };
+            let compression = residual_scale.map(|scale| HudCompression {
+                scale,
                 anchor_x,
                 origin_x,
             });
@@ -974,13 +1075,14 @@ impl UiPass {
                     |[top, bottom], [a, b]| [top.min(a), bottom.max(b)],
                 );
             let (cy, offset) = match label.placement {
-                HudLabelPlacement::Top => (label.rect.y, top),
+                HudLabelPlacement::Top => (top_left[1], top),
                 HudLabelPlacement::CenterWithBackdrop {
                     mut rect,
                     sprite,
                     color,
                 } => {
-                    let display_width = (width * scale / layout.scale).min(rect.width);
+                    let sx = compression.map_or(1., |comp| comp.scale[0]);
+                    let display_width = (width * sx / pixel_scale).min(rect.width);
                     rect.x = rect.center()[0] - display_width * 0.5;
                     rect.width = display_width;
                     let start = self.vertices.len();
@@ -990,35 +1092,74 @@ impl UiPass {
                     if self.vertices.len() > start {
                         backdrop = Some((sprite, self.vertices.len() as u32));
                     }
-                    (label.rect.center()[1], (top + bottom) * 0.5)
+                    ((top_left[1] + bottom_right[1]) * 0.5, (top + bottom) * 0.5)
                 }
                 HudLabelPlacement::OpticalCenter => unreachable!(),
             };
-            let cy = cy * layout.scale;
-            (compression, cy, cy - offset)
+            (compression, cy, (cy - offset).round())
         };
         let embolden_combo = label.font == Font::SkinCombo
             && matches!(label.effect, TextEffect::None)
             && self.atlas.combo_embolden();
         let dilation_radius = match label.effect {
             // Expand each edge of GeosansLight to match Arcade-One's GeosansLight-Bold weight.
-            TextEffect::None if embolden_combo => Some((f32::from(size) * 0.006).clamp(0.5, 2.5)),
+            TextEffect::None if embolden_combo => Some((f32::from(size_y) * 0.006).clamp(0.5, 2.5)),
             TextEffect::Outline { radius, .. }
             | TextEffect::OutlineShadow {
                 outline_radius: radius,
                 ..
-            } => Some((radius * layout.scale).clamp(0.55, 3.0)),
+            } => Some((radius * pixel_scale).clamp(0.55, 3.0)),
             TextEffect::None | TextEffect::Shadow { .. } => None,
+        };
+        let use_subpixel = compression.is_none() && size_x.max(size_y) <= 48;
+        let glyph_placements: Vec<(f32, u8)> = glyphs
+            .iter()
+            .zip(&layout_run.positions)
+            .map(|(&(ch, base), &cursor)| {
+                let digit_cell = cell_width.filter(|_| ch.is_ascii_digit());
+                let center_bias =
+                    digit_cell.map_or(0.0, |width| (width - base.metrics.advance_width) * 0.5);
+                let pen_x = layout_run.start_x + cursor + center_bias;
+                if use_subpixel {
+                    text::subpixel_x(pen_x)
+                } else {
+                    (pen_x.round(), 0)
+                }
+            })
+            .collect();
+        let rendered_glyphs: Vec<(char, atlas::Glyph)> = if use_subpixel {
+            glyphs
+                .iter()
+                .zip(&glyph_placements)
+                .map(|(&(ch, base), &(_, phase))| {
+                    let glyph = if phase == 0 || base.metrics.width == 0 {
+                        base
+                    } else {
+                        self.atlas
+                            .glyph_scaled_at(queue, ch, [size_x, size_y], label.font, phase)
+                    };
+                    (ch, glyph)
+                })
+                .collect()
+        } else {
+            glyphs.clone()
         };
         let dilated_glyphs: Vec<(char, atlas::Glyph)> = if let Some(radius) = dilation_radius {
             let radius_tenths = (radius * 10.0).round() as u16;
             glyphs
                 .iter()
-                .map(|&(ch, _)| {
+                .zip(&glyph_placements)
+                .map(|(&(ch, _), &(_, phase))| {
                     (
                         ch,
-                        self.atlas
-                            .dilated_glyph(queue, ch, size, label.font, radius_tenths),
+                        self.atlas.dilated_glyph_scaled_at(
+                            queue,
+                            ch,
+                            [size_x, size_y],
+                            label.font,
+                            radius_tenths,
+                            phase,
+                        ),
                     )
                 })
                 .collect()
@@ -1026,27 +1167,63 @@ impl UiPass {
             Vec::new()
         };
 
-        let effect_clip = if optical && compression.is_some() {
-            hud_outline_clip(label.rect, layout.bounds, dilation_radius, layout.scale)
+        let face_clip = if optical {
+            let pad = 1.0 / pixel_scale;
+            self.label_clip(layout, label.rect.outset(pad))
         } else {
             layout.bounds
         };
+        let effect_clip = if optical && (compression.is_some() || size_x != base_size) {
+            if self.layer_transform.is_some() {
+                let pad = (dilation_radius.unwrap_or(0.0).ceil() + 1.0) / pixel_scale;
+                label.rect.outset(pad)
+            } else {
+                hud_outline_clip(
+                    label.rect,
+                    layout.bounds,
+                    dilation_radius.map(|r| r + 1.0),
+                    pixel_scale,
+                )
+            }
+        } else {
+            layout.bounds
+        };
+        let shadow_clip = match label.effect {
+            TextEffect::Shadow {
+                offset: [dx, dy], ..
+            } if optical => {
+                let pad = 1.0 / pixel_scale;
+                self.label_clip(
+                    layout,
+                    Rect::new(
+                        label.rect.x + dx.min(0.0),
+                        label.rect.y + dy.min(0.0),
+                        label.rect.width + dx.abs(),
+                        label.rect.height + dy.abs(),
+                    )
+                    .outset(pad),
+                )
+            }
+            _ => layout.bounds,
+        };
         let mut draw_glyphs =
             |list: &[(char, atlas::Glyph)], offset: [f32; 2], color: Color, clip| {
-                for ((&(ch, glyph), &cursor), &(_, base)) in
-                    list.iter().zip(&layout_run.positions).zip(&glyphs)
+                for (((&(ch, glyph), &cursor), &(_, base)), &(pixel_x, _)) in list
+                    .iter()
+                    .zip(&layout_run.positions)
+                    .zip(&glyphs)
+                    .zip(&glyph_placements)
                 {
                     if let Some(tile) = glyph.tile {
                         let metrics = glyph.metrics;
-                        // Apply symmetric padding after snapping the base position.
-                        let ink_x = hud_ink_x(
-                            cursor,
-                            base.metrics,
-                            cell_width.filter(|_| ch.is_ascii_digit()),
-                        );
-                        let padding_offset = (metrics.xmin - base.metrics.xmin) as f32;
                         let top = baseline - (metrics.height as f32 + metrics.ymin as f32);
                         let (position, size) = if let Some(compression) = compression {
+                            let ink_x = hud_ink_x(
+                                cursor,
+                                base.metrics,
+                                cell_width.filter(|_| ch.is_ascii_digit()),
+                            );
+                            let padding_offset = (metrics.xmin - base.metrics.xmin) as f32;
                             let [sx, sy] = compression.scale;
                             (
                                 [
@@ -1057,14 +1234,11 @@ impl UiPass {
                             )
                         } else {
                             (
-                                [
-                                    layout_run.start_x + ink_x + padding_offset + offset[0],
-                                    top + offset[1],
-                                ],
+                                [pixel_x + metrics.xmin as f32 + offset[0], top + offset[1]],
                                 [tile.width as f32, tile.height as f32],
                             )
                         };
-                        let rect = device_rect(layout, position, size);
+                        let rect = self.device_quad_rect(layout, position, size);
                         self.quad_uv(layout, rect, tile.edges(), color, clip);
                     }
                 }
@@ -1077,19 +1251,23 @@ impl UiPass {
                 color
             }
         };
+        let scaled_offset = |offset: [f32; 2]| {
+            let scaled = offset.map(|v| v * pixel_scale);
+            if compression.is_none() {
+                scaled.map(f32::round)
+            } else {
+                scaled
+            }
+        };
         match label.effect {
             TextEffect::None => {}
             TextEffect::Shadow { color, offset } => {
-                let [dx, dy] = offset;
-                let shadow_clip = Rect::new(
-                    label.rect.x + dx.min(0.0),
-                    label.rect.y + dy.min(0.0),
-                    label.rect.width + dx.abs(),
-                    label.rect.height + dy.abs(),
-                )
-                .intersect(layout.bounds);
-                let px_offset = offset.map(|v| v * layout.scale);
-                draw_glyphs(&glyphs, px_offset, effect_color(color), shadow_clip);
+                draw_glyphs(
+                    &rendered_glyphs,
+                    scaled_offset(offset),
+                    effect_color(color),
+                    shadow_clip,
+                );
             }
             TextEffect::Outline { color, .. } => {
                 draw_glyphs(
@@ -1107,7 +1285,7 @@ impl UiPass {
             } => {
                 draw_glyphs(
                     &dilated_glyphs,
-                    shadow_offset.map(|offset| offset * layout.scale),
+                    scaled_offset(shadow_offset),
                     effect_color(shadow),
                     effect_clip,
                 );
@@ -1123,9 +1301,9 @@ impl UiPass {
         let face = if embolden_combo {
             &dilated_glyphs
         } else {
-            &glyphs
+            &rendered_glyphs
         };
-        draw_glyphs(face, [0.0, 0.0], label.color, clip);
+        draw_glyphs(face, [0.0, 0.0], label.color, face_clip);
         backdrop
     }
 

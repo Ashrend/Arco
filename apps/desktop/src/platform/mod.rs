@@ -1,6 +1,7 @@
 use arco_presentation::ui::i18n::{self, Text};
 mod chart_view;
 mod edit_panel;
+mod file_dialog;
 mod icon;
 mod input;
 mod mcp_bridge;
@@ -107,6 +108,7 @@ struct ViewportWindow {
     skin_load: Option<(ImageJob<PreparedSkin>, SkinRequest)>,
     pointer: Option<[f64; 2]>,
     contact: Option<touch::Contact>,
+    file_dialog: Option<file_dialog::ActiveFileDialog>,
     chart: ChartView,
     commands: CommandRegistry,
     radial_menu: RadialMenuModel,
@@ -177,14 +179,17 @@ impl ApplicationHandler<McpUserEvent> for App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => {
+            WindowEvent::CloseRequested if viewport.file_dialog.is_none() => {
                 viewport.close(event_loop);
             }
             WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. }
             | WindowEvent::ThemeChanged(_) => viewport.window.request_redraw(),
             WindowEvent::DroppedFile(path) => {
-                if viewport.ui_switching_document() || !viewport.messages.is_empty() {
+                if viewport.ui_switching_document()
+                    || viewport.file_dialog.is_some()
+                    || !viewport.messages.is_empty()
+                {
                     return;
                 }
                 if let Err(error) = viewport.open_dropped_path(path) {
@@ -324,6 +329,7 @@ impl ApplicationHandler<McpUserEvent> for App {
             return;
         };
         let now = Instant::now();
+        viewport.poll_file_dialog();
         if viewport.chart.poll_analysis() {
             viewport.window.request_redraw();
         }
@@ -390,6 +396,12 @@ impl ApplicationHandler<McpUserEvent> for App {
                     .chart
                     .analyzing_audio()
                     .then_some(now + Duration::from_millis(25)),
+            )
+            .chain(
+                viewport
+                    .file_dialog
+                    .is_some()
+                    .then_some(now + Duration::from_millis(50)),
             )
             .chain(viewport.obs.needs_poll().then_some(viewport.next_obs))
             .chain(viewport.toasts.deadline())
@@ -516,6 +528,7 @@ impl ViewportWindow {
             skin_load: None,
             pointer: None,
             contact: None,
+            file_dialog: None,
             chart,
             commands: CommandRegistry::with_builtins(),
             radial_menu: RadialMenuModel::arcade_plus_default(),

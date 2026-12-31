@@ -198,6 +198,8 @@ pub struct SkinAssets {
 pub struct SkinSounds {
     pub tap: Option<AudioFile>,
     pub arc: Option<AudioFile>,
+    pub song_confirm: Option<AudioFile>,
+    pub song_confirm_course: Option<AudioFile>,
     pub shutter_open: Option<AudioFile>,
     pub shutter_close: Option<AudioFile>,
     pub shutter_open_alt: Option<AudioFile>,
@@ -224,6 +226,8 @@ impl SkinSounds {
             .into_iter()
             .find_map(AudioFile::open)
         };
+        self.song_confirm = load("song_confirm.wav", "SongConfirm.wav");
+        self.song_confirm_course = load("song_confirm_course.wav", "SongConfirmCourse.wav");
         self.shutter_open = load("shutter_open.wav", "ShutterOpen.wav");
         self.shutter_close = load("shutter_close.wav", "ShutterClose.wav");
         self.shutter_open_alt = load("shutter_open_alt.wav", "ShutterOpenAlt.wav");
@@ -238,6 +242,16 @@ impl SkinSounds {
         self.track_fail = load("track_fail.wav", "TrackFail.wav");
     }
 
+    pub fn song_confirm(&self, style: ShutterStyle) -> Option<&AudioFile> {
+        match style {
+            ShutterStyle::Course => self
+                .song_confirm_course
+                .as_ref()
+                .or(self.song_confirm.as_ref()),
+            _ => self.song_confirm.as_ref(),
+        }
+    }
+
     pub fn shutter(&self, style: ShutterStyle, opens: bool) -> Option<&AudioFile> {
         use ShutterStyle::*;
         let default = if opens {
@@ -246,13 +260,11 @@ impl SkinSounds {
             &self.shutter_close
         };
         let variant = match (style, opens) {
-            (Auto | Default, _) => default,
             (Arknights, true) => &self.shutter_open_ak,
             (Arknights, false) => &self.shutter_close_ak,
             (Course, true) => &self.shutter_open_course,
             (Course, false) => &self.shutter_close_course,
-            (_, true) => &self.shutter_open_alt,
-            (_, false) => &self.shutter_close_alt,
+            _ => default,
         };
         variant.as_ref().or(default.as_ref())
     }
